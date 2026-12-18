@@ -5049,47 +5049,13 @@ fn settings_about(app: &mut App, ui: &mut Ui) {
         ui.add_space(16.0);
     }
 
-    // 2. Preserved Muziz Details & Credits Section
+    // 2. Curated Muziz Details & Open-Source Attributions (no duplicates of Hero Card actions or external source names)
     settings_section(ui, tr!("settings-about"), None, None, |ui| {
-        let (mut copy, mut on_pill) = (false, false);
-        let row = setting_row_response(ui, &format!("Muziz {version}"), Some(tr!("settings-about-tagline")), 210.0, |ui| {
-            let p = pill(ui, tr!("settings-copy"), Some(icon::COPY), false);
-            (copy, on_pill) = (p.clicked(), p.contains_pointer());
-        });
-        let twice = row.filter(|r| r.contains_pointer() && !on_pill).is_some_and(|r| {
-            r.on_hover_text(tr!("settings-copy-version-tip"));
-            let (click, double, now) = ui.input(|i| {
-                let p = &i.pointer;
-                (p.primary_clicked(), p.button_double_clicked(egui::PointerButton::Primary), i.time)
-            });
-            let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
-            let id = egui::Id::unique("about-version-click");
-            let last = ui.data_mut(|d| {
-                let last = d.get_temp::<f64>(id);
-                if click {
-                    d.insert_temp(id, now);
-                }
-                last
-            });
-            click && double && last.is_some_and(|t| now - t <= delay)
-        });
-        if copy || twice {
-            ui.ctx().copy_text(version);
-            app.toast(tr!("settings-version-copied"));
-        }
-        divider(ui);
         let build_desc = tr!("settings-about-build-desc", build = crate::update::build_number(), date = crate::update::build_time(), platform = crate::update::build_platform());
         setting_row(ui, tr!("settings-about-build"), Some(&build_desc), |_| {});
-        divider(ui);
-        setting_row(ui, tr!("settings-log-files"), Some(tr!("settings-log-files-desc")), |ui| {
-            if pill(ui, tr!("settings-open"), Some(icon::FOLDER_OPEN), false).clicked() {
-                crate::downloads::open_dir(&crate::data_dir());
-            }
-        });
         for (title, desc) in [
-            (tr!("settings-lyrics"), tr!("settings-about-lyrics-sources")),
-            (tr!("settings-themes"), tr!("settings-about-themes-credit")),
-            (tr!("settings-background"), tr!("settings-about-background-credit")),
+            (tr!("settings-about-audio"), tr!("settings-about-audio-desc")),
+            (tr!("settings-about-license"), tr!("settings-about-license-desc")),
             (tr!("settings-fonts-and-icons"), tr!("settings-about-fonts-credit")),
         ] {
             divider(ui);

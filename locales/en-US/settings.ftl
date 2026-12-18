@@ -598,18 +598,16 @@ settings-another-copy-arch = the Arch package
 settings-another-copy-rpm = the .rpm
 ## About
 
-settings-about-tagline = A fast, native YouTube Music client.
-settings-about-build = Latest build
+settings-about-tagline = Native desktop music player with Liquid Glass UI, AI Sound, and syllable-synced lyrics.
+settings-about-build = Current build
 settings-about-build-desc = Build { $build } • Built { $date } ({ $platform })
+settings-about-audio = Audio engine
+settings-about-audio-desc = Real-time AI Sound • 3D Spatial Audio • 10-band Equalizer • AutoMix
+settings-about-license = License & Open Source
+settings-about-license-desc = GNU GPL v3.0 • Built on open-source ytm-rs • Kawarp dynamic shader (MIT)
+settings-about-fonts-credit = Akira Expanded, Inter, Google Sans Flex (SIL OFL) • Solar Icons & Lucide (ISC)
 settings-copy = Copy
-settings-copy-version-tip = Double-click to copy the version
 settings-version-copied = Version copied
 settings-log-files = Log files
-settings-log-files-desc = This run's ytm-rs.log and the last run's ytm-rs.prev.log, to attach to a bug report.
-settings-about-lyrics-sources = Better Lyrics API, LyricsPlus, Apple Music (Paxsenix), Unison, LRCLib, QQ, KuGou, NetEase, and Lyrics.ovh
-settings-about-themes-credit = Adapted from the Better Lyrics theme store; each card credits its creators
-settings-background = Background
-settings-about-background-credit = A port of Kawarp, MIT © Better Lyrics
 settings-fonts-and-icons = Fonts and icons
-settings-about-fonts-credit = Inter, DM Sans, Google Sans Flex, Figtree, Instrument Sans (SIL OFL 1.1) • Lucide (ISC)
 # { $shown } is { $count } written with its thousands separators.

@@ -556,18 +556,16 @@ settings-another-copy-arch = gói Arch
 settings-another-copy-rpm = gói .rpm
 ## About
 
-settings-about-tagline = Máy khách YouTube Music gốc, nhanh chóng.
-settings-about-build = Bản dựng mới nhất
+settings-about-tagline = Trình phát nhạc gốc hiệu năng cao với giao diện Liquid Glass, AI Sound và lời bài hát đồng bộ.
+settings-about-build = Bản dựng hiện tại
 settings-about-build-desc = Build { $build } • Cập nhật lúc { $date } ({ $platform })
+settings-about-audio = Công nghệ âm thanh
+settings-about-audio-desc = AI Sound thời gian thực • Âm thanh không gian 3D • Bộ chỉnh âm 10 băng tần • AutoMix
+settings-about-license = Giấy phép & Mã nguồn mở
+settings-about-license-desc = GNU GPL v3.0 • Phát triển trên nền tảng mã nguồn mở ytm-rs • Nền động Kawarp (MIT)
+settings-about-fonts-credit = Akira Expanded, Inter, Google Sans Flex (SIL OFL) • Solar Icons & Lucide (ISC)
 settings-copy = Sao chép
-settings-copy-version-tip = Nhấp đúp để sao chép phiên bản
 settings-version-copied = Đã sao chép phiên bản
 settings-log-files = Tệp nhật ký
-settings-log-files-desc = ytm-rs.log của lần chạy này và ytm-rs.prev.log của lần chạy trước, để đính kèm vào báo cáo lỗi.
-settings-about-lyrics-sources = Better Lyrics API, LyricsPlus, Apple Music (Paxsenix), Unison, LRCLib, QQ, KuGou, NetEase và Lyrics.ovh
-settings-about-themes-credit = Được chuyển thể từ kho chủ đề Better Lyrics; mỗi thẻ ghi công cho người tạo ra nó
-settings-background = Bối cảnh
-settings-about-background-credit = Một cổng của Kawarp, MIT © Better Lyrics
 settings-fonts-and-icons = Phông chữ và biểu tượng
-settings-about-fonts-credit = Inter, DM Sans, Google Sans Flex, Figtree, Instrument Sans (SIL OFL 1.1) • Lucide (ISC)
 # { $shown } is { $count } written with its thousands separators.
