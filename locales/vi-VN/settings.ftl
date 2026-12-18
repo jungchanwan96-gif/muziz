@@ -557,6 +557,8 @@ settings-another-copy-rpm = gói .rpm
 ## About
 
 settings-about-tagline = Trình phát nhạc gốc hiệu năng cao với giao diện Liquid Glass, AI Sound và lời bài hát đồng bộ.
+settings-auto-update = Tự động cập nhật
+settings-auto-update-desc = Tự động kiểm tra, tải nền bản Muziz mới từ GitHub (xác thực SHA-256) và cài đặt khi đóng hoặc khởi động lại ứng dụng
 settings-about-build = Bản dựng hiện tại
 settings-about-build-desc = Build { $build } • Cập nhật lúc { $date } ({ $platform })
 settings-about-audio = Công nghệ âm thanh

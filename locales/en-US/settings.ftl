@@ -599,6 +599,8 @@ settings-another-copy-rpm = the .rpm
 ## About
 
 settings-about-tagline = Native desktop music player with Liquid Glass UI, AI Sound, and syllable-synced lyrics.
+settings-auto-update = Automatic updates
+settings-auto-update-desc = Automatically check GitHub Releases, download updates in the background (SHA-256 verified), and install on restart or exit
 settings-about-build = Current build
 settings-about-build-desc = Build { $build } • Built { $date } ({ $platform })
 settings-about-audio = Audio engine

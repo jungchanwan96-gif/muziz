@@ -333,6 +333,94 @@ impl App {
         log::info!("app icon: {id}");
     }
 
+    /// Automatic update checks: 8 seconds after launch, then every 6 hours.
+    /// Downloads newer releases in the background with SHA-256 verification and stages
+    /// them to install seamlessly on restart or exit.
+    pub(super) fn tick_updates(&mut self, ctx: &egui::Context, now: f64) {
+        use crate::update::{State, Updater};
+        if self.updater.is_none() {
+            let c = ctx.clone();
+            self.updater = Some(Updater::new(self.backend.data_dir(), false, move || c.request_repaint()));
+        }
+        let Some(u) = self.updater.clone() else { return };
+        let state = u.state();
+        let next = match &state {
+            State::RateLimited { until } => now + until.saturating_duration_since(std::time::Instant::now()).as_secs_f64(),
+            _ => self.update_checked.map_or(8.0, |t| t + 6.0 * 3600.0),
+        };
+        let due = now >= next && !matches!(state, State::Checking | State::Downloading { .. } | State::Ready { .. });
+        let enabled = self.auto_update
+            && updatable()
+            && dev_var("YTM_BACKGROUND").is_none_or(|_| dev_var("YTM_UPDATE_FORCE").is_some() || dev_var("YTM_UPDATE_FEED").is_some());
+        if enabled && due {
+            self.update_checked = Some(now);
+            u.check();
+        } else if enabled && !matches!(state, State::Ready { .. }) {
+            let wait = (next - now).clamp(0.5, 3600.0) + 0.1;
+            ctx.request_repaint_after(Duration::from_secs_f64(wait));
+        }
+
+        if self.update_manual_check {
+            match &state {
+                State::UpToDate => {
+                    self.update_manual_check = false;
+                    let ver = crate::update::display_version();
+                    self.toast(format!("Muziz đang ở phiên bản mới nhất (v{ver})"));
+                }
+                State::Failed(err) => {
+                    self.update_manual_check = false;
+                    self.toast(format!("Không thể kiểm tra cập nhật: {err}"));
+                }
+                State::RateLimited { .. } => {
+                    self.update_manual_check = false;
+                    self.toast("GitHub tạm giới hạn kiểm tra cập nhật, sẽ thử lại sau".to_owned());
+                }
+                State::Ready { version, .. } => {
+                    self.update_manual_check = false;
+                    self.update_announced = true;
+                    self.toast(format!("Đã tải xong Muziz v{version} — bấm Khởi động lại để cập nhật"));
+                }
+                State::Available { version, .. } => {
+                    self.update_manual_check = false;
+                    self.update_announced = true;
+                    self.toast(format!("Đã có Muziz v{version} mới — bấm để tải về"));
+                }
+                _ => {}
+            }
+        } else if !self.update_announced {
+            match &state {
+                State::Ready { version, .. } => {
+                    self.update_announced = true;
+                    self.toast(format!("Muziz v{version} đã sẵn sàng — bấm Khởi động lại để cập nhật"));
+                }
+                State::Available { version, .. } => {
+                    self.update_announced = true;
+                    self.toast(format!("Đã có Muziz v{version} mới trên GitHub"));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Manually check GitHub Releases for a newer Muziz build right now.
+    pub(super) fn check_for_updates(&mut self, ctx: &egui::Context) {
+        if self.updater.is_none() {
+            let c = ctx.clone();
+            self.updater = Some(crate::update::Updater::new(self.backend.data_dir(), false, move || c.request_repaint()));
+        }
+        if let Some(u) = &self.updater {
+            self.update_manual_check = true;
+            self.update_checked = Some(ctx.input(|i| i.time));
+            u.check();
+        }
+    }
+
+    /// Close the app so the downloaded update installs, then relaunch it.
+    pub(super) fn restart_to_update(&mut self, ctx: &egui::Context) {
+        self.restart_for_update = true;
+        self.quit(ctx);
+    }
+
     /// Close and start again, e.g. so a new proxy setting takes effect.
     pub(super) fn restart(&mut self, ctx: &egui::Context) {
         self.restart_app = true;
@@ -544,6 +632,15 @@ fn back_from_tray(focused: bool, left_focus: &mut bool) -> bool {
         return false;
     }
     std::mem::take(left_focus)
+}
+
+/// Whether this copy can check and update from GitHub Releases (installed app bundle,
+/// portable build, AppImage, or package-manager copy; dev debug binaries stay quiet).
+pub(super) fn updatable() -> bool {
+    !cfg!(debug_assertions)
+        && (crate::update::installed() || crate::update::portable_dir().is_some() || crate::update::packaged())
+        || dev_var("YTM_UPDATE_FORCE").is_some()
+        || dev_var("YTM_UPDATE_FEED").is_some()
 }
 
 /// A song's ID as a file name: only letters, digits, `-` and `_`, so one that isn't a

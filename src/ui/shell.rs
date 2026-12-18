@@ -723,8 +723,16 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     ui.add_space(14.0 - 4.0 * t);
 
     let transferring = super::transfer::sidebar_visible(app, ui.input(|i| i.time));
+    let update_banner = match app.updater.as_ref().map(|u| u.state()) {
+        Some(crate::update::State::Ready { version, .. }) => Some((version, None)),
+        Some(crate::update::State::Available { version, url }) => Some((version, Some(url))),
+        _ => None,
+    };
     let card_h = |h: f32| 6.0 + ui.spacing().item_spacing.y + h;
-    let bottom_h = nav_h + 8.0 + if transferring { card_h(58.0) } else { 0.0 };
+    let bottom_h = nav_h
+        + 8.0
+        + if transferring { card_h(58.0) } else { 0.0 }
+        + if update_banner.is_some() { card_h(54.0) } else { 0.0 };
     let list_h = (ui.available_height() - bottom_h).max(0.0);
     let bars = if t > 0.0 { egui::scroll_area::ScrollBarVisibility::AlwaysHidden } else { egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded };
     ui.allocate_ui(vec2(ui.available_width(), list_h), |ui| {
@@ -933,6 +941,53 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     });
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
         nav(ui, icon::SETTINGS, crate::tr!("settings-title"), Page::Settings, app.settings_open, &mut go_to);
+        if let Some((ver, download_url)) = update_banner {
+            ui.add_space(6.0);
+            let h = if collapsed { 40.0 } else { 54.0 };
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+            let tip = if download_url.is_some() {
+                format!("Có Muziz v{ver} mới — bấm để tải")
+            } else {
+                format!("Muziz v{ver} đã tải xong — bấm để khởi động lại & cập nhật")
+            };
+            let resp = named(resp, &tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let hov = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.14);
+            let emerald = Color32::from_rgb(38, 208, 108);
+            let fill = theme::with_alpha(emerald, 0.14 + 0.08 * hov);
+            let stroke = egui::Stroke::new(1.0, theme::with_alpha(emerald, 0.36 + 0.22 * hov));
+            ui.painter().rect_filled(rect, 11.0, fill);
+            ui.painter().rect_stroke(rect, 11.0, stroke, egui::StrokeKind::Inside);
+            if collapsed {
+                let cx = rect.left() + icon_x;
+                widgets::icon_at(ui, pos2(cx, rect.center().y), icon::DOWNLOAD, 17.0, emerald);
+                ui.painter().circle_filled(pos2(cx + 8.0, rect.center().y - 7.0), 3.2, emerald);
+                resp.clone().on_hover_text(&tip);
+            } else {
+                let ix = rect.left() + 18.0;
+                ui.painter().circle_filled(pos2(ix, rect.top() + 18.0), 4.0, emerald);
+                ui.painter().text(
+                    pos2(ix + 11.0, rect.top() + 18.0),
+                    Align2::LEFT_CENTER,
+                    format!("Cập nhật v{ver}"),
+                    theme::semibold(12.5),
+                    theme::text(),
+                );
+                let sub = if download_url.is_some() { "Bấm để tải bản mới" } else { "Khởi động lại để cài đặt" };
+                ui.painter().text(
+                    pos2(ix + 11.0, rect.top() + 36.0),
+                    Align2::LEFT_CENTER,
+                    sub,
+                    theme::regular(11.0),
+                    theme::text_dim(),
+                );
+            }
+            if resp.clicked() {
+                match download_url {
+                    Some(url) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
+                    None => app.restart_to_update(ui.ctx()),
+                }
+            }
+        }
         if transferring {
             super::transfer::sidebar_card(app, ui, collapsed, a, icon_x);
         }

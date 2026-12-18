@@ -1052,6 +1052,14 @@ pub struct App {
     /// What the toast up now can undo.
     undo: Option<undo::Undo>,
 
+    // updates
+    updater: Option<crate::update::Updater>,
+    auto_update: bool,
+    update_checked: Option<f64>,
+    update_announced: bool,
+    update_manual_check: bool,
+    restart_for_update: bool,
+
     /// The cache Settings › Storage measures and clears.
     storage: crate::cache::Storage,
     /// Settings › Network: the saved proxy setting (`proxy::active()` is this run's),
@@ -1445,6 +1453,12 @@ impl App {
             destination_name: get("output_device_name").unwrap_or_default(),
             output_devices: Vec::new(),
             language,
+            updater: None,
+            auto_update: get("auto_update").is_none_or(|v| v == "1"),
+            update_checked: None,
+            update_announced: false,
+            update_manual_check: false,
+            restart_for_update: false,
             storage: Default::default(),
             close_to_tray: false,
             autostart: crate::autostart::Start::from_key(&get("autostart").unwrap_or_default()),
@@ -2520,9 +2534,10 @@ impl App {
         if self.undo.is_some() { secs.max(7.0) } else { secs }
     }
 
-    /// Settings › Storage's Clear cache, once asked.
+    /// Settings › Storage's Clear cache, once asked. Keep in-progress/ready update files.
     fn clear_cache(&mut self, ctx: &egui::Context) {
-        self.storage.clear(ctx, self.backend.data_dir(), false);
+        let keep_updates = self.updater.as_ref().is_some_and(|u| matches!(u.state(), crate::update::State::Downloading { .. } | crate::update::State::Ready { .. }));
+        self.storage.clear(ctx, self.backend.data_dir(), keep_updates);
     }
 
 
@@ -2748,6 +2763,7 @@ impl eframe::App for App {
         }
         self.settings_file_picked(ctx, frame);
         transfer::poll(self, ctx, now);
+        self.tick_updates(ctx, now);
         let wayland = integrations::is_wayland(frame);
         // Opened again, or a link, before a launch at sign-in has hidden itself: it stays out.
         if crate::deeplink::take_show() {
@@ -3448,6 +3464,7 @@ impl eframe::App for App {
         storage.set_string("output_device", self.destination.key());
         storage.set_string("output_device_name", self.destination_name.clone());
         storage.set_string("language", self.language.clone().unwrap_or_default());
+        storage.set_string("auto_update", b(self.auto_update));
         // eframe has just saved the window's geometry. Minimized or in the tray that's
         // 0×0 at -32000, which would reopen as a speck: keep the last real one instead.
         if self.window_hidden {
@@ -3584,7 +3601,14 @@ impl eframe::App for App {
             }
             crate::shader::destroy_plus_lighter(gl);
         }
-        if self.restart_app {
+        // A downloaded update installs cleanly as the app closes (and relaunches when requested).
+        let update_ready = self.updater.as_ref().is_some_and(|u| matches!(u.state(), crate::update::State::Ready { .. }));
+        if let Some(u) = &self.updater
+            && (self.restart_for_update || (self.auto_update && update_ready) || (self.restart_app && update_ready))
+        {
+            u.install(self.restart_for_update || self.restart_app);
+        }
+        if self.restart_app && !update_ready {
             relaunch();
         }
     }

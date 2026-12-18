@@ -4994,27 +4994,82 @@ fn settings_about(app: &mut App, ui: &mut Ui) {
             theme::text_dim(),
         );
 
-        let upd_rect = Rect::from_min_size(pos2(card.left() + pad, mid_y + 26.0), vec2(196.0, 38.0));
-        let upd_resp = named(ui.interact(upd_rect, ui.scope_id().with("about-check-update"), Sense::click()), "Kiểm tra cập nhật")
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let uh = theme::anim_bool(ui.ctx(), upd_resp.id.with("h"), upd_resp.hovered(), 0.14);
-        let upd_bg = if light {
-            theme::lerp_color(Color32::from_gray(24), Color32::from_gray(44), uh)
-        } else {
-            theme::lerp_color(Color32::from_rgb(228, 228, 232), Color32::WHITE, uh)
+        let upd_state = app.updater.as_ref().map(|u| u.state()).unwrap_or(crate::update::State::Idle);
+        let (btn_label, btn_icon, btn_ready, btn_busy, dl_pct, status_note): (String, char, bool, bool, Option<f32>, Option<&'static str>) = match &upd_state {
+            crate::update::State::Checking => ("Đang kiểm tra...".to_owned(), icon::HISTORY, false, true, None, None),
+            crate::update::State::Downloading { version: v, percent } => (
+                format!("Đang tải v{v} · {percent}%"),
+                icon::DOWNLOAD,
+                false,
+                true,
+                Some((*percent as f32 / 100.0).clamp(0.0, 1.0)),
+                None,
+            ),
+            crate::update::State::Ready { version: v, .. } => (
+                format!("Khởi động lại · v{v}"),
+                icon::CHECK,
+                true,
+                false,
+                None,
+                Some("Đã tải xong — sẵn sàng cài đặt"),
+            ),
+            crate::update::State::Available { version: v, .. } => (
+                format!("Tải bản mới · v{v}"),
+                icon::DOWNLOAD,
+                true,
+                false,
+                None,
+                Some("Có bản phát hành mới trên GitHub"),
+            ),
+            crate::update::State::UpToDate => ("Kiểm tra cập nhật".to_owned(), icon::HISTORY, false, false, None, Some("Đã là bản mới nhất")),
+            crate::update::State::RateLimited { .. } => ("Kiểm tra cập nhật".to_owned(), icon::HISTORY, false, false, None, Some("GitHub tạm giới hạn, sẽ thử lại sau")),
+            crate::update::State::Failed(_) => ("Thử kiểm tra lại".to_owned(), icon::HISTORY, false, false, None, Some("Không thể kết nối GitHub")),
+            crate::update::State::Idle => ("Kiểm tra cập nhật".to_owned(), icon::HISTORY, false, false, None, None),
         };
-        let upd_fg = if light { Color32::WHITE } else { Color32::from_rgb(16, 16, 20) };
-        ui.painter().rect_filled(upd_rect, 11.0, upd_bg);
-        widgets::icon_at(ui, pos2(upd_rect.left() + 22.0, upd_rect.center().y), icon::HISTORY, 15.0, upd_fg);
+        let btn_g = ui.fonts_mut(|f| f.layout_no_wrap(btn_label.clone(), theme::semibold(13.5), Color32::WHITE));
+        let btn_w = (btn_g.size().x + 56.0).clamp(196.0, (card.width() - pad * 2.0).max(196.0));
+        let upd_rect = Rect::from_min_size(pos2(card.left() + pad, mid_y + 26.0), vec2(btn_w, 38.0));
+        let sense = if btn_busy { Sense::hover() } else { Sense::click() };
+        let upd_resp = named(ui.interact(upd_rect, ui.scope_id().with("about-check-update"), sense), &btn_label);
+        let upd_resp = if btn_busy { upd_resp } else { upd_resp.on_hover_cursor(egui::CursorIcon::PointingHand) };
+        let uh = theme::anim_bool(ui.ctx(), upd_resp.id.with("h"), !btn_busy && upd_resp.hovered(), 0.14);
+        let (upd_bg, upd_fg) = if btn_ready {
+            (theme::lerp_color(LINER_ONLINE, Color32::from_rgb(56, 224, 128), uh), Color32::from_rgb(10, 22, 14))
+        } else if light {
+            (theme::lerp_color(Color32::from_gray(24), Color32::from_gray(44), uh), Color32::WHITE)
+        } else {
+            (theme::lerp_color(Color32::from_rgb(228, 228, 232), Color32::WHITE, uh), Color32::from_rgb(16, 16, 20))
+        };
+        ui.painter().rect_filled(upd_rect, 11.0, if btn_busy { theme::with_alpha(upd_bg, 0.72) } else { upd_bg });
+        if let Some(pct) = dl_pct {
+            let fill = Rect::from_min_size(upd_rect.min, vec2(upd_rect.width() * pct, upd_rect.height()));
+            ui.painter().with_clip_rect(upd_rect).rect_filled(fill, 11.0, theme::with_alpha(LINER_ONLINE, 0.35));
+        }
+        widgets::icon_at(ui, pos2(upd_rect.left() + 22.0, upd_rect.center().y), btn_icon, 15.0, upd_fg);
         ui.painter().text(
             pos2(upd_rect.left() + 38.0, upd_rect.center().y),
             Align2::LEFT_CENTER,
-            "Kiểm tra cập nhật",
+            &btn_label,
             theme::semibold(13.5),
             upd_fg,
         );
+        if let Some(note) = status_note
+            && upd_rect.right() + 180.0 < card.right() - pad
+        {
+            ui.painter().text(
+                pos2(upd_rect.right() + 14.0, upd_rect.center().y),
+                Align2::LEFT_CENTER,
+                note,
+                theme::regular(12.5),
+                if btn_ready { LINER_ONLINE } else { theme::text_dim() },
+            );
+        }
         if upd_resp.clicked() {
-            app.toast(format!("Muziz đang ở phiên bản mới nhất (v{version} · Build {build})"));
+            match upd_state {
+                crate::update::State::Ready { .. } => app.restart_to_update(ui.ctx()),
+                crate::update::State::Available { url, .. } => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
+                _ => app.check_for_updates(ui.ctx()),
+            }
         }
 
         // Bottom row of sleek dark pill buttons (Liner-style action links + existing Muziz actions)
@@ -5052,6 +5107,11 @@ fn settings_about(app: &mut App, ui: &mut Ui) {
 
     // 2. Curated Muziz Details & Open-Source Attributions (no duplicates of Hero Card actions or external source names)
     settings_section(ui, tr!("settings-about"), None, None, |ui| {
+        let auto_lbl = tr!("settings-auto-update");
+        setting_row(ui, auto_lbl, Some(tr!("settings-auto-update-desc")), |ui| {
+            toggle(ui, &mut app.auto_update, auto_lbl);
+        });
+        divider(ui);
         let build_desc = tr!("settings-about-build-desc", build = crate::update::build_number(), date = crate::update::build_time(), platform = crate::update::build_platform());
         setting_row(ui, tr!("settings-about-build"), Some(&build_desc), |_| {});
         for (title, desc) in [
