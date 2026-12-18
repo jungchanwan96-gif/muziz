@@ -73,6 +73,8 @@ enum Eyes {
     Starstruck,
     Startled,
     DiscoShades,
+    KaraokeOpen,
+    KaraokeSoul,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +86,8 @@ enum Mouth {
     Wavy,
     Yawn,
     SingO,
+    KaraokeO,
+    KaraokeSmile,
     Mute,
     Grumpy,
 }
@@ -169,12 +173,12 @@ fn mood_spec(m: Mood) -> MoodSpec {
             glow: hex(0x64748B),
         },
         Mood::Lyrics => MoodSpec {
-            eyes: Eyes::Love,
-            mouth: Mouth::SingO,
+            eyes: Eyes::KaraokeOpen,
+            mouth: Mouth::KaraokeO,
             blush: true,
-            rim: [hex(0x2D5BFF), hex(0x7B8CFF), hex(0xFFFFFF), hex(0xB98BFF), hex(0xFFA6D6)],
-            belly: [hex(0x7B8CFF), hex(0xFFFFFF), hex(0xFFA6D6)],
-            glow: hex(0xB98BFF),
+            rim: [hex(0x3B66FF), hex(0x7B8CFF), hex(0xB98BFF), hex(0xF396D8), hex(0xFFFFFF)],
+            belly: [hex(0x5E8BFF), hex(0xFFFFFF), hex(0xFFA6D6)],
+            glow: hex(0xC49BFF),
         },
         Mood::Spatial => MoodSpec {
             eyes: Eyes::Spatial,
@@ -976,6 +980,7 @@ struct SmoothedRig {
     glow: Color32,
     alpha_blush: f32,
     alpha_disco: f32,
+    alpha_karaoke: f32,
     alpha_sonic: f32,
     alpha_headphones: f32,
     alpha_vinyl: f32,
@@ -1008,6 +1013,7 @@ impl Default for SmoothedRig {
             glow: idle.glow,
             alpha_blush: 0.0,
             alpha_disco: 0.0,
+            alpha_karaoke: 0.0,
             alpha_sonic: 0.0,
             alpha_headphones: 0.0,
             alpha_vinyl: 0.0,
@@ -1041,6 +1047,7 @@ impl SmoothedRig {
             self.glow = spec.glow;
             self.alpha_blush = if target.blush { 1.0 } else { 0.0 };
             self.alpha_disco = if target.disco_phase.is_some() { 1.0 } else { 0.0 };
+            self.alpha_karaoke = if target.karaoke_phase.is_some() { 1.0 } else { 0.0 };
             self.alpha_sonic = if target.sonic_phase.is_some() { 1.0 } else { 0.0 };
             self.alpha_headphones = if target.headphones { 1.0 } else { 0.0 };
             self.alpha_vinyl = if target.vinyl_deck { 1.0 } else { 0.0 };
@@ -1079,6 +1086,7 @@ impl SmoothedRig {
 
         damp_alpha(&mut self.alpha_blush, if target.blush { 1.0 } else { 0.0 }, k_alpha);
         damp_alpha(&mut self.alpha_disco, if target.disco_phase.is_some() { 1.0 } else { 0.0 }, k_alpha);
+        damp_alpha(&mut self.alpha_karaoke, if target.karaoke_phase.is_some() { 1.0 } else { 0.0 }, k_alpha);
         damp_alpha(&mut self.alpha_sonic, if target.sonic_phase.is_some() { 1.0 } else { 0.0 }, k_alpha);
         damp_alpha(&mut self.alpha_headphones, if target.headphones { 1.0 } else { 0.0 }, k_alpha);
         damp_alpha(&mut self.alpha_vinyl, if target.vinyl_deck { 1.0 } else { 0.0 }, k_alpha);
@@ -2234,11 +2242,11 @@ impl MascotState {
                 }
                 Mood::Lyrics => {
                     let sym = self.pick(&["♪", "♫", "♬", "✦"]);
-                    let cols = [hex(0xFFA6D6), hex(0xB98BFF), hex(0xFFFFFF)];
+                    let cols = [hex(0xFFFFFF), hex(0xFFA6D6), hex(0xC49BFF), hex(0x94B8FF)];
                     let c = cols[(self.next_rand() * cols.len() as f32) as usize % cols.len()];
-                    let x = 0.32 + self.next_rand() * 0.36;
-                    self.spawn_particle(sym, c, now, 1.8, x, 0.22, 11.5, false);
-                    self.next_particle_at = now + 0.68;
+                    let x = 0.28 + self.next_rand() * 0.44;
+                    self.spawn_particle(sym, c, now, 1.9, x, 0.20, 12.0, false);
+                    self.next_particle_at = now + 0.56;
                 }
                 Mood::Dj => {
                     let sym = self.pick(&["⚡", "♫", "✦"]);
@@ -2638,6 +2646,7 @@ struct RigPose {
     sonic_phase: Option<f32>,
     vinyl_deck: bool,
     disco_phase: Option<f32>,
+    karaoke_phase: Option<f32>,
     sleep_bubble: Option<f32>,
     loading_shimmer: Option<f32>,
     bass_ring: Option<f32>,
@@ -2670,6 +2679,7 @@ fn compute_pose(st: &MascotState, now: f64) -> RigPose {
         sonic_phase: None,
         vinyl_deck: false,
         disco_phase: None,
+        karaoke_phase: None,
         sleep_bubble: None,
         loading_shimmer: None,
         bass_ring: None,
@@ -2931,19 +2941,32 @@ fn compute_pose(st: &MascotState, now: f64) -> RigPose {
             pose.tail_dy = 3.0;
         }
         Mood::Lyrics => {
-            let p = ((bp / 1.5).fract() as f32) * TAU;
-            pose.rot_deg = -2.5 * p.cos();
-            let up = p.sin() * 0.5 + 0.5;
-            pose.scale_x = 1.02 - 0.04 * up;
-            pose.scale_y = 0.98 + 0.05 * up;
-            pose.dy = -5.0 * up;
-            pose.tail_rot_deg = 1.5 + 11.5 * p.cos();
-            let step = ((bp / 0.75) as u64) % 3;
-            pose.mouth = match step {
-                0 => Mouth::SingO,
-                1 => Mouth::W,
-                _ => Mouth::Open,
+            // Karaoke stage performance: overhead spotlight, handheld glowing mesh mic,
+            // expressive left paw, and soulful 6-phrase eye & singing-mouth choreography.
+            let p = ((bp / 2.2).fract() as f32) * TAU;
+            let sway = p.cos();
+            let bounce = 0.5 - 0.5 * (2.0 * p).cos();
+            pose.rot_deg = -4.2 * sway;
+            pose.scale_x = 1.03 - 0.045 * bounce;
+            pose.scale_y = 0.97 + 0.055 * bounce;
+            pose.dy = -4.5 * bounce;
+            pose.tail_rot_deg = 2.0 + 13.0 * sway;
+            // Left paw lifted gently at the left chest/cheek in rhythm with the song.
+            pose.paw_l = Some((-28.0 - 3.5 * sway, -38.0 - 4.5 * bounce, 0.96 + 0.06 * bounce));
+            pose.karaoke_phase = Some((now * 0.85).fract() as f32);
+            // Expressive 6-phrase vocal cycle matching the karaoke reference animation:
+            // bright pink-sparkle eyes -> soulful closed belt (O) -> happy arched chorus (D).
+            let phrase = ((bp / 1.5).floor() as u64) % 6;
+            let (eyes, mouth) = match phrase {
+                0 => (Eyes::KaraokeOpen, Mouth::W),
+                1 => (Eyes::KaraokeSoul, Mouth::KaraokeO),
+                2 => (Eyes::KaraokeOpen, Mouth::KaraokeO),
+                3 => (Eyes::Love, Mouth::KaraokeSmile),
+                4 => (Eyes::KaraokeOpen, Mouth::W),
+                _ => (Eyes::KaraokeSoul, Mouth::KaraokeO),
             };
+            pose.eyes = eyes;
+            pose.mouth = mouth;
         }
         Mood::Spatial => {
             let s = (t / 4.6 * TAU).sin() * 0.5 + 0.5;
@@ -3122,7 +3145,7 @@ pub fn paint_on_toolbar(
     st.rig.step(&pose, spec, dt);
     let rig = st.rig;
     // Smooth sine-bell eyelid blink (0.0 = open, 1.0 = closed) instead of binary 1-frame snap.
-    let blink_amt = if now < st.blink_until && pose.eyes == Eyes::Round {
+    let blink_amt = if now < st.blink_until && matches!(pose.eyes, Eyes::Round | Eyes::KaraokeOpen) {
         let p = ((st.blink_until - now) / 0.19).clamp(0.0, 1.0) as f32;
         (p * PI).sin()
     } else {
@@ -3156,7 +3179,11 @@ pub fn paint_on_toolbar(
         paint_ellipse_stroke(painter, to_screen_raw(210.0, 260.0), 94.0 * svg_scale * sx, 11.0 * svg_scale * sy, Stroke::new(1.5 * (1.0 - bf * 0.7), theme::with_alpha(rig.glow, alpha)));
     }
 
-    // 2. Spatial sonic wave rings & Disco Ball + Volumetric Spotlight Beams (smoothly faded in/out!).
+    // 2. Spatial sonic wave rings, Karaoke Overhead Spotlight & Disco Ball + Beams (smoothly faded!).
+    if rig.alpha_karaoke > 0.015 {
+        let kp = pose.karaoke_phase.unwrap_or_else(|| (now * 0.85).fract() as f32);
+        paint_karaoke_spotlight(painter, &to_screen_raw, svg_scale, kp, rig.alpha_karaoke);
+    }
     if rig.alpha_disco > 0.015 {
         let dp = pose.disco_phase.unwrap_or_else(|| (now * 0.55).fract() as f32);
         paint_disco_ball_and_beams(painter, &to_screen_raw, svg_scale, dp, now as f32, rig.alpha_disco);
@@ -3358,6 +3385,10 @@ pub fn paint_on_toolbar(
     }
     if rig.alpha_paw_mute > 0.015 {
         paint_paw(painter, to_body(210.0, 176.0), svg_scale * 0.95, 1.0, rig.rim[2], hex(0x94B8FF), rig.alpha_paw_mute);
+    }
+    if rig.alpha_karaoke > 0.015 {
+        let kp = pose.karaoke_phase.unwrap_or_else(|| (now * 0.85).fract() as f32);
+        paint_karaoke_mic(painter, &to_body, svg_scale, kp, now as f32, rig.alpha_karaoke);
     }
 
     // 7. Action & Mood FX overlays.
@@ -3607,6 +3638,159 @@ fn paint_disco_ball_and_beams(
     painter.circle_filled(orb_c + vec2(-r * 0.34, -r * 0.36), (r * 0.16).max(1.1), theme::with_alpha(Color32::WHITE, 0.92 * a));
 }
 
+/// Overhead stage spotlight cone + dual-tone blue/pink floor glow for `Mood::Lyrics` karaoke mode.
+fn paint_karaoke_spotlight(
+    painter: &egui::Painter,
+    to_screen_raw: &impl Fn(f32, f32) -> Pos2,
+    sc: f32,
+    phase: f32,
+    alpha: f32,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    let sway = (phase * TAU).sin() * 5.0;
+    let pulse = 0.88 + 0.12 * (phase * TAU * 2.0).cos();
+
+    // Soft outer volumetric violet-blue stage beam from overhead down across Mochi
+    let outer_beam = vec![
+        to_screen_raw(174.0 + sway * 0.25, 10.0),
+        to_screen_raw(246.0 + sway * 0.25, 10.0),
+        to_screen_raw(322.0 + sway, 260.0),
+        to_screen_raw(98.0 + sway, 260.0),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        outer_beam,
+        theme::with_alpha(hex(0x7B8CFF), 0.12 * pulse * a),
+        Stroke::NONE,
+    ));
+
+    // Warmer inner magenta-lavender core cone
+    let inner_beam = vec![
+        to_screen_raw(186.0 + sway * 0.2, 10.0),
+        to_screen_raw(234.0 + sway * 0.2, 10.0),
+        to_screen_raw(294.0 + sway * 0.75, 260.0),
+        to_screen_raw(126.0 + sway * 0.75, 260.0),
+    ];
+    painter.add(egui::Shape::convex_polygon(
+        inner_beam,
+        theme::with_alpha(hex(0xC49BFF), 0.10 * pulse * a),
+        Stroke::NONE,
+    ));
+
+    // Dual-tone neon floor pool right under Mochi (cobalt left, pink-white right)
+    paint_ellipse_filled(painter, to_screen_raw(172.0, 260.0), 62.0 * sc, 7.5 * sc, theme::with_alpha(hex(0x3B66FF), 0.22 * a));
+    paint_ellipse_filled(painter, to_screen_raw(248.0, 260.0), 62.0 * sc, 7.5 * sc, theme::with_alpha(hex(0xFFA6D6), 0.24 * a));
+}
+
+/// Handheld glowing neon karaoke microphone with diagonal criss-cross mesh grille,
+/// pulsing acoustic wave rings, and Mochi's right paw clasping the handle.
+fn paint_karaoke_mic(
+    painter: &egui::Painter,
+    to_body: &impl Fn(f32, f32) -> Pos2,
+    sc: f32,
+    phase: f32,
+    t: f32,
+    alpha: f32,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    // Gentle vocal rhythm bob + subtle wrist tilt
+    let bob_y = (t * 4.4).sin() * 3.0;
+    let bob_x = (t * 2.2).cos() * 2.0;
+
+    // Mic head sits just below-right of Mochi's mouth; handle angles down-right (~44 deg).
+    let head_svg = [223.0 + bob_x, 183.0 + bob_y];
+    let end_svg = [265.0 + bob_x * 0.7, 226.0 + bob_y * 0.6];
+    let head = to_body(head_svg[0], head_svg[1]);
+    let tail_end = to_body(end_svg[0], end_svg[1]);
+
+    let axis = tail_end - head;
+    let len = axis.length().max(1.0);
+    let dir = axis / len;
+    let perp = vec2(-dir.y, dir.x);
+    let head_r = (16.5 * sc).max(3.6);
+
+    // 1. Expanding translucent sound-wave rings around the mic head
+    for offset in [0.0f32, 0.5] {
+        let f = (phase + offset).fract();
+        let ring_r = head_r * (1.12 + 1.08 * f);
+        let ring_a = (1.0 - f).powf(1.4) * 0.42 * a;
+        let col = if offset < 0.25 { hex(0x94B8FF) } else { hex(0xFFA6D6) };
+        painter.circle_stroke(head, ring_r, Stroke::new((1.35 * sc).max(0.7), theme::with_alpha(col, ring_a)));
+    }
+
+    // 2. Angled cylindrical mic handle (dark core + cobalt-pink neon glow & crisp rim)
+    let h_start = head + dir * (head_r * 0.78);
+    let h_end = tail_end;
+    let w_top = (6.8 * sc).max(1.7);
+    let w_bot = (5.0 * sc).max(1.3);
+    let handle_poly = vec![
+        h_start + perp * w_top,
+        h_end + perp * w_bot,
+        h_end - perp * w_bot,
+        h_start - perp * w_top,
+    ];
+    // Outer soft blue-pink halo along the handle
+    painter.line_segment([h_start, h_end], Stroke::new(w_top * 2.9, theme::with_alpha(hex(0x5E8BFF), 0.24 * a)));
+    painter.add(egui::Shape::convex_polygon(handle_poly.clone(), theme::with_alpha(hex(0x07091C), a), Stroke::NONE));
+    painter.add(egui::Shape::closed_line(handle_poly, Stroke::new((2.2 * sc).max(0.9), theme::with_alpha(hex(0x7B8CFF), 0.92 * a))));
+    // Glowing end-cap & collar accent
+    painter.line_segment(
+        [h_end - perp * (w_bot * 1.15), h_end + perp * (w_bot * 1.15)],
+        Stroke::new((3.0 * sc).max(1.1), theme::with_alpha(hex(0xFFA6D6), 0.95 * a)),
+    );
+    painter.line_segment(
+        [h_start - perp * (w_top * 1.05), h_start + perp * (w_top * 1.05)],
+        Stroke::new((2.4 * sc).max(0.95), theme::with_alpha(Color32::WHITE, 0.85 * a)),
+    );
+
+    // 3. Round neon mesh mic grille head
+    painter.circle_filled(head, head_r * 1.38, theme::with_alpha(hex(0xFFA6D6), 0.22 * a));
+    painter.circle_filled(head, head_r, theme::with_alpha(hex(0x3B66FF), 0.94 * a));
+    // Soft upper-left pink-magenta sheen + specular spot inside the mesh ball
+    painter.circle_filled(head + vec2(-head_r * 0.28, -head_r * 0.24), head_r * 0.64, theme::with_alpha(hex(0xF396D8), 0.68 * a));
+    painter.circle_filled(head + vec2(-head_r * 0.36, -head_r * 0.34), head_r * 0.34, theme::with_alpha(Color32::WHITE, 0.62 * a));
+
+    // Crisp diagonal criss-cross wire mesh clipped mathematically to the circle chord
+    let mesh_st = Stroke::new((1.15 * sc).max(0.6), theme::with_alpha(Color32::WHITE, 0.72 * a));
+    let mesh_r = head_r * 0.92;
+    for frac in [-0.52f32, 0.0, 0.52] {
+        let d = frac * mesh_r;
+        let half = (mesh_r * mesh_r - d * d).max(0.0).sqrt();
+        // Lines parallel to handle axis
+        let c1 = head + perp * d;
+        painter.line_segment([c1 - dir * half, c1 + dir * half], mesh_st);
+        // Lines perpendicular to handle axis
+        let c2 = head + dir * d;
+        painter.line_segment([c2 - perp * half, c2 + perp * half], mesh_st);
+    }
+
+    // Bright luminous white outer ring on the mic grille
+    painter.circle_stroke(head, head_r, Stroke::new((2.5 * sc).max(1.05), theme::with_alpha(Color32::WHITE, 0.96 * a)));
+
+    // 4. Right paw gripping the mic handle (~68% down the handle)
+    let grip = h_start + (h_end - h_start) * 0.62;
+    let paw_rx = (16.0 * sc).max(3.6);
+    let paw_ry = (12.0 * sc).max(2.7);
+    // Oriented ellipse aligned cleanly across the handle
+    let mut paw_pts = Vec::with_capacity(20);
+    for i in 0..20 {
+        let ang = (i as f32 / 20.0) * TAU;
+        let (sa, ca) = ang.sin_cos();
+        // Rotate slightly perpendicular to handle so the paw wraps naturally around it
+        paw_pts.push(grip + perp * (ca * paw_rx) + dir * (sa * paw_ry));
+    }
+    painter.add(egui::Shape::closed_line(paw_pts.clone(), Stroke::new((5.6 * sc).max(2.0), theme::with_alpha(hex(0xFFA6D6), 0.32 * a))));
+    painter.add(egui::Shape::convex_polygon(paw_pts.clone(), theme::with_alpha(hex(0x04050C), a), Stroke::NONE));
+    painter.add(egui::Shape::closed_line(paw_pts, Stroke::new((2.6 * sc).max(1.05), theme::with_alpha(hex(0xFFA6D6), 0.96 * a))));
+    // Tiny curved inner paw highlight matching reference video
+    let mut inner_arc = Vec::with_capacity(7);
+    for i in 0..=6 {
+        let ang = -0.85 + (i as f32 / 6.0) * 1.45;
+        let (sa, ca) = ang.sin_cos();
+        inner_arc.push(grip + perp * (ca * paw_rx * 0.52) - dir * (sa * paw_ry * 0.45 + paw_ry * 0.12));
+    }
+    painter.add(egui::Shape::line(inner_arc, Stroke::new((1.5 * sc).max(0.75), theme::with_alpha(hex(0xFFB7E4), 0.85 * a))));
+}
+
 fn paint_eyes(painter: &egui::Painter, to_face: &impl Fn(f32, f32) -> Pos2, sc: f32, eyes: Eyes, blink_amt: f32, t: f32) {
     let w = (3.2 * sc).max(1.25);
     match eyes {
@@ -3732,6 +3916,33 @@ fn paint_eyes(painter: &egui::Painter, to_face: &impl Fn(f32, f32) -> Pos2, sc: 
             painter.line_segment([sc_p + vec2(-sr, 0.0), sc_p + vec2(sr, 0.0)], st_sp);
             painter.line_segment([sc_p + vec2(0.0, -sr), sc_p + vec2(0.0, sr)], st_sp);
         }
+        Eyes::KaraokeOpen => {
+            // Bright luminous round karaoke eyes with cute pink iris dot at top-right.
+            let ry = (7.4 - 6.6 * blink_amt) * sc;
+            let dot_a = (1.0 - blink_amt * 1.6).clamp(0.0, 1.0);
+            for (cx, cy) in [(176.0, 162.0), (242.0, 151.0)] {
+                let c = to_face(cx, cy);
+                paint_ellipse_filled(painter, c, 9.0 * sc, ry * 1.25, theme::with_alpha(Color32::WHITE, 0.24));
+                paint_ellipse_filled(painter, c, 6.9 * sc, ry, Color32::WHITE);
+                if dot_a > 0.1 {
+                    painter.circle_filled(
+                        to_face(cx + 2.3, cy - 1.8),
+                        (2.4 * sc).max(0.85),
+                        theme::with_alpha(hex(0xF396D8), 0.95 * dot_a),
+                    );
+                }
+            }
+        }
+        Eyes::KaraokeSoul => {
+            // Expressive downward-curved closed eyes (`︶ ︶`) while feeling a karaoke ballad note.
+            for (x0, y0, x1, y1) in [(166.0, 162.0, 187.0, 161.0), (231.0, 151.0, 252.0, 150.0)] {
+                let mut pts = vec![[x0, y0]];
+                quad([x0, y0], [(x0 + x1) * 0.5, y0 + 11.5], [x1, y1], 8, &mut pts);
+                let scr: Vec<Pos2> = pts.iter().map(|&[x, y]| to_face(x, y)).collect();
+                painter.add(egui::Shape::line(scr.clone(), Stroke::new(w * 2.1, theme::with_alpha(hex(0xFFA6D6), 0.28))));
+                painter.add(egui::Shape::line(scr, Stroke::new(w * 1.05, Color32::WHITE)));
+            }
+        }
     }
 }
 
@@ -3777,6 +3988,21 @@ fn paint_mouth(painter: &egui::Painter, to_face: &impl Fn(f32, f32) -> Pos2, sc:
         Mouth::SingO => {
             paint_ellipse_filled(painter, to_face(210.0, 162.0), 4.8 * sc, 6.2 * sc, hex(0x07091C));
             paint_ellipse_stroke(painter, to_face(210.0, 162.0), 4.8 * sc, 6.2 * sc, Stroke::new(w, Color32::WHITE));
+        }
+        Mouth::KaraokeO => {
+            // Luminous rosy-pink singing `O` mouth peeking beside the karaoke mic.
+            let c = to_face(207.0, 166.0);
+            paint_ellipse_filled(painter, c, 9.2 * sc, 10.6 * sc, theme::with_alpha(hex(0xFFA6D6), 0.30));
+            paint_ellipse_filled(painter, c, 6.6 * sc, 7.8 * sc, hex(0xF396D8));
+            paint_ellipse_stroke(painter, c, 6.6 * sc, 7.8 * sc, Stroke::new((w * 1.05).max(1.1), Color32::WHITE));
+        }
+        Mouth::KaraokeSmile => {
+            // Joyful open singing `D` smile filled with warm rosy-pink + crisp white outline.
+            let mut pts = vec![[199.0, 160.0], [218.0, 158.0]];
+            quad([218.0, 158.0], [209.0, 175.0], [199.0, 160.0], 8, &mut pts);
+            let scr: Vec<Pos2> = pts.iter().map(|&[x, y]| to_face(x, y)).collect();
+            painter.add(egui::Shape::convex_polygon(scr.clone(), hex(0xF396D8), Stroke::NONE));
+            painter.add(egui::Shape::closed_line(scr, Stroke::new((w * 1.0).max(1.05), Color32::WHITE)));
         }
         Mouth::Mute => {
             let st = Stroke::new(w, hex(0x94B8FF));
@@ -3975,6 +4201,19 @@ mod tests {
             paint_on_toolbar(&mut st, ui, pos2(1050.0, 720.0), screen, sig, 20.5);
         });
         out.textures_delta.clear();
+
+        // Explicitly render Mood::Lyrics Karaoke across all 6 vocal expression phrases
+        // (spotlight cone + glowing mesh mic + acoustic rings + gripping paw + eye/mouth cycle).
+        sig.lyrics_open = true;
+        st.mood = Mood::Lyrics;
+        for step in 0..6 {
+            st.beat_phase = step as f64 * 1.5 + 0.25;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                paint_on_toolbar(&mut st, ui, pos2(1050.0, 720.0), screen, sig, 22.0 + step as f64 * 0.6);
+            });
+            out.textures_delta.clear();
+        }
+        assert!(st.rig.alpha_karaoke > 0.3, "expected karaoke rig alpha to fade in, got {}", st.rig.alpha_karaoke);
     }
 
     #[test]
