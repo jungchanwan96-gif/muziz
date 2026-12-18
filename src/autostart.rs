@@ -118,7 +118,7 @@ mod imp {
             .filter(|p| p.is_absolute())
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
             .ok_or_else(|| anyhow::anyhow!("no home folder"))?;
-        super::write_or_remove(&config.join("autostart").join("ytm-rs.desktop"), on.then(|| super::desktop_entry(exe)))
+        super::write_or_remove(&config.join("autostart").join("muziz.desktop"), on.then(|| super::desktop_entry(exe)))
     }
 }
 
@@ -195,7 +195,7 @@ fn desktop_entry(exe: &Path) -> String {
         quoted.push(c);
     }
     let quoted = quoted.replace('\\', "\\\\");
-    format!("[Desktop Entry]\nType=Application\nName=YT Music\nIcon=ytm-rs\nExec=\"{quoted}\" {FLAG}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n")
+    format!("[Desktop Entry]\nType=Application\nName=Muziz\nIcon=muziz\nExec=\"{quoted}\" {FLAG}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n")
 }
 
 /// The launch agent: run at sign-in, once.
@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn an_entry_is_written_and_removed() {
         let dir = std::env::temp_dir().join(format!("ytm-autostart-{}", std::process::id()));
-        let file = dir.join("autostart/ytm-rs.desktop");
+        let file = dir.join("autostart/muziz.desktop");
         write_or_remove(&file, Some("x".into())).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "x");
         write_or_remove(&file, None).unwrap();

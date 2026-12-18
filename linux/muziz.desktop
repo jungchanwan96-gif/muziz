@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Muziz
+GenericName=Music Player
+Comment=Fast, native multi-source music player
+Exec=muziz %u
+Icon=muziz
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=muziz;music;player;audio;
+StartupWMClass=Muziz
+MimeType=x-scheme-handler/ytm-rs;x-scheme-handler/muziz;

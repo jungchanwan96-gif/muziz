@@ -288,15 +288,15 @@ pub fn other_copy() -> Option<(&'static str, &'static str)> {
     }
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
     if packaged() {
-        home.join(".local/lib/ytm-rs/install.txt").exists().then_some(("install.sh", "~/.local/lib/ytm-rs/install.sh --uninstall"))
+        home.join(".local/lib/muziz/install.txt").exists().then_some(("install.sh", "~/.local/lib/muziz/install.sh --uninstall"))
     } else if !installed() {
         None
-    } else if Path::new("/usr/lib/ytm-rs/deb.txt").exists() {
-        Some((crate::tr!("settings-another-copy-deb"), "sudo apt remove ytm-rs"))
-    } else if Path::new("/usr/lib/ytm-rs/pacman.txt").exists() {
-        Some((crate::tr!("settings-another-copy-arch"), "sudo pacman -R ytm-rs"))
+    } else if Path::new("/usr/lib/muziz/deb.txt").exists() {
+        Some((crate::tr!("settings-another-copy-deb"), "sudo apt remove muziz"))
+    } else if Path::new("/usr/lib/muziz/pacman.txt").exists() {
+        Some((crate::tr!("settings-another-copy-arch"), "sudo pacman -R muziz"))
     } else {
-        Path::new("/usr/lib/ytm-rs/rpm.txt").exists().then(|| (crate::tr!("settings-another-copy-rpm"), "sudo rpm -e ytm-rs"))
+        Path::new("/usr/lib/muziz/rpm.txt").exists().then(|| (crate::tr!("settings-another-copy-rpm"), "sudo rpm -e muziz"))
     }
 }
 
@@ -311,14 +311,31 @@ pub fn deb_version(version: &str) -> String {
 /// (`0.4.1-nightly.20261126`) as `0.4.1.nightly.20261126`, the name copies before 0.4.1
 /// look for. Inside, its pkgver is `0.4.1nightly.20261126`, which pacman puts before 0.4.1.
 fn pacman_package(version: &str, arch: &str) -> String {
-    format!("ytm-rs-{}-1-{arch}.pkg.tar.zst", version.replace('-', "."))
+    format!("muziz-{}-1-{arch}.pkg.tar.zst", version.replace('-', "."))
 }
 
 /// The .rpm's file, as linux/rpm.sh names it: a nightly (`0.4.1-nightly.20261126`) as
 /// `0.4.1.nightly.20261126`, as the Arch package's. Inside, its version is
 /// `0.4.1~nightly.20261126`, which rpm puts before 0.4.1.
 fn rpm_package(version: &str, arch: &str) -> String {
-    format!("ytm-rs-{}-1.{arch}.rpm", version.replace('-', "."))
+    format!("muziz-{}-1.{arch}.rpm", version.replace('-', "."))
+}
+
+/// The .deb's file, as linux/deb.sh names it.
+fn deb_package(version: &str, arch: &str) -> String {
+    let deb_arch = if arch == "x86_64" { "amd64" } else if arch == "aarch64" { "arm64" } else { arch };
+    format!("muziz_{}_{deb_arch}.deb", deb_version(version))
+}
+
+/// The AppImage's file, as linux/appimage.sh names it.
+fn appimage_package(version: &str, arch: &str) -> String {
+    format!("Muziz-{version}-linux-{arch}.AppImage")
+}
+
+/// The Linux tarball's file (installer or portable).
+fn linux_tarball_package(version: &str, arch: &str, portable: bool) -> String {
+    let kind = if portable { "portable-" } else { "" };
+    format!("Muziz-{kind}{version}-linux-{arch}.tar.gz")
 }
 
 /// The `.app` bundle a binary is in (`X.app/Contents/MacOS/ytm-rs`).
@@ -337,15 +354,13 @@ fn asset_name(version: &str) -> String {
         return rpm_package(version, arch);
     }
     if cfg!(target_os = "linux") && appimage() {
-        return format!("ytm-rs-{version}-linux-{arch}.AppImage");
+        return appimage_package(version, arch);
     }
     if cfg!(target_os = "linux") && deb() {
-        let arch = if arch == "x86_64" { "amd64" } else if arch == "aarch64" { "arm64" } else { arch };
-        return format!("ytm-rs_{}_{arch}.deb", deb_version(version));
+        return deb_package(version, arch);
     }
     if cfg!(target_os = "linux") {
-        let kind = if portable { "portable-" } else { "" };
-        return format!("ytm-rs-{kind}{version}-linux-{arch}.tar.gz");
+        return linux_tarball_package(version, arch, portable);
     }
     if cfg!(target_os = "macos") {
         return if portable {
@@ -1034,9 +1049,9 @@ fn unzip_exe(zip: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
     #[cfg(not(windows))]
     let exe = std::fs::read_dir(dir)?
         .flatten()
-        .flat_map(|e| [e.path().join("ytm-rs"), e.path().join("Muziz.app/Contents/MacOS/Muziz"), e.path().join("ytm-rs.app/Contents/MacOS/ytm-rs")])
+        .flat_map(|e| [e.path().join("muziz"), e.path().join("ytm-rs"), e.path().join("Muziz.app/Contents/MacOS/Muziz"), e.path().join("ytm-rs.app/Contents/MacOS/ytm-rs")])
         .find(|p| p.is_file())
-        .unwrap_or_else(|| dir.join("ytm-rs"));
+        .unwrap_or_else(|| dir.join("muziz"));
     anyhow::ensure!(status.success() && exe.exists(), "couldn't unpack {}", zip.display());
     Ok(exe)
 }
@@ -1120,7 +1135,7 @@ fn client() -> anyhow::Result<reqwest::Client> {
 
 #[cfg(test)]
 mod tests {
-    use super::{asset_sha256, deb_version, file_sha256, in_flatpak, launch_nightly, newer, pacman_package, pick_release, rate_limit_wait, rpm_package, wanted};
+    use super::{appimage_package, asset_sha256, deb_package, deb_version, file_sha256, in_flatpak, launch_nightly, linux_tarball_package, newer, pacman_package, pick_release, rate_limit_wait, rpm_package, wanted};
     use reqwest::{StatusCode, header::HeaderMap};
     use serde_json::json;
     use std::time::{Duration, UNIX_EPOCH};
@@ -1183,22 +1198,29 @@ name=io.github.grapedjuice.ytm-rs
         assert_eq!(deb_version("0.4.1-nightly.20261126.2"), "0.4.1+nightly.20261126.2");
     }
 
-    /// The names linux/arch.sh gives its package, which the Arch copy looks for, as do
-    /// copies before 0.4.1 (the pkgver in it, `0.4.1nightly.*`, is arch.sh's).
+    /// The names linux/arch.sh gives its package, which the Arch copy looks for.
     #[test]
     fn pacman_packages() {
-        assert_eq!(pacman_package("0.4.1", "x86_64"), "ytm-rs-0.4.1-1-x86_64.pkg.tar.zst");
-        assert_eq!(pacman_package("0.4.1-nightly.20261126", "x86_64"), "ytm-rs-0.4.1.nightly.20261126-1-x86_64.pkg.tar.zst");
-        assert_eq!(pacman_package("0.4.1-nightly.20261126.2", "x86_64"), "ytm-rs-0.4.1.nightly.20261126.2-1-x86_64.pkg.tar.zst");
+        assert_eq!(pacman_package("0.4.2", "x86_64"), "muziz-0.4.2-1-x86_64.pkg.tar.zst");
+        assert_eq!(pacman_package("0.4.2-nightly.20261126", "x86_64"), "muziz-0.4.2.nightly.20261126-1-x86_64.pkg.tar.zst");
+        assert_eq!(pacman_package("0.4.2-nightly.20261126.2", "x86_64"), "muziz-0.4.2.nightly.20261126.2-1-x86_64.pkg.tar.zst");
     }
 
-    /// The names linux/rpm.sh gives the .rpm, which the rpm copy looks for (the version
-    /// in it, `0.4.1~nightly.*`, is rpm.sh's).
+    /// The names linux/rpm.sh gives the .rpm, which the rpm copy looks for.
     #[test]
     fn rpm_packages() {
-        assert_eq!(rpm_package("0.4.1", "x86_64"), "ytm-rs-0.4.1-1.x86_64.rpm");
-        assert_eq!(rpm_package("0.4.1-nightly.20261126", "x86_64"), "ytm-rs-0.4.1.nightly.20261126-1.x86_64.rpm");
-        assert_eq!(rpm_package("0.4.1-nightly.20261126.2", "x86_64"), "ytm-rs-0.4.1.nightly.20261126.2-1.x86_64.rpm");
+        assert_eq!(rpm_package("0.4.2", "x86_64"), "muziz-0.4.2-1.x86_64.rpm");
+        assert_eq!(rpm_package("0.4.2-nightly.20261126", "x86_64"), "muziz-0.4.2.nightly.20261126-1.x86_64.rpm");
+        assert_eq!(rpm_package("0.4.2-nightly.20261126.2", "x86_64"), "muziz-0.4.2.nightly.20261126.2-1.x86_64.rpm");
+    }
+
+    #[test]
+    fn linux_packages_match_muziz_release_convention() {
+        assert_eq!(deb_package("0.4.2", "x86_64"), "muziz_0.4.2_amd64.deb");
+        assert_eq!(deb_package("0.4.2", "aarch64"), "muziz_0.4.2_arm64.deb");
+        assert_eq!(appimage_package("0.4.2", "x86_64"), "Muziz-0.4.2-linux-x86_64.AppImage");
+        assert_eq!(linux_tarball_package("0.4.2", "x86_64", false), "Muziz-0.4.2-linux-x86_64.tar.gz");
+        assert_eq!(linux_tarball_package("0.4.2", "x86_64", true), "Muziz-portable-0.4.2-linux-x86_64.tar.gz");
     }
 
     #[cfg(target_os = "macos")]
