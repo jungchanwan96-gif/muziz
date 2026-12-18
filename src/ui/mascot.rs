@@ -4165,6 +4165,10 @@ mod tests {
     fn mochi_cat_renders_all_moods_and_actions_without_panics() {
         let ctx = egui::Context::default();
         let mut st = MascotState::default();
+        // Keep test deterministic on headless CI runners where CoreAudio volume may be muted/0%.
+        st.sys_vol_checked_at = 999.0;
+        st.sys_vol = 0.5;
+        st.sys_muted = false;
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0));
         let mut sig = base_sig();
         sig.playing = true;
