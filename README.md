@@ -68,11 +68,13 @@ Muziz tự động kiểm tra bản cập nhật mới mỗi khi khởi động,
 
 ## Phát hành bản mới (dành cho nhà phát triển)
 
+Mỗi bản phát hành mới cần tăng số phiên bản theo chuẩn SemVer (`v1.0.0` → `v1.0.1` cho bản vá lỗi, `v1.1.0` cho tính năng mới, `v2.0.0` cho thay đổi lớn) để người dùng đang dùng bản cũ tự động nhận cập nhật.
+
 Chỉ cần tăng `version` trong `Cargo.toml`, commit và đẩy tag mới — GitHub Actions sẽ tự động build cho cả **macOS (Apple Silicon & Intel)** và **Linux (AppImage, `.deb`, `.rpm`, `.tar.gz`)** rồi xuất bản lên GitHub Releases:
 
 ```bash
-git tag v0.4.3
-git push origin main v0.4.3
+git tag v1.0.1
+git push origin main v1.0.1
 ```
 
 ---

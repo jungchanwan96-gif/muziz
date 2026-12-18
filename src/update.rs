@@ -525,28 +525,16 @@ fn spawn(cmd: &mut Command) -> bool {
     cmd.spawn().inspect_err(|e| log::warn!("update: couldn't start {}: {e}", cmd.get_program().display())).is_ok()
 }
 
-/// `a` is newer than `b` (dotted numeric versions, a leading "v" ignored). A nightly
-/// (`0.4.1-nightly.20261126`) is named after the version it leads up to, so it's older
-/// than that release and newer than any lower version; nightlies of a version go by
-/// build. Nightlies before 0.4.1 were named after the release before them
-/// (`0.4.0-nightly.20261125`, built after 0.4.0), so they count as before it now:
-/// only copies from before this run them, and they go on to the newer names
-/// (`0.4.1-nightly.*` is newer than them by the old order too).
-///
-/// 2.0.x was a joke between 0.3.4 and 0.4.0, so it counts as 0.3.4.x: 2.0.2
-/// and the 2.0.3 that brings it back go on to 0.4.0, and nothing goes back to them.
-/// A real 2.0 would have to skip to 2.1.
+/// `a` is newer than `b` (strict dotted numeric semver, a leading "v" ignored). A nightly
+/// (`1.0.1-nightly.20261220`) leads up to its target release, so it is older than `1.0.1`
+/// and newer than `1.0.0`; nightlies of the same version compare by build number.
 pub fn newer(a: &str, b: &str) -> bool {
     let nums = |s: &str| s.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    let base = |s: &str| match nums(s).as_slice() {
-        [2, 0, rest @ ..] => [0, 3, 4].iter().chain(rest).copied().collect(),
-        n => n.to_vec(),
-    };
     let parse = |v: &str| {
         let v = v.trim_start_matches('v');
         match v.split_once(NIGHTLY) {
-            Some((b, build)) => (base(b), Some(nums(build))),
-            None => (base(v), None),
+            Some((b, build)) => (nums(b), Some(nums(build))),
+            None => (nums(v), None),
         }
     };
     let cmp = |a: &[u64], b: &[u64]| {
@@ -1201,33 +1189,33 @@ name=io.github.grapedjuice.ytm-rs
     /// The names linux/arch.sh gives its package, which the Arch copy looks for.
     #[test]
     fn pacman_packages() {
-        assert_eq!(pacman_package("0.4.2", "x86_64"), "muziz-0.4.2-1-x86_64.pkg.tar.zst");
-        assert_eq!(pacman_package("0.4.2-nightly.20261126", "x86_64"), "muziz-0.4.2.nightly.20261126-1-x86_64.pkg.tar.zst");
-        assert_eq!(pacman_package("0.4.2-nightly.20261126.2", "x86_64"), "muziz-0.4.2.nightly.20261126.2-1-x86_64.pkg.tar.zst");
+        assert_eq!(pacman_package("1.0.0", "x86_64"), "muziz-1.0.0-1-x86_64.pkg.tar.zst");
+        assert_eq!(pacman_package("1.0.1-nightly.20261220", "x86_64"), "muziz-1.0.1.nightly.20261220-1-x86_64.pkg.tar.zst");
+        assert_eq!(pacman_package("1.0.1-nightly.20261220.2", "x86_64"), "muziz-1.0.1.nightly.20261220.2-1-x86_64.pkg.tar.zst");
     }
 
     /// The names linux/rpm.sh gives the .rpm, which the rpm copy looks for.
     #[test]
     fn rpm_packages() {
-        assert_eq!(rpm_package("0.4.2", "x86_64"), "muziz-0.4.2-1.x86_64.rpm");
-        assert_eq!(rpm_package("0.4.2-nightly.20261126", "x86_64"), "muziz-0.4.2.nightly.20261126-1.x86_64.rpm");
-        assert_eq!(rpm_package("0.4.2-nightly.20261126.2", "x86_64"), "muziz-0.4.2.nightly.20261126.2-1.x86_64.rpm");
+        assert_eq!(rpm_package("1.0.0", "x86_64"), "muziz-1.0.0-1.x86_64.rpm");
+        assert_eq!(rpm_package("1.0.1-nightly.20261220", "x86_64"), "muziz-1.0.1.nightly.20261220-1.x86_64.rpm");
+        assert_eq!(rpm_package("1.0.1-nightly.20261220.2", "x86_64"), "muziz-1.0.1.nightly.20261220.2-1.x86_64.rpm");
     }
 
     #[test]
     fn linux_packages_match_muziz_release_convention() {
-        assert_eq!(deb_package("0.4.2", "x86_64"), "muziz_0.4.2_amd64.deb");
-        assert_eq!(deb_package("0.4.2", "aarch64"), "muziz_0.4.2_arm64.deb");
-        assert_eq!(appimage_package("0.4.2", "x86_64"), "Muziz-0.4.2-linux-x86_64.AppImage");
-        assert_eq!(linux_tarball_package("0.4.2", "x86_64", false), "Muziz-0.4.2-linux-x86_64.tar.gz");
-        assert_eq!(linux_tarball_package("0.4.2", "x86_64", true), "Muziz-portable-0.4.2-linux-x86_64.tar.gz");
+        assert_eq!(deb_package("1.0.0", "x86_64"), "muziz_1.0.0_amd64.deb");
+        assert_eq!(deb_package("1.0.0", "aarch64"), "muziz_1.0.0_arm64.deb");
+        assert_eq!(appimage_package("1.0.0", "x86_64"), "Muziz-1.0.0-linux-x86_64.AppImage");
+        assert_eq!(linux_tarball_package("1.0.0", "x86_64", false), "Muziz-1.0.0-linux-x86_64.tar.gz");
+        assert_eq!(linux_tarball_package("1.0.0", "x86_64", true), "Muziz-portable-1.0.0-linux-x86_64.tar.gz");
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_asset_name_matches_muziz_release_convention() {
-        let expected = format!("Muziz-0.4.3-macos-{}.dmg", std::env::consts::ARCH);
-        assert_eq!(super::asset_name("0.4.3"), expected);
+        let expected = format!("Muziz-1.0.0-macos-{}.dmg", std::env::consts::ARCH);
+        assert_eq!(super::asset_name("1.0.0"), expected);
     }
 
     #[test]
@@ -1264,21 +1252,20 @@ name=io.github.grapedjuice.ytm-rs
         assert!(newer("v0.4.0", "0.4.0-nightly.20261126"));
     }
 
-    /// 2.0.x counts as 0.3.4.x: 2.0.2 and 2.0.3 go on to 0.4.x and its nightlies, and
-    /// nothing goes back to them.
+    /// Strict monotonically increasing semver ordering for Muziz (`0.4.2 -> 1.0.0 -> 1.0.1 -> 1.1.0 -> 2.0.0`).
     #[test]
-    fn two_point_oh() {
-        for v in ["2.0.2", "2.0.3", "2.0.2-nightly.20261124"] {
-            for later in ["v0.4.0", "v0.4.1-nightly.20261126", "v0.4.1", "v0.5.0-nightly.20261201"] {
-                assert!(newer(later, v), "{later} over {v}");
-                assert!(!newer(&format!("v{v}"), later.trim_start_matches('v')), "{v} over {later}");
+    fn strict_semver_progression() {
+        let versions = ["0.4.2", "1.0.0-nightly.20261218", "1.0.0", "1.0.1", "1.1.0", "1.10.0", "2.0.0", "2.0.1"];
+        for i in 0..versions.len() {
+            assert!(!newer(&format!("v{}", versions[i]), versions[i]));
+            for j in (i + 1)..versions.len() {
+                assert!(newer(&format!("v{}", versions[j]), versions[i]), "{} should be newer than {}", versions[j], versions[i]);
+                assert!(!newer(&format!("v{}", versions[i]), versions[j]), "{} should not be newer than {}", versions[i], versions[j]);
             }
         }
-        assert!(newer("v2.0.3", "2.0.2"));
-        assert!(newer("v2.0.2", "0.3.4"));
-        assert!(wanted("v0.4.1-nightly.20261126", "2.0.2", true));
-        assert!(wanted("v0.4.0", "2.0.3", false));
-        assert!(!wanted("v2.0.3", "0.4.1-nightly.20261126", true));
+        assert!(wanted("v1.0.0", "0.4.2", false));
+        assert!(wanted("v1.0.1", "1.0.0", false));
+        assert!(wanted("v2.0.0", "1.9.9", false));
     }
 
     fn release(tag: &str, prerelease: bool) -> serde_json::Value {
@@ -1286,7 +1273,7 @@ name=io.github.grapedjuice.ytm-rs
     }
 
     /// What the feed would list, newest first: `extra`, then the releases up to now, with
-    /// nightlies of the old naming, a test build and a draft.
+    /// nightlies, a test build and a draft.
     fn feed(extra: &[serde_json::Value]) -> serde_json::Value {
         let mut list = extra.to_vec();
         list.extend([
@@ -1295,9 +1282,6 @@ name=io.github.grapedjuice.ytm-rs
             release("v0.4.0-nightly.20261126", true),
             release("v0.4.0-nightly.20261125", true),
             release("v0.4.0", false),
-            release("v2.0.3", false),
-            release("v2.0.2-nightly.20261124", true),
-            release("v2.0.2", false),
             release("v0.3.4-nightly.20261122", true),
             release("v0.3.4", false),
         ]);

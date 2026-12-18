@@ -2,7 +2,7 @@ name: Release Muziz
 
 # Automatically builds macOS (Apple Silicon aarch64 & Intel x86_64) and Linux (x86_64:
 # AppImage, .deb, .rpm, install.sh tarball & portable tarball) whenever a version tag
-# (e.g. v0.4.2, v0.4.3, v1.0.0) is pushed or dispatched manually, then publishes them to
+# (e.g. v1.0.0, v1.0.1, v1.1.0, v2.0.0) is pushed or dispatched manually, then publishes them to
 # GitHub Releases so Muziz's built-in Auto-Updater picks them up.
 on:
   push:
@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build & publish (e.g. v0.4.2)"
+        description: "Release tag to build & publish (always increment: v1.0.0, v1.0.1, v1.1.0...)"
         required: true
         type: string
       platforms:
