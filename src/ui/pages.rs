@@ -4953,9 +4953,10 @@ fn settings_about(app: &mut App, ui: &mut Ui) {
             ui.ctx().data_mut(|d| d.insert_temp(wm_id, handle.clone()));
             handle
         });
-        let wm_w = card.width();
-        let wm_h = wm_w * (WM_VB_H / WM_VB_W);
-        let wm_rect = Rect::from_center_size(card.center(), vec2(wm_w, wm_h));
+        let max_w = (card.width() - 36.0).max(120.0);
+        let max_h = (card.height() - 32.0).max(80.0);
+        let scale = (max_w / WM_VB_W).min(max_h / WM_VB_H);
+        let wm_rect = Rect::from_center_size(card.center(), vec2(WM_VB_W * scale, WM_VB_H * scale));
         let wm_tint = if light { Color32::from_black_alpha(14) } else { Color32::from_white_alpha(14) };
         let wm_painter = ui.painter().with_clip_rect(card);
         wm_painter.image(wm_tex.id(), wm_rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), wm_tint);

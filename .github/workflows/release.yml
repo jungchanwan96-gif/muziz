@@ -18,7 +18,8 @@ permissions:
 
 jobs:
   macos:
-    runs-on: macos-latest
+    # Use macos-15-intel to avoid GitHub's arm64 runner capacity timeouts; cross-compiles both aarch64 & x86_64 cleanly.
+    runs-on: macos-15-intel
     strategy:
       fail-fast: false
       matrix:
@@ -48,8 +49,8 @@ jobs:
           key: muziz-macos-${{ matrix.arch }}
 
       - name: Run unit tests
-        if: matrix.arch == 'aarch64'
-        run: cargo test --locked --target aarch64-apple-darwin -- update::tests mascot::tests
+        if: matrix.arch == 'x86_64'
+        run: cargo test --locked --target x86_64-apple-darwin -- update::tests mascot::tests
 
       - name: Build release binary
         env:
