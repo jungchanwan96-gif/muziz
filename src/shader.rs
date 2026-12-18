@@ -7,7 +7,7 @@
 //! the GPU (#752). The same shader is written twice: GLSL for OpenGL, WGSL for wgpu (see
 //! renderer.rs).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use eframe::glow::{self, HasContext};
@@ -132,8 +132,9 @@ void main() {
 "#;
 
 /// Squares along each side of the grid the warp is worked out on. The warp's finest noise
-/// spans about a window's width, so between corners this close it is all but a straight line.
-const GRID: u32 = 64;
+/// spans about a window's width (`0.35x`–`0.9x`), so a 16×16 mesh is visually identical to 64×64
+/// while cutting vertex-shader Simplex noise work by 16× for cool, quiet GPU operation.
+const GRID: u32 = 16;
 
 /// [`VERTEX`] and [`FRAGMENT`] in WGSL, for wgpu; keep the two in step.
 const WGSL: &str = r#"
@@ -711,7 +712,7 @@ struct Edges {
     feather: f32,
 }
 
-const LEVELS: usize = 6;
+const LEVELS: usize = 4;
 
 struct GlassProgram {
     program: glow::Program,
@@ -732,10 +733,26 @@ struct GlassGl {
     tex: [glow::Texture; LEVELS],
     /// The window's size the textures were made for.
     size: [i32; 2],
+    /// Which `GLASS_FRAME` epoch `tex[0]` already holds the blurred full-window backdrop for.
+    blurred_frame: u64,
 }
 
 static GLASS: OnceLock<Mutex<Option<GlassGl>>> = OnceLock::new();
 static GLASS_ON: AtomicBool = AtomicBool::new(true);
+static GLASS_FRAME: AtomicU64 = AtomicU64::new(1);
+
+/// Advance the per-frame frosted-glass snapshot epoch once at the start of each rendered frame
+/// so all frosted panels in the same frame share ONE quarter-res blur pyramid instead of
+/// triggering 4–8 separate full-Retina `glBlitFramebuffer` stalls & 48+ Metal render passes.
+pub fn begin_glass_frame() {
+    GLASS_FRAME.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Invalidate the shared glass snapshot mid-frame (e.g. after Now Playing paints its opaque
+/// backdrop over the main page) so panels drawn over the new layer blur its backdrop cleanly.
+pub fn invalidate_glass_frame() {
+    GLASS_FRAME.fetch_add(1, Ordering::Relaxed);
+}
 
 /// Settings › Appearance: frosted panels on or off.
 pub fn set_glass_on(on: bool) {
@@ -783,6 +800,7 @@ pub fn shrink_glass(gl: &glow::Context) {
     let mut guard = glass.lock().unwrap();
     let Some(g) = guard.as_mut().filter(|g| g.size != [0, 0]) else { return };
     g.size = [0, 0];
+    g.blurred_frame = 0;
     unsafe {
         for t in g.tex {
             gl.bind_texture(glow::TEXTURE_2D, Some(t));
@@ -829,7 +847,7 @@ fn make_glass(gl: &glow::Context) -> anyhow::Result<GlassGl> {
             }
             tex.push(t);
         }
-        Ok(GlassGl { down, up, show, show_loc, vao, fbo, tex: tex.try_into().map_err(|_| anyhow::anyhow!("textures"))?, size: [0, 0] })
+        Ok(GlassGl { down, up, show, show_loc, vao, fbo, tex: tex.try_into().map_err(|_| anyhow::anyhow!("textures"))?, size: [0, 0], blurred_frame: 0 })
     }
 }
 
@@ -854,80 +872,41 @@ fn frost_with(painter: &egui::Painter, rect: egui::Rect, f: Frost, bright: f32, 
     if f.opacity <= 0.0 || f.look[0] <= 0.0 || !glass_ready() {
         return;
     }
+    let epoch = GLASS_FRAME.load(Ordering::Relaxed);
     let cb = eframe::egui_glow::CallbackFn::new(move |info, painter| {
         let gl = painter.gl();
         let Some(lock) = GLASS.get() else { return };
         let mut guard = lock.lock().unwrap();
         let Some(g) = guard.as_mut() else { return };
-        unsafe { draw_frost(gl, g, &info, f, bright, edges) };
+        unsafe { draw_frost(gl, g, &info, f, bright, edges, epoch) };
     });
     painter.add(egui::PaintCallback { rect, callback: Arc::new(cb) });
 }
 
-unsafe fn draw_frost(gl: &glow::Context, g: &mut GlassGl, info: &egui::PaintCallbackInfo, f: Frost, bright: f32, edges: Edges) {
+unsafe fn draw_frost(gl: &glow::Context, g: &mut GlassGl, info: &egui::PaintCallbackInfo, f: Frost, bright: f32, edges: Edges, epoch: u64) {
     unsafe {
         let [sw, sh] = info.screen_size_px.map(|v| v as i32);
         if sw <= 0 || sh <= 0 {
             return;
         }
+        // Quarter-res base pyramid (`sw >> 2`, `sh >> 2` -> 16x fewer pixels than full Retina,
+        // ~4x less VRAM & memory bandwidth than half-res) with 3 Kawase passes for silky frost.
+        let level_size = |i: usize| ((sw >> (i + 2)).max(1), (sh >> (i + 2)).max(1));
         if g.size != [sw, sh] {
-            // Textures follow the window: half, a quarter, ... of it. Under 2 MB at 1080p.
             g.size = [sw, sh];
+            g.blurred_frame = 0;
             for (i, t) in g.tex.iter().enumerate() {
+                let (w, h) = level_size(i);
                 gl.bind_texture(glow::TEXTURE_2D, Some(*t));
-                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, (sw >> (i + 1)).max(1), (sh >> (i + 1)).max(1), 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w, h, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
             }
         }
         let vp = info.viewport_in_pixels();
-        let sigma = (f.look[0] * info.pixels_per_point).max(1.0);
-        // Each level about doubles the blur; the sample distance covers what's in between.
-        let n = ((sigma / 1.5).log2().ceil() as i32).clamp(1, LEVELS as i32 - 1) as usize;
-        let offset = (sigma / (1.5 * (1u32 << (n - 1)) as f32)).clamp(0.6, 2.0);
-        let pad = if edges.contained { 0 } else { (sigma * 2.5) as i32 + (2 << n) };
-        // The region to read, with room around it so its edges have something to blur with,
-        // on a grid so every level lines up.
-        let snap = 1 << n;
-        let x0 = ((vp.left_px - pad).max(0) / snap) * snap;
-        let y0 = ((vp.from_bottom_px - pad).max(0) / snap) * snap;
-        let x1 = (((vp.left_px + vp.width_px + pad).min(sw) + snap - 1) / snap * snap).min(sw);
-        let y1 = (((vp.from_bottom_px + vp.height_px + pad).min(sh) + snap - 1) / snap * snap).min(sh);
-        if x1 <= x0 || y1 <= y0 {
+        if vp.width_px <= 0 || vp.height_px <= 0 {
             return;
         }
-        // Level `i`'s region and its texture's size.
-        let lv = |i: usize| (x0 >> (i + 1), y0 >> (i + 1), (x1 >> (i + 1)).max((x0 >> (i + 1)) + 1), (y1 >> (i + 1)).max((y0 >> (i + 1)) + 1));
-        let tex_size = |i: usize| ((sw >> (i + 1)).max(1) as f32, (sh >> (i + 1)).max(1) as f32);
-        let src_box = |i: usize| {
-            let (a, b, c, d) = lv(i);
-            let (w, h) = tex_size(i);
-            [a as f32 / w, b as f32 / h, c as f32 / w, d as f32 / h]
-        };
-        // Where level `i`'s samples may land. Usually its whole region; contained, the panel's
-        // box in it, taken in to the middle of its edge texels so none of what's outside is
-        // mixed in.
-        let lim = |i: usize| {
-            if !edges.contained {
-                return src_box(i);
-            }
-            let s = (2u32 << i) as f32;
-            let (w, h) = tex_size(i);
-            let inset = |lo: i32, hi: i32| {
-                let (lo, hi) = (lo as f32 / s + 0.5, hi as f32 / s - 0.5);
-                if lo <= hi { (lo, hi) } else { ((lo + hi) / 2.0, (lo + hi) / 2.0) }
-            };
-            let (xl, xh) = inset(vp.left_px.max(0), (vp.left_px + vp.width_px).min(sw));
-            let (yl, yh) = inset(vp.from_bottom_px.max(0), (vp.from_bottom_px + vp.height_px).min(sh));
-            [xl / w, yl / h, xh / w, yh / h]
-        };
-        gl.disable(glow::SCISSOR_TEST);
-        gl.disable(glow::BLEND);
         gl.bind_vertex_array(Some(g.vao));
         gl.active_texture(glow::TEXTURE0);
-        gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(g.fbo));
-        gl.framebuffer_texture_2d(glow::DRAW_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(g.tex[0]), 0);
-        let (a, b, c, d) = lv(0);
-        gl.blit_framebuffer(x0, y0, x1, y1, a, b, c, d, glow::COLOR_BUFFER_BIT, glow::LINEAR);
-        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(g.fbo));
         let set = |p: &GlassProgram, src: [f32; 4], lim: [f32; 4], step: [f32; 2]| {
             gl.use_program(Some(p.program));
             gl.uniform_1_i32(p.tex.as_ref(), 0);
@@ -935,38 +914,72 @@ unsafe fn draw_frost(gl: &glow::Context, g: &mut GlassGl, info: &egui::PaintCall
             gl.uniform_4_f32(p.lim.as_ref(), lim[0], lim[1], lim[2], lim[3]);
             gl.uniform_2_f32(p.step.as_ref(), step[0], step[1]);
         };
-        // Down...
-        for i in 1..n {
-            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(g.tex[i]), 0);
-            let (a, b, c, d) = lv(i);
-            gl.viewport(a, b, c - a, d - b);
-            gl.bind_texture(glow::TEXTURE_2D, Some(g.tex[i - 1]));
-            let (w, h) = tex_size(i - 1);
-            set(&g.down, src_box(i - 1), lim(i - 1), [offset / w, offset / h]);
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+
+        // Build the quarter-res blurred backdrop pyramid ONCE per frame epoch and reuse `g.tex[0]`
+        // across every frosted panel in that epoch (1 blit + 4 tiny passes instead of 48–80!).
+        if g.blurred_frame != epoch {
+            let sigma = (f.look[0] * info.pixels_per_point).max(1.0);
+            let n = ((sigma / 4.0).log2().ceil() as i32).clamp(2, LEVELS as i32 - 1) as usize;
+            let offset = (sigma / (4.0 * (1u32 << (n - 1).saturating_sub(1)) as f32)).clamp(0.75, 1.85);
+            let full_box = [0.0f32, 0.0, 1.0, 1.0];
+
+            gl.disable(glow::SCISSOR_TEST);
+            gl.disable(glow::BLEND);
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(g.fbo));
+            gl.framebuffer_texture_2d(glow::DRAW_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(g.tex[0]), 0);
+            let (w0, h0) = level_size(0);
+            gl.blit_framebuffer(0, 0, sw, sh, 0, 0, w0, h0, glow::COLOR_BUFFER_BIT, glow::LINEAR);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(g.fbo));
+            // Down (typically 2 tiny passes: 1/8 -> 1/16 res)...
+            for i in 1..n {
+                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(g.tex[i]), 0);
+                let (dw, dh) = level_size(i);
+                gl.viewport(0, 0, dw, dh);
+                gl.bind_texture(glow::TEXTURE_2D, Some(g.tex[i - 1]));
+                let (pw, ph) = level_size(i - 1);
+                set(&g.down, full_box, full_box, [offset / pw as f32, offset / ph as f32]);
+                gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            }
+            // ... and back up into `g.tex[0]`.
+            for i in (0..n.saturating_sub(1)).rev() {
+                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(g.tex[i]), 0);
+                let (dw, dh) = level_size(i);
+                gl.viewport(0, 0, dw, dh);
+                gl.bind_texture(glow::TEXTURE_2D, Some(g.tex[i + 1]));
+                let (pw, ph) = level_size(i + 1);
+                set(&g.up, full_box, full_box, [offset * 0.5 / pw as f32, offset * 0.5 / ph as f32]);
+                gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            }
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            gl.enable(glow::BLEND);
+            gl.enable(glow::SCISSOR_TEST);
+            g.blurred_frame = epoch;
         }
-        // ... and back up.
-        for i in (0..n.saturating_sub(1)).rev() {
-            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(g.tex[i]), 0);
-            let (a, b, c, d) = lv(i);
-            gl.viewport(a, b, c - a, d - b);
-            gl.bind_texture(glow::TEXTURE_2D, Some(g.tex[i + 1]));
-            let (w, h) = tex_size(i + 1);
-            set(&g.up, src_box(i + 1), lim(i + 1), [offset * 0.5 / w, offset * 0.5 / h]);
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
-        }
-        // Onto the frame, in the panel's shape.
-        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-        gl.enable(glow::BLEND);
-        gl.enable(glow::SCISSOR_TEST);
+
+        // Composite onto the default framebuffer in the panel's rounded shape.
         let clip = info.clip_rect_in_pixels();
         gl.scissor(clip.left_px, clip.from_bottom_px, clip.width_px, clip.height_px);
         gl.viewport(vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px);
         gl.bind_texture(glow::TEXTURE_2D, Some(g.tex[0]));
-        // The part of level 0 that's under the panel.
-        let (w, h) = tex_size(0);
-        let src = [vp.left_px as f32 * 0.5 / w, vp.from_bottom_px as f32 * 0.5 / h, (vp.left_px + vp.width_px) as f32 * 0.5 / w, (vp.from_bottom_px + vp.height_px) as f32 * 0.5 / h];
-        set(&g.show, src, if edges.contained { lim(0) } else { src }, [0.0, 0.0]);
+        let (swf, shf) = (sw as f32, sh as f32);
+        let src = [
+            vp.left_px as f32 / swf,
+            vp.from_bottom_px as f32 / shf,
+            (vp.left_px + vp.width_px) as f32 / swf,
+            (vp.from_bottom_px + vp.height_px) as f32 / shf,
+        ];
+        let lim = if edges.contained {
+            let (w0, h0) = level_size(0);
+            let (hx, hy) = (0.5 / w0 as f32, 0.5 / h0 as f32);
+            let (x0, x1) = (src[0] + hx, src[2] - hx);
+            let (y0, y1) = (src[1] + hy, src[3] - hy);
+            let (xl, xh) = if x0 <= x1 { (x0, x1) } else { ((src[0] + src[2]) * 0.5, (src[0] + src[2]) * 0.5) };
+            let (yl, yh) = if y0 <= y1 { (y0, y1) } else { ((src[1] + src[3]) * 0.5, (src[1] + src[3]) * 0.5) };
+            [xl.clamp(0.0, 1.0), yl.clamp(0.0, 1.0), xh.clamp(0.0, 1.0), yh.clamp(0.0, 1.0)]
+        } else {
+            [0.0, 0.0, 1.0, 1.0]
+        };
+        set(&g.show, src, lim, [0.0, 0.0]);
         let ppp = info.pixels_per_point;
         let [size, radius, opacity, saturate, contrast, fade, brightness, feather] = g.show_loc.each_ref();
         gl.uniform_2_f32(size.as_ref(), vp.width_px as f32, vp.height_px as f32);
@@ -979,4 +992,956 @@ unsafe fn draw_frost(gl: &glow::Context, g: &mut GlassGl, info: &egui::PaintCall
         gl.uniform_1_f32(feather.as_ref(), edges.feather * ppp);
         gl.draw_arrays(glow::TRIANGLES, 0, 3);
     }
+}
+
+// ------------------------------------------------------------------ plus-lighter light & wave synthesis
+
+/// Linear-light + hardware additive (`plus-lighter`) optical wave parameters for the Mini Pill.
+#[derive(Clone, Copy)]
+pub struct PillWaveParams {
+    pub c0: [f32; 4],
+    pub c1: [f32; 4],
+    pub c2: [f32; 4],
+    pub bars: [f32; 16],
+    pub time: f32,
+    pub alpha: f32,
+    pub wave_amp: f32,
+    pub beat: f32,
+    pub bass: f32,
+    pub peak: f32,
+}
+
+const PILL_WAVE_FRAG: &str = r#"
+precision highp float;
+IN vec2 v_uv;
+out vec4 frag_color;
+uniform vec4 u_c0;
+uniform vec4 u_c1;
+uniform vec4 u_c2;
+uniform vec4 u_b0;
+uniform vec4 u_b1;
+uniform vec4 u_b2;
+uniform vec4 u_b3;
+uniform vec4 u_ctrl; // time, alpha, wave_amp, beat
+uniform vec4 u_misc; // bass, peak, res_x, res_y
+
+float hash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+vec3 srgb_to_lin_emit(vec3 s) {
+  vec3 lin = pow(clamp(s, vec3(0.0), vec3(1.0)), vec3(2.2));
+  float m = max(lin.r, max(lin.g, lin.b));
+  float lift = (m > 0.001) ? clamp(0.58 / max(m, 0.10), 1.0, 3.2) : 1.0;
+  return lin * mix(1.0, lift, 0.64);
+}
+
+float bar_at(int i) {
+  if (i < 4) return u_b0[i];
+  if (i < 8) return u_b1[i - 4];
+  if (i < 12) return u_b2[i - 8];
+  return u_b3[i - 12];
+}
+
+float spec(float u) {
+  float idx = clamp(u, 0.0, 1.0) * 15.0;
+  int lo = int(floor(idx));
+  int hi = min(lo + 1, 15);
+  float f = idx - float(lo);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(bar_at(lo), bar_at(hi), f);
+}
+
+void main() {
+  float u = clamp(v_uv.x, 0.0, 1.0);
+  float y = v_uv.y * 2.0 - 1.0;
+
+  float t = u_ctrl.x;
+  float alpha = u_ctrl.y;
+  float w_amp = u_ctrl.z;
+  float beat = u_ctrl.w;
+  float bass = u_misc.x;
+  float peak = u_misc.y;
+
+  // Long perceptual cosine-bell fade so both ends dissolve smoothly without slicing any ribbon.
+  float h_bell = smoothstep(0.02, 0.44, u) * smoothstep(0.98, 0.56, u);
+  float end_soft = pow(h_bell, 2.2);
+  float wave_env = pow(clamp(sin(3.14159265 * u), 0.0, 1.0), 1.45);
+  float strand_fade = pow(clamp(sin(3.14159265 * u), 0.0, 1.0), 2.9);
+  // Keep vertical fade completely outside maximum crest excursion (|y| <= 0.48).
+  float v_fade = smoothstep(0.98, 0.58, abs(y));
+  if (alpha <= 0.001 || end_soft <= 0.0001 || v_fade <= 0.0001) {
+    frag_color = vec4(0.0);
+    return;
+  }
+
+  vec3 c0 = srgb_to_lin_emit(u_c0.rgb);
+  vec3 c1 = srgb_to_lin_emit(u_c1.rgb);
+  vec3 c2 = srgb_to_lin_emit(u_c2.rgb);
+  vec3 g1 = mix(c0, c1, smoothstep(0.10, 0.90, u));
+  vec3 g2 = mix(c1, c2, smoothstep(0.15, 0.92, u));
+  vec3 g3 = mix(c2, c0, u);
+
+  // Compact vertical amplitude so wave crests stay comfortably inside |y| <= 0.46.
+  float max_amp = (0.10 + 0.25 * clamp(beat, 0.0, 1.0)) * wave_env * w_amp;
+  float s1 = spec(u * 0.72);
+  float s2 = spec(clamp(u * 0.85 + 0.08, 0.0, 1.0));
+  float s3 = spec(clamp(u * 0.92 + 0.05, 0.0, 1.0));
+
+  // Core spectral S-horizon spine.
+  float sway = (sin(u * 4.8 - t * 2.5 + 0.45) * 0.72 + cos(u * 8.2 + t * 1.9) * 0.28);
+  float y0 = max_amp * 0.26 * sway * (0.42 + 0.78 * s1);
+
+  // Layer 2 (grad 0 -> 1) upper/lower curves.
+  float a1 = max_amp * (0.38 + 0.86 * (0.55 * s2 + 0.45 * bass));
+  float w1u = 0.52 + 0.48 * (sin(u * 5.6 - t * 2.9 + 0.4) * 0.65 + sin(u * 9.4 + t * 1.9) * 0.35);
+  float w1l = 0.50 + 0.50 * (sin(u * 6.2 - t * 2.4 + 2.3) * 0.62 + sin(u * 8.8 - t * 3.1) * 0.38);
+  float y1_u = y0 + a1 * w1u;
+  float y1_l = y0 - a1 * w1l;
+
+  // Layer 3 (grad 1 -> 2) counter-phase curves creating optical crossings.
+  float a2 = max_amp * (0.42 + 0.88 * (0.58 * s3 + 0.42 * peak));
+  float w2u = 0.54 + 0.46 * (sin(u * 6.8 - t * 3.4 + 1.5) * 0.68 + sin(u * 10.2 + t * 2.1) * 0.32);
+  float w2l = 0.52 + 0.48 * (sin(u * 5.9 + t * 2.7 + 3.8) * 0.66 + sin(u * 9.6 - t * 2.2) * 0.34);
+  float y2_u = y0 + a2 * w2u;
+  float y2_l = y0 - a2 * w2l;
+
+  // True linear additive photonic accumulator (Plus Lighter physics), poster-first colour balance.
+  vec3 light = vec3(0.0);
+
+  // Elliptical Gaussian chromatic aura hugging the wave spine cleanly without edge cuts.
+  float dy0 = y - y0;
+  float xc = (u - 0.5) * 2.0;
+  vec3 halo_tint = mix(g1, g2, smoothstep(-0.18, 0.18, dy0));
+  float halo_gauss = exp(-(dy0 * dy0) / 0.044 - (xc * xc) / 0.42);
+  light += halo_tint * (0.10 + 0.11 * beat * w_amp) * halo_gauss;
+
+  if (w_amp > 0.005) {
+    // Fade pinched multi-curve bands earlier toward ends so overlapping ribbons don't stack into blunt tips.
+    float body1 = smoothstep(y1_l - 0.036, y1_l + 0.028, y) * smoothstep(y1_u + 0.036, y1_u - 0.028, y);
+    float du1 = y - y1_u;
+    float dl1 = y - y1_l;
+    float edge1 = exp(-(du1 * du1) / 0.0010) + exp(-(dl1 * dl1) / 0.0010);
+    light += g1 * strand_fade * w_amp * (0.34 * body1 + 0.46 * edge1);
+
+    float body2 = smoothstep(y2_l - 0.036, y2_l + 0.028, y) * smoothstep(y2_u + 0.036, y2_u - 0.028, y);
+    float du2 = y - y2_u;
+    float dl2 = y - y2_l;
+    float edge2 = exp(-(du2 * du2) / 0.0011) + exp(-(dl2 * dl2) / 0.0011);
+    light += g2 * strand_fade * w_amp * (0.36 * body2 + 0.48 * edge2);
+
+    // Woven silky optical interference threads tinted by poster palette.
+    for (int k = 0; k < 5; k++) {
+      float fk = float(k) / 4.0;
+      float ripple = sin(u * 8.4 - t * 3.0 + fk * 3.2) * 0.045 * max_amp;
+      float drift = sin(t * (1.8 + 0.35 * float(k)) + fk * 2.4) * 0.018 * wave_env;
+      float ys = mix(y2_l, y2_u, fk) + ripple + drift;
+      float ds = y - ys;
+      float beam = exp(-(ds * ds) / 0.00042);
+      vec3 scol = mix(mix(g1, g2, fk), g3, 0.18);
+      light += scol * strand_fade * w_amp * (0.28 * beam);
+    }
+  }
+
+  // Layer 1 delicate white-tinted optical spine tapering into a fine wisp at both ends.
+  float core_w = mix(0.00024, 0.00038, w_amp);
+  float core_beam = exp(-(dy0 * dy0) / core_w);
+  float core_aura = exp(-(dy0 * dy0) / 0.0030) * 0.16;
+  float white_lvl = mix(0.56, 0.30 + 0.22 * beat, w_amp);
+  vec3 core_col = mix(mix(g1, g2, 0.5), vec3(1.0), mix(0.84, 0.66, w_amp));
+  light += core_col * white_lvl * end_soft * (0.64 * core_beam + core_aura);
+
+  // Optical saturation only at intense wave crossings so primary poster hues stay vivid.
+  float lmax = max(light.r, max(light.g, light.b));
+  float lum = dot(light, vec3(0.2126, 0.7152, 0.0722));
+  float bloom_white = smoothstep(1.25, 3.2, lmax);
+  vec3 optical = mix(light, vec3(max(lmax, lum)), bloom_white * bloom_white * 0.42);
+  optical = optical / (1.0 + 0.16 * optical);
+
+  // Perceptually smooth outer safety envelope so both sRGB and linear fall smoothly to 0/255.
+  float outer_fade = h_bell * v_fade;
+  vec3 srgb = pow(clamp(optical * v_fade, vec3(0.0), vec3(1.0)), vec3(1.0 / 2.2));
+  srgb *= outer_fade * alpha;
+  if (lmax > 0.003) {
+    srgb += ((hash12(gl_FragCoord.xy + t * 17.0) - 0.5) / 255.0) * (outer_fade * alpha);
+  }
+  frag_color = vec4(clamp(srgb, vec3(0.0), vec3(1.0)), 0.0);
+}
+"#;
+
+const PL_MESH_VERT: &str = r#"
+#if NEW_SHADER_INTERFACE
+in vec2 a_pos;
+in vec4 a_col;
+#else
+attribute vec2 a_pos;
+attribute vec4 a_col;
+#endif
+uniform vec4 u_rect;
+OUT vec4 v_col;
+void main() {
+  v_col = a_col;
+  vec2 uv = (a_pos - u_rect.xy) / max(u_rect.zw, vec2(1.0));
+  gl_Position = vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+}
+"#;
+
+const PL_MESH_FRAG: &str = r#"
+precision highp float;
+IN vec4 v_col;
+#if NEW_SHADER_INTERFACE
+out vec4 frag_color;
+#define PL_FRAG frag_color
+#else
+#define PL_FRAG gl_FragColor
+#endif
+void main() {
+  // Hardware blend is ONE, ONE (RGB) / ZERO, ONE (Alpha): pure plus-lighter light addition.
+  PL_FRAG = vec4(v_col.rgb, 0.0);
+}
+"#;
+
+const PILL_WAVE_WGSL: &str = r#"
+struct PillUniforms {
+  c0: vec4<f32>,
+  c1: vec4<f32>,
+  c2: vec4<f32>,
+  b0: vec4<f32>,
+  b1: vec4<f32>,
+  b2: vec4<f32>,
+  b3: vec4<f32>,
+  ctrl: vec4<f32>,
+  misc: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> u: PillUniforms;
+
+struct VOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32) -> VOut {
+  let p = vec2<f32>(f32((vid << 1u) & 2u), f32(vid & 2u));
+  var o: VOut;
+  o.uv = p;
+  o.pos = vec4<f32>(p.x * 2.0 - 1.0, p.y * 2.0 - 1.0, 0.0, 1.0);
+  return o;
+}
+
+fn srgb_to_lin_emit(s: vec3<f32>) -> vec3<f32> {
+  let lin = pow(clamp(s, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(2.2));
+  let m = max(lin.r, max(lin.g, lin.b));
+  let lift = select(1.0, clamp(0.58 / max(m, 0.10), 1.0, 3.2), m > 0.001);
+  return lin * mix(1.0, lift, 0.64);
+}
+
+fn bar_at(i: i32) -> f32 {
+  if (i < 4) { return u.b0[i]; }
+  if (i < 8) { return u.b1[i - 4]; }
+  if (i < 12) { return u.b2[i - 8]; }
+  return u.b3[i - 12];
+}
+
+fn spec(x: f32) -> f32 {
+  let idx = clamp(x, 0.0, 1.0) * 15.0;
+  let lo = i32(floor(idx));
+  let hi = min(lo + 1, 15);
+  var f = idx - f32(lo);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(bar_at(lo), bar_at(hi), f);
+}
+
+@fragment
+fn fs_main(in: VOut) -> @location(0) vec4<f32> {
+  let x = clamp(in.uv.x, 0.0, 1.0);
+  let y = in.uv.y * 2.0 - 1.0;
+
+  let t = u.ctrl.x;
+  let alpha = u.ctrl.y;
+  let w_amp = u.ctrl.z;
+  let beat = u.ctrl.w;
+  let bass = u.misc.x;
+  let peak = u.misc.y;
+
+  let h_bell = smoothstep(0.02, 0.44, x) * smoothstep(0.98, 0.56, x);
+  let end_soft = pow(h_bell, 2.2);
+  let wave_env = pow(clamp(sin(3.14159265 * x), 0.0, 1.0), 1.45);
+  let strand_fade = pow(clamp(sin(3.14159265 * x), 0.0, 1.0), 2.9);
+  let v_fade = smoothstep(0.98, 0.58, abs(y));
+  if (alpha <= 0.001 || end_soft <= 0.0001 || v_fade <= 0.0001) {
+    return vec4<f32>(0.0);
+  }
+
+  let c0 = srgb_to_lin_emit(u.c0.rgb);
+  let c1 = srgb_to_lin_emit(u.c1.rgb);
+  let c2 = srgb_to_lin_emit(u.c2.rgb);
+  let g1 = mix(c0, c1, smoothstep(0.10, 0.90, x));
+  let g2 = mix(c1, c2, smoothstep(0.15, 0.92, x));
+  let g3 = mix(c2, c0, x);
+
+  let max_amp = (0.10 + 0.25 * clamp(beat, 0.0, 1.0)) * wave_env * w_amp;
+  let s1 = spec(x * 0.72);
+  let s2 = spec(clamp(x * 0.85 + 0.08, 0.0, 1.0));
+  let s3 = spec(clamp(x * 0.92 + 0.05, 0.0, 1.0));
+
+  let sway = sin(x * 4.8 - t * 2.5 + 0.45) * 0.72 + cos(x * 8.2 + t * 1.9) * 0.28;
+  let y0 = max_amp * 0.26 * sway * (0.42 + 0.78 * s1);
+
+  let a1 = max_amp * (0.38 + 0.86 * (0.55 * s2 + 0.45 * bass));
+  let w1u = 0.52 + 0.48 * (sin(x * 5.6 - t * 2.9 + 0.4) * 0.65 + sin(x * 9.4 + t * 1.9) * 0.35);
+  let w1l = 0.50 + 0.50 * (sin(x * 6.2 - t * 2.4 + 2.3) * 0.62 + sin(x * 8.8 - t * 3.1) * 0.38);
+  let y1_u = y0 + a1 * w1u;
+  let y1_l = y0 - a1 * w1l;
+
+  let a2 = max_amp * (0.42 + 0.88 * (0.58 * s3 + 0.42 * peak));
+  let w2u = 0.54 + 0.46 * (sin(x * 6.8 - t * 3.4 + 1.5) * 0.68 + sin(x * 10.2 + t * 2.1) * 0.32);
+  let w2l = 0.52 + 0.48 * (sin(x * 5.9 + t * 2.7 + 3.8) * 0.66 + sin(x * 9.6 - t * 2.2) * 0.34);
+  let y2_u = y0 + a2 * w2u;
+  let y2_l = y0 - a2 * w2l;
+
+  var light = vec3<f32>(0.0);
+  let dy0 = y - y0;
+  let xc = (x - 0.5) * 2.0;
+  let halo_tint = mix(g1, g2, smoothstep(-0.18, 0.18, dy0));
+  let halo_gauss = exp(-(dy0 * dy0) / 0.044 - (xc * xc) / 0.42);
+  light += halo_tint * (0.10 + 0.11 * beat * w_amp) * halo_gauss;
+
+  if (w_amp > 0.005) {
+    let body1 = smoothstep(y1_l - 0.036, y1_l + 0.028, y) * smoothstep(y1_u + 0.036, y1_u - 0.028, y);
+    let du1 = y - y1_u;
+    let dl1 = y - y1_l;
+    let edge1 = exp(-(du1 * du1) / 0.0010) + exp(-(dl1 * dl1) / 0.0010);
+    light += g1 * strand_fade * w_amp * (0.34 * body1 + 0.46 * edge1);
+
+    let body2 = smoothstep(y2_l - 0.036, y2_l + 0.028, y) * smoothstep(y2_u + 0.036, y2_u - 0.028, y);
+    let du2 = y - y2_u;
+    let dl2 = y - y2_l;
+    let edge2 = exp(-(du2 * du2) / 0.0011) + exp(-(dl2 * dl2) / 0.0011);
+    light += g2 * strand_fade * w_amp * (0.36 * body2 + 0.48 * edge2);
+
+    for (var k = 0; k < 5; k = k + 1) {
+      let fk = f32(k) / 4.0;
+      let ripple = sin(x * 8.4 - t * 3.0 + fk * 3.2) * 0.045 * max_amp;
+      let drift = sin(t * (1.8 + 0.35 * f32(k)) + fk * 2.4) * 0.018 * wave_env;
+      let ys = mix(y2_l, y2_u, fk) + ripple + drift;
+      let ds = y - ys;
+      let beam = exp(-(ds * ds) / 0.00042);
+      let scol = mix(mix(g1, g2, fk), g3, 0.18);
+      light += scol * strand_fade * w_amp * (0.28 * beam);
+    }
+  }
+
+  let core_w = mix(0.00024, 0.00038, w_amp);
+  let core_beam = exp(-(dy0 * dy0) / core_w);
+  let core_aura = exp(-(dy0 * dy0) / 0.0030) * 0.16;
+  let white_lvl = mix(0.56, 0.30 + 0.22 * beat, w_amp);
+  let core_col = mix(mix(g1, g2, 0.5), vec3<f32>(1.0), mix(0.84, 0.66, w_amp));
+  light += core_col * white_lvl * end_soft * (0.64 * core_beam + core_aura);
+
+  let lmax = max(light.r, max(light.g, light.b));
+  let lum = dot(light, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let bloom_white = smoothstep(1.25, 3.2, lmax);
+  var optical = mix(light, vec3<f32>(max(lmax, lum)), bloom_white * bloom_white * 0.42);
+  optical = optical / (1.0 + 0.16 * optical);
+
+  let outer_fade = h_bell * v_fade;
+  let srgb = clamp(pow(clamp(optical * v_fade, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2)) * outer_fade * alpha, vec3<f32>(0.0), vec3<f32>(1.0));
+  return vec4<f32>(srgb, 0.0);
+}
+"#;
+
+const PL_MESH_WGSL: &str = r#"
+@group(0) @binding(0) var<uniform> u_rect: vec4<f32>;
+
+struct VIn {
+  @location(0) pos: vec2<f32>,
+  @location(1) col: vec4<f32>,
+};
+
+struct VOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) col: vec4<f32>,
+};
+
+@vertex
+fn vs_main(v: VIn) -> VOut {
+  let uv = (v.pos - u_rect.xy) / max(u_rect.zw, vec2<f32>(1.0));
+  var o: VOut;
+  o.pos = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+  o.col = v.col;
+  return o;
+}
+
+@fragment
+fn fs_main(in: VOut) -> @location(0) vec4<f32> {
+  return vec4<f32>(in.col.rgb, 0.0);
+}
+"#;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct PlVertex {
+    pos: [f32; 2],
+    col: [u8; 4],
+}
+
+fn slice_bytes<T: Copy>(data: &[T]) -> &[u8] {
+    if data.is_empty() {
+        return &[];
+    }
+    // SAFETY: `T` is plain Copy data (`f32`, `u32`, or `#[repr(C)] PlVertex`) with no padding.
+    unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), std::mem::size_of_val(data)) }
+}
+
+struct PlusLighterGl {
+    wave_prog: Option<(glow::Program, [Option<glow::UniformLocation>; 9], glow::VertexArray)>,
+    mesh_prog: glow::Program,
+    mesh_rect_loc: Option<glow::UniformLocation>,
+    mesh_vao: glow::VertexArray,
+    mesh_vbo: glow::Buffer,
+    mesh_ebo: glow::Buffer,
+}
+
+static PLUS_LIGHTER_GL: OnceLock<Mutex<Option<PlusLighterGl>>> = OnceLock::new();
+static PLUS_LIGHTER_WGPU: AtomicBool = AtomicBool::new(false);
+
+pub fn install_plus_lighter(gl: &glow::Context) {
+    if std::env::var_os("YTM_NO_SHADER").is_some() {
+        return;
+    }
+    match make_plus_lighter_gl(gl) {
+        Ok(pl) => {
+            let _ = PLUS_LIGHTER_GL.set(Mutex::new(Some(pl)));
+        }
+        Err(e) => log::warn!("plus-lighter GL pipeline unavailable: {e:#}"),
+    }
+}
+
+pub fn destroy_plus_lighter(gl: &glow::Context) {
+    if let Some(pl) = PLUS_LIGHTER_GL.get().and_then(|g| g.lock().unwrap().take()) {
+        unsafe {
+            if let Some((p, _, vao)) = pl.wave_prog {
+                gl.delete_program(p);
+                gl.delete_vertex_array(vao);
+            }
+            gl.delete_program(pl.mesh_prog);
+            gl.delete_vertex_array(pl.mesh_vao);
+            gl.delete_buffer(pl.mesh_vbo);
+            gl.delete_buffer(pl.mesh_ebo);
+        }
+    }
+}
+
+fn compile_link_gl(
+    gl: &glow::Context,
+    header: &str,
+    vert: &str,
+    frag: &str,
+    attribs: &[(u32, &str)],
+) -> anyhow::Result<glow::Program> {
+    unsafe {
+        let p = gl.create_program().map_err(anyhow::Error::msg)?;
+        let mut shaders = Vec::new();
+        for (kind, src) in [(glow::VERTEX_SHADER, vert), (glow::FRAGMENT_SHADER, frag)] {
+            let s = gl.create_shader(kind).map_err(anyhow::Error::msg)?;
+            gl.shader_source(s, &format!("{header}{src}"));
+            gl.compile_shader(s);
+            anyhow::ensure!(gl.get_shader_compile_status(s), "plus-lighter shader: {}", gl.get_shader_info_log(s));
+            gl.attach_shader(p, s);
+            shaders.push(s);
+        }
+        for &(slot, name) in attribs {
+            gl.bind_attrib_location(p, slot, name);
+        }
+        gl.link_program(p);
+        anyhow::ensure!(gl.get_program_link_status(p), "plus-lighter link: {}", gl.get_program_info_log(p));
+        for s in shaders {
+            gl.detach_shader(p, s);
+            gl.delete_shader(s);
+        }
+        Ok(p)
+    }
+}
+
+fn make_plus_lighter_gl(gl: &glow::Context) -> anyhow::Result<PlusLighterGl> {
+    let version = eframe::egui_glow::ShaderVersion::get(gl);
+    let header = format!(
+        "{}\n#define NEW_SHADER_INTERFACE {}\n{}\n",
+        version.version_declaration(),
+        version.is_new_shader_interface() as i32,
+        if version.is_new_shader_interface() {
+            "#define IN in\n#define OUT out"
+        } else {
+            "#define IN varying\n#define OUT varying"
+        }
+    );
+    unsafe {
+        let wave_prog = if version.is_new_shader_interface() {
+            let p = compile_link_gl(gl, &header, GLASS_VERTEX, PILL_WAVE_FRAG, &[])?;
+            let locs = ["u_c0", "u_c1", "u_c2", "u_b0", "u_b1", "u_b2", "u_b3", "u_ctrl", "u_misc"]
+                .map(|n| gl.get_uniform_location(p, n));
+            let vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
+            Some((p, locs, vao))
+        } else {
+            None
+        };
+
+        let mesh_prog = compile_link_gl(gl, &header, PL_MESH_VERT, PL_MESH_FRAG, &[(0, "a_pos"), (1, "a_col")])?;
+        let mesh_rect_loc = gl.get_uniform_location(mesh_prog, "u_rect");
+        let mesh_vao = gl.create_vertex_array().map_err(anyhow::Error::msg)?;
+        let mesh_vbo = gl.create_buffer().map_err(anyhow::Error::msg)?;
+        let mesh_ebo = gl.create_buffer().map_err(anyhow::Error::msg)?;
+        gl.bind_vertex_array(Some(mesh_vao));
+        gl.bind_buffer(glow::ARRAY_BUFFER, Some(mesh_vbo));
+        gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(mesh_ebo));
+        let stride = std::mem::size_of::<PlVertex>() as i32;
+        gl.enable_vertex_attrib_array(0);
+        gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, stride, 0);
+        gl.enable_vertex_attrib_array(1);
+        gl.vertex_attrib_pointer_f32(1, 4, glow::UNSIGNED_BYTE, true, stride, 8);
+        gl.bind_vertex_array(None);
+        gl.bind_buffer(glow::ARRAY_BUFFER, None);
+        gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None);
+
+        Ok(PlusLighterGl { wave_prog, mesh_prog, mesh_rect_loc, mesh_vao, mesh_vbo, mesh_ebo })
+    }
+}
+
+struct WgpuPlusLighterWaveDraw {
+    uniforms: wgpu::Buffer,
+    group: wgpu::BindGroup,
+}
+
+struct WgpuPlusLighterMeshDraw {
+    vbo: wgpu::Buffer,
+    vbo_cap: usize,
+    ibo: wgpu::Buffer,
+    ibo_cap: usize,
+    uniforms: wgpu::Buffer,
+    group: wgpu::BindGroup,
+}
+
+struct WgpuPlusLighter {
+    wave_pipeline: wgpu::RenderPipeline,
+    wave_draws: Vec<WgpuPlusLighterWaveDraw>,
+    wave_next: usize,
+    mesh_pipeline: wgpu::RenderPipeline,
+    mesh_layout: wgpu::BindGroupLayout,
+    mesh_draws: Vec<WgpuPlusLighterMeshDraw>,
+    mesh_next: usize,
+}
+
+const WGPU_PL_SLOTS: usize = 32;
+
+pub fn install_plus_lighter_wgpu(rs: &eframe::egui_wgpu::RenderState) {
+    if std::env::var_os("YTM_NO_SHADER").is_some() {
+        return;
+    }
+    let device = &rs.device;
+    let plus_lighter_blend = wgpu::BlendState {
+        color: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+        alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+    };
+    let u_layout_entry = wgpu::BindGroupLayoutEntry {
+        binding: 0,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+
+    // Wave shader pipeline
+    let wave_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("plus-lighter wave"),
+        source: wgpu::ShaderSource::Wgsl(PILL_WAVE_WGSL.into()),
+    });
+    let wave_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("plus-lighter wave"),
+        entries: &[u_layout_entry],
+    });
+    let wave_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("plus-lighter wave"),
+        bind_group_layouts: &[Some(&wave_layout)],
+        immediate_size: 0,
+    });
+    let wave_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("plus-lighter wave"),
+        layout: Some(&wave_pl_layout),
+        vertex: wgpu::VertexState { module: &wave_mod, entry_point: Some("vs_main"), buffers: &[], compilation_options: Default::default() },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &wave_mod,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: rs.target_format,
+                blend: Some(plus_lighter_blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let wave_draws = (0..WGPU_DRAWS)
+        .map(|_| {
+            let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("plus-lighter wave uniforms"),
+                size: 144,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("plus-lighter wave"),
+                layout: &wave_layout,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }],
+            });
+            WgpuPlusLighterWaveDraw { uniforms, group }
+        })
+        .collect();
+
+    // Mesh pipeline
+    let mesh_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("plus-lighter mesh"),
+        source: wgpu::ShaderSource::Wgsl(PL_MESH_WGSL.into()),
+    });
+    let mesh_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("plus-lighter mesh"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+    let mesh_pl_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("plus-lighter mesh"),
+        bind_group_layouts: &[Some(&mesh_layout)],
+        immediate_size: 0,
+    });
+    let mesh_attrs = [
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 0, shader_location: 0 },
+        wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 8, shader_location: 1 },
+    ];
+    let mesh_vbl = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<PlVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &mesh_attrs,
+    };
+    let mesh_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("plus-lighter mesh"),
+        layout: Some(&mesh_pl_layout),
+        vertex: wgpu::VertexState { module: &mesh_mod, entry_point: Some("vs_main"), buffers: &[Some(mesh_vbl)], compilation_options: Default::default() },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &mesh_mod,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: rs.target_format,
+                blend: Some(plus_lighter_blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: Default::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    rs.renderer.write().callback_resources.insert(WgpuPlusLighter {
+        wave_pipeline,
+        wave_draws,
+        wave_next: 0,
+        mesh_pipeline,
+        mesh_layout,
+        mesh_draws: Vec::new(),
+        mesh_next: 0,
+    });
+    PLUS_LIGHTER_WGPU.store(true, Ordering::Relaxed);
+}
+
+struct WgpuPillWavePaint {
+    rect: egui::Rect,
+    p: PillWaveParams,
+    slot: std::sync::atomic::AtomicUsize,
+}
+
+impl eframe::egui_wgpu::CallbackTrait for WgpuPillWavePaint {
+    fn prepare(
+        &self,
+        _device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        screen: &eframe::egui_wgpu::ScreenDescriptor,
+        _encoder: &mut wgpu::CommandEncoder,
+        resources: &mut eframe::egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let Some(s) = resources.get_mut::<WgpuPlusLighter>() else { return Vec::new() };
+        let idx = s.wave_next;
+        s.wave_next = (s.wave_next + 1) % s.wave_draws.len();
+        self.slot.store(idx, Ordering::Relaxed);
+        let px = self.rect.size() * screen.pixels_per_point;
+        let p = &self.p;
+        let data: [f32; 36] = [
+            p.c0[0], p.c0[1], p.c0[2], p.c0[3],
+            p.c1[0], p.c1[1], p.c1[2], p.c1[3],
+            p.c2[0], p.c2[1], p.c2[2], p.c2[3],
+            p.bars[0], p.bars[1], p.bars[2], p.bars[3],
+            p.bars[4], p.bars[5], p.bars[6], p.bars[7],
+            p.bars[8], p.bars[9], p.bars[10], p.bars[11],
+            p.bars[12], p.bars[13], p.bars[14], p.bars[15],
+            p.time, p.alpha, p.wave_amp, p.beat,
+            p.bass, p.peak, px.x, px.y,
+        ];
+        queue.write_buffer(&s.wave_draws[idx].uniforms, 0, slice_bytes(&data));
+        Vec::new()
+    }
+
+    fn paint(&self, _info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &eframe::egui_wgpu::CallbackResources) {
+        let Some(s) = resources.get::<WgpuPlusLighter>() else { return };
+        let idx = self.slot.load(std::sync::atomic::Ordering::Relaxed);
+        pass.set_pipeline(&s.wave_pipeline);
+        pass.set_bind_group(0, &s.wave_draws[idx].group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+struct WgpuPlusLighterMeshPaint {
+    rect: egui::Rect,
+    verts: Vec<PlVertex>,
+    indices: Vec<u32>,
+    slot: std::sync::atomic::AtomicUsize,
+}
+
+impl eframe::egui_wgpu::CallbackTrait for WgpuPlusLighterMeshPaint {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _screen: &eframe::egui_wgpu::ScreenDescriptor,
+        _encoder: &mut wgpu::CommandEncoder,
+        resources: &mut eframe::egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let Some(s) = resources.get_mut::<WgpuPlusLighter>() else { return Vec::new() };
+        let idx = s.mesh_next % WGPU_PL_SLOTS;
+        s.mesh_next = idx + 1;
+        self.slot.store(idx, Ordering::Relaxed);
+
+        let v_bytes = slice_bytes(&self.verts).len().max(12);
+        let i_bytes = slice_bytes(&self.indices).len().max(4);
+        if s.mesh_draws.len() <= idx {
+            let mk_buf = |size: usize, usage: wgpu::BufferUsages| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("plus-lighter mesh buf"),
+                    size: size as u64,
+                    usage,
+                    mapped_at_creation: false,
+                })
+            };
+            while s.mesh_draws.len() <= idx {
+                let uniforms = mk_buf(16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("plus-lighter mesh"),
+                    layout: &s.mesh_layout,
+                    entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }],
+                });
+                s.mesh_draws.push(WgpuPlusLighterMeshDraw {
+                    vbo: mk_buf(v_bytes, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST),
+                    vbo_cap: v_bytes,
+                    ibo: mk_buf(i_bytes, wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST),
+                    ibo_cap: i_bytes,
+                    uniforms,
+                    group,
+                });
+            }
+        }
+        let d = &mut s.mesh_draws[idx];
+        if d.vbo_cap < v_bytes {
+            let cap = v_bytes.next_power_of_two();
+            d.vbo = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("plus-lighter vbo"),
+                size: cap as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            d.vbo_cap = cap;
+        }
+        if d.ibo_cap < i_bytes {
+            let cap = i_bytes.next_power_of_two();
+            d.ibo = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("plus-lighter ibo"),
+                size: cap as u64,
+                usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            d.ibo_cap = cap;
+        }
+        queue.write_buffer(&d.vbo, 0, slice_bytes(&self.verts));
+        queue.write_buffer(&d.ibo, 0, slice_bytes(&self.indices));
+        let u_rect: [f32; 4] = [self.rect.left(), self.rect.top(), self.rect.width(), self.rect.height()];
+        queue.write_buffer(&d.uniforms, 0, slice_bytes(&u_rect));
+        Vec::new()
+    }
+
+    fn paint(&self, _info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &eframe::egui_wgpu::CallbackResources) {
+        let Some(s) = resources.get::<WgpuPlusLighter>() else { return };
+        let idx = self.slot.load(std::sync::atomic::Ordering::Relaxed);
+        let Some(d) = s.mesh_draws.get(idx) else { return };
+        pass.set_pipeline(&s.mesh_pipeline);
+        pass.set_bind_group(0, &d.group, &[]);
+        pass.set_vertex_buffer(0, d.vbo.slice(0..slice_bytes(&self.verts).len() as u64));
+        pass.set_index_buffer(d.ibo.slice(0..slice_bytes(&self.indices).len() as u64), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..self.indices.len() as u32, 0, 0..1);
+    }
+}
+
+/// Paint the Mini Pill's optical multi-layer sound wave via hardware `plus-lighter` blending (`Dst + Src`).
+/// Returns `false` if no GPU shader pipeline is installed so headless tests or software fallback still paint.
+pub fn paint_pill_wave_plus_lighter(painter: &egui::Painter, rect: egui::Rect, params: PillWaveParams) -> bool {
+    if !rect.is_positive() {
+        return true;
+    }
+    if PLUS_LIGHTER_WGPU.load(Ordering::Relaxed) {
+        painter.add(eframe::egui_wgpu::Callback::new_paint_callback(
+            rect,
+            WgpuPillWavePaint { rect, p: params, slot: std::sync::atomic::AtomicUsize::new(0) },
+        ));
+        return true;
+    }
+    let has_gl_wave = PLUS_LIGHTER_GL
+        .get()
+        .is_some_and(|g| g.lock().unwrap().as_ref().is_some_and(|pl| pl.wave_prog.is_some()));
+    if !has_gl_wave {
+        return false;
+    }
+    let cb = eframe::egui_glow::CallbackFn::new(move |info, gl_painter| {
+        let gl = gl_painter.gl();
+        let Some(lock) = PLUS_LIGHTER_GL.get() else { return };
+        let mut guard = lock.lock().unwrap();
+        let Some(pl) = guard.as_mut() else { return };
+        let Some((prog, locs, vao)) = pl.wave_prog.as_ref() else { return };
+        unsafe {
+            gl.enable(glow::BLEND);
+            gl.blend_equation(glow::FUNC_ADD);
+            // Exact hardware plus-lighter: Dst.rgb + Src.rgb, leaving Dst.a untouched.
+            gl.blend_func_separate(glow::ONE, glow::ONE, glow::ZERO, glow::ONE);
+            gl.use_program(Some(*prog));
+            gl.bind_vertex_array(Some(*vao));
+            let vp = info.viewport_in_pixels();
+            gl.uniform_4_f32(locs[0].as_ref(), params.c0[0], params.c0[1], params.c0[2], params.c0[3]);
+            gl.uniform_4_f32(locs[1].as_ref(), params.c1[0], params.c1[1], params.c1[2], params.c1[3]);
+            gl.uniform_4_f32(locs[2].as_ref(), params.c2[0], params.c2[1], params.c2[2], params.c2[3]);
+            gl.uniform_4_f32(locs[3].as_ref(), params.bars[0], params.bars[1], params.bars[2], params.bars[3]);
+            gl.uniform_4_f32(locs[4].as_ref(), params.bars[4], params.bars[5], params.bars[6], params.bars[7]);
+            gl.uniform_4_f32(locs[5].as_ref(), params.bars[8], params.bars[9], params.bars[10], params.bars[11]);
+            gl.uniform_4_f32(locs[6].as_ref(), params.bars[12], params.bars[13], params.bars[14], params.bars[15]);
+            gl.uniform_4_f32(locs[7].as_ref(), params.time, params.alpha, params.wave_amp, params.beat);
+            gl.uniform_4_f32(locs[8].as_ref(), params.bass, params.peak, vp.width_px as f32, vp.height_px as f32);
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+        }
+    });
+    painter.add(egui::PaintCallback { rect, callback: Arc::new(cb) });
+    true
+}
+
+/// Draw untextured premultiplied meshes using true hardware `plus-lighter` (`min(1, Dst.rgb + Src.rgb)`).
+/// Automatically computes the tight bounding viewport from `meshes` and falls back transparently to
+/// standard `egui::Shape::mesh` when no GPU context is installed (e.g. headless tests).
+pub fn paint_plus_lighter_meshes(painter: &egui::Painter, meshes: Vec<egui::Mesh>) {
+    let mut verts = Vec::new();
+    let mut indices = Vec::new();
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+
+    for m in &meshes {
+        if m.indices.is_empty() {
+            continue;
+        }
+        for v in &m.vertices {
+            min_x = min_x.min(v.pos.x);
+            min_y = min_y.min(v.pos.y);
+            max_x = max_x.max(v.pos.x);
+            max_y = max_y.max(v.pos.y);
+        }
+    }
+    if !min_x.is_finite() {
+        return;
+    }
+    let rect = egui::Rect::from_min_max(egui::pos2(min_x, min_y), egui::pos2(max_x, max_y)).expand(1.0);
+    if !rect.is_positive() {
+        return;
+    }
+
+    let use_wgpu = PLUS_LIGHTER_WGPU.load(Ordering::Relaxed);
+    let use_gl = PLUS_LIGHTER_GL.get().is_some_and(|g| g.lock().unwrap().is_some());
+    if !use_wgpu && !use_gl {
+        for m in meshes {
+            if !m.indices.is_empty() {
+                painter.add(egui::Shape::mesh(m));
+            }
+        }
+        return;
+    }
+
+    for m in meshes {
+        if m.indices.is_empty() {
+            continue;
+        }
+        let base = verts.len() as u32;
+        verts.extend(m.vertices.into_iter().map(|v| PlVertex {
+            pos: [v.pos.x, v.pos.y],
+            col: v.color.to_array(),
+        }));
+        indices.extend(m.indices.into_iter().map(|idx| base + idx));
+    }
+
+    if use_wgpu {
+        painter.add(eframe::egui_wgpu::Callback::new_paint_callback(
+            rect,
+            WgpuPlusLighterMeshPaint { rect, verts, indices, slot: std::sync::atomic::AtomicUsize::new(0) },
+        ));
+        return;
+    }
+
+    let cb = eframe::egui_glow::CallbackFn::new(move |_info, gl_painter| {
+        let gl = gl_painter.gl();
+        let Some(lock) = PLUS_LIGHTER_GL.get() else { return };
+        let mut guard = lock.lock().unwrap();
+        let Some(pl) = guard.as_mut() else { return };
+        unsafe {
+            gl.enable(glow::BLEND);
+            gl.blend_equation(glow::FUNC_ADD);
+            gl.blend_func_separate(glow::ONE, glow::ONE, glow::ZERO, glow::ONE);
+            gl.use_program(Some(pl.mesh_prog));
+            gl.uniform_4_f32(pl.mesh_rect_loc.as_ref(), rect.left(), rect.top(), rect.width(), rect.height());
+            gl.bind_vertex_array(Some(pl.mesh_vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(pl.mesh_vbo));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, slice_bytes(&verts), glow::STREAM_DRAW);
+            gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(pl.mesh_ebo));
+            gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, slice_bytes(&indices), glow::STREAM_DRAW);
+            gl.draw_elements(glow::TRIANGLES, indices.len() as i32, glow::UNSIGNED_INT, 0);
+        }
+    });
+    painter.add(egui::PaintCallback { rect, callback: Arc::new(cb) });
 }

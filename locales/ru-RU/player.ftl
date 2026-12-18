@@ -52,7 +52,6 @@ player-nothing-playing = Ничего не играет
 player-full-window = Полное окно
 player-more = Больше
 player-less = Меньше
-player-volume-level = Громкость { $percent }%
 player-speed-pitch-details = { $name } · { $details }
 player-pitch-semitones = { $count ->
     [one] { $pitch } полутон
@@ -78,7 +77,6 @@ player-next-song = Следующий трек
 player-previous-song = Предыдущий трек
 player-added-by = Добавил(а) { $name }
 player-play-next = Играть следующим
-player-start-radio = Включить радио
 player-go-to-album = К альбому
 player-go-to-artist = К исполнителю
 player-sleep-timer = Таймер сна

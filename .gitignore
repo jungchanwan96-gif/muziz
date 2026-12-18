@@ -1,4 +1,6 @@
 /target
+/out/
+.DS_Store
 
 installer/Output/
 .claude/

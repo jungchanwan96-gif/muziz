@@ -35,14 +35,44 @@ const ACCENT_LUMA: f32 = 90.0;
 /// Below this much colour a cover counts as greyscale: neutral accent, no tint.
 const GREYSCALE: f32 = 0.05;
 
+/// Three-colour ambient background palette extracted from a poster for all mini views:
+/// - `deep_dark`: `primary_vibrant` with HSL lightness in 8%–12% to protect white text contrast.
+/// - `primary_vibrant`: most vibrant dominant colour of the poster (drives bottom & bottom-left glow).
+/// - `secondary_soft`: brighter/secondary colour from the upper poster region (drives top-left glow).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MiniBgPalette {
+    pub deep_dark: Color32,
+    pub primary_vibrant: Color32,
+    pub secondary_soft: Color32,
+}
+
+impl MiniBgPalette {
+    /// Neutral deep-slate fallback when no cover art is available.
+    pub const fn idle() -> Self {
+        Self {
+            deep_dark: Color32::from_rgb(10, 12, 18),
+            primary_vibrant: Color32::from_rgb(38, 48, 74),
+            secondary_soft: Color32::from_rgb(66, 82, 122),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Art {
     /// SIZE×SIZE RGBA, already tinted and blurred.
     pub rgba: Vec<u8>,
+    /// Untinted SIZE×SIZE Gaussian-blurred cover RGBA for soft poster edge blur halos.
+    pub blur_rgba: Vec<u8>,
     /// Most vivid colour, lifted for use on dark backgrounds (progress bar,
     /// highlights). A greyscale cover gets a neutral grey instead, so the UI never
     /// wears a hue the sleeve doesn't have.
     pub accent: Color32,
+    /// Three-stop gradient derived from the poster's dominant colours for the mini player
+    /// sound wave and timeline.
+    pub gradient: [Color32; 3],
+    /// Multi-layer ambient background palette derived from the poster (`deep_dark`,
+    /// `primary_vibrant`, `secondary_soft`).
+    pub mini_bg: MiniBgPalette,
     /// How bright the cover is overall, 0..1.
     pub brightness: f32,
 }
@@ -124,6 +154,12 @@ pub fn from_cover_frame(frame: &egui::ColorImage) -> Option<Art> {
 fn backdrop(mut px: Vec<[f32; 3]>, look: &Look) -> Art {
     let brightness = px.iter().map(|p| (0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]) / 255.0).sum::<f32>() / px.len().max(1) as f32;
 
+    let mut blur_px = px.clone();
+    for _ in 0..4 {
+        blur_px = box_blur(&blur_px, SIZE as usize, 7);
+    }
+    let blur_rgba = blur_px.iter().flat_map(|p| [p[0] as u8, p[1] as u8, p[2] as u8, 255]).collect();
+
     // Kawarp's tint pass: pull near-black regions toward the accent so dark covers
     // still produce a coloured backdrop instead of a black one. Two guards keep the
     // wash honest to the sleeve: it scales with how much colour the cover carries
@@ -149,7 +185,7 @@ fn backdrop(mut px: Vec<[f32; 3]>, look: &Look) -> Art {
         px = box_blur(&px, SIZE as usize, 6);
     }
     let rgba = px.iter().flat_map(|p| [p[0] as u8, p[1] as u8, p[2] as u8, 255]).collect();
-    Art { rgba, accent: readable(look.accent), brightness }
+    Art { rgba, blur_rgba, accent: readable(look.accent), gradient: look.gradient, mini_bg: look.mini_bg, brightness }
 }
 
 /// `passes` more of the art's blur (a theme's `blurPasses` over the usual).
@@ -178,12 +214,17 @@ pub fn from_frame(frame: &egui::ColorImage) -> Option<Art> {
             px.push([c.r() as f32, c.g() as f32, c.b() as f32]);
         }
     }
+    let small = image::RgbImage::from_fn(SIZE, SIZE, |x, y| {
+        let p = px[y as usize * n + x as usize];
+        image::Rgb([p[0] as u8, p[1] as u8, p[2] as u8])
+    });
+    let look = analyse(&small);
     let brightness = px.iter().map(|p| (0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]) / 255.0).sum::<f32>() / px.len() as f32;
     for _ in 0..2 {
         px = box_blur(&px, n, 4);
     }
-    let rgba = px.iter().flat_map(|p| [p[0] as u8, p[1] as u8, p[2] as u8, 255]).collect();
-    Some(Art { rgba, accent: Color32::WHITE, brightness })
+    let rgba: Vec<u8> = px.iter().flat_map(|p| [p[0] as u8, p[1] as u8, p[2] as u8, 255]).collect();
+    Some(Art { blur_rgba: rgba.clone(), rgba, accent: Color32::WHITE, gradient: look.gradient, mini_bg: look.mini_bg, brightness })
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
@@ -225,6 +266,8 @@ fn box_blur(src: &[[f32; 3]], n: usize, r: usize) -> Vec<[f32; 3]> {
 /// keeps a greyscale backdrop.
 struct Look {
     accent: Color32,
+    gradient: [Color32; 3],
+    mini_bg: MiniBgPalette,
     colour: f32,
 }
 
@@ -246,6 +289,9 @@ fn analyse(img: &image::RgbImage) -> Look {
     // sleeve's colours into one it doesn't show (blue and yellow make grey, green and
     // purple a pale mint). Each bin holds score-weighted RGB, the weight and the count.
     let (mut chroma, mut bins, mut bucket_n) = (0.0f32, [[0.0f32; 5]; HUE_BINS], 0.0f32);
+    // Wider brightness/saturation bins for the multi-stop poster gradient so moody crimson,
+    // indigo, and amber covers also contribute their real hues.
+    let mut grad_bins = [[0.0f32; 5]; HUE_BINS];
     for p in img.pixels() {
         let rgb = [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0];
         for c in 0..3 {
@@ -254,6 +300,18 @@ fn analyse(img: &image::RgbImage) -> Look {
         n += 1.0;
         let (max, min) = (rgb[0].max(rgb[1]).max(rgb[2]), rgb[0].min(rgb[1]).min(rgb[2]));
         chroma += max - min;
+        if max > 0.14 {
+            let sat = (max - min) / max;
+            let g_score = sat * sat * smoothstep(0.14, 0.42, max);
+            if sat > 0.12 && g_score > 0.015 {
+                let gb = &mut grad_bins[hue_bin(rgb, max, min)];
+                for c in 0..3 {
+                    gb[c] += rgb[c] * g_score;
+                }
+                gb[3] += g_score;
+                gb[4] += 1.0;
+            }
+        }
         // Favour saturated, mid-to-bright pixels — but only bright enough that the
         // colour could be seen at a glance; 0.45 is past the casts dark sleeves carry.
         if max <= 0.45 {
@@ -319,7 +377,275 @@ fn analyse(img: &image::RgbImage) -> Look {
         }
         c
     };
-    Look { accent, colour }
+    let gradient = poster_gradient(&grad_bins, n, mean, accent, colour);
+    let mini_bg = extract_mini_bg(img, &grad_bins, n, mean, colour);
+    Look { accent, gradient, mini_bg, colour }
+}
+
+/// Extract a vivid 3-stop gradient from the poster's dominant hue clusters.
+fn poster_gradient(grad_bins: &[[f32; 5]; HUE_BINS], n: f32, mean: [f32; 3], accent: Color32, colour: f32) -> [Color32; 3] {
+    let g_group = |i: usize| {
+        let mut g = [0.0f32; 5];
+        for d in [HUE_BINS - 1, 0, 1] {
+            let bin = grad_bins[(i + d) % HUE_BINS];
+            for c in 0..5 {
+                g[c] += bin[c];
+            }
+        }
+        g
+    };
+    let mut peaks: Vec<(usize, f32, Color32)> = (0..HUE_BINS)
+        .filter(|&i| grad_bins[i][3] > 0.0 && grad_bins[i][4] > 0.0)
+        .filter(|&i| grad_bins[i][3] * 4.0 >= g_group(i)[3])
+        .filter_map(|i| {
+            let g = g_group(i);
+            (g[4] / n >= 0.005 && g[3] > 0.0).then(|| {
+                let raw = [g[0] / g[3] * 255.0, g[1] / g[3] * 255.0, g[2] / g[3] * 255.0];
+                (i, g[3], vivid_stop(lift(raw, 4.5)))
+            })
+        })
+        .collect();
+    peaks.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let bin_dist = |a: usize, b: usize| {
+        let d = a.abs_diff(b);
+        d.min(HUE_BINS - d)
+    };
+
+    if let Some(&(b0, _, c0)) = peaks.first() {
+        let second = peaks.iter().find(|&&(b, _, _)| bin_dist(b, b0) >= 2).copied();
+        let c1 = match second {
+            Some((_, _, col)) => col,
+            None => shift_highlight(c0),
+        };
+        let third = second.and_then(|(b1, _, _)| peaks.iter().find(|&&(b, _, _)| bin_dist(b, b0) >= 2 && bin_dist(b, b1) >= 2).copied());
+        let c2 = match third {
+            Some((_, _, col)) => col,
+            None => crate::theme::lerp_color(c0, c1, 0.45),
+        };
+        return [c0, c1, c2];
+    }
+
+    if colour > 0.03 {
+        let c0 = vivid_stop(lift([mean[0] * 255.0, mean[1] * 255.0, mean[2] * 255.0], 3.8));
+        let c1 = shift_highlight(c0);
+        return [c0, c1, crate::theme::lerp_color(c0, c1, 0.45)];
+    }
+
+    // Pure greyscale sleeve: neutral silver-slate tonal gradient instead of invented colour.
+    let _ = accent;
+    [Color32::from_rgb(228, 232, 240), Color32::from_rgb(162, 168, 184), Color32::from_rgb(206, 212, 226)]
+}
+
+/// Keep a poster gradient colour vivid and legible against dark surfaces without bleaching to white.
+fn vivid_stop(c: Color32) -> Color32 {
+    let mut rgb = [c.r() as f32, c.g() as f32, c.b() as f32];
+    let max = rgb[0].max(rgb[1]).max(rgb[2]).max(1.0);
+    let min = rgb[0].min(rgb[1]).min(rgb[2]);
+    // Boost vividness slightly so muted poster hues stay lively.
+    if max > min {
+        let mid = (max + min) * 0.5;
+        for ch in &mut rgb {
+            *ch = (mid + (*ch - mid) * 1.18).clamp(0.0, 255.0);
+        }
+    }
+    let luma = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+    if luma < 115.0 {
+        let lift_t = ((115.0 - luma) / (255.0 - luma).max(1.0)).clamp(0.0, 0.55);
+        for ch in &mut rgb {
+            *ch += (255.0 - *ch) * lift_t;
+        }
+    }
+    Color32::from_rgb(rgb[0].round() as u8, rgb[1].round() as u8, rgb[2].round() as u8)
+}
+
+/// Group adjacent hue sectors wrapping around `HUE_BINS` to prevent split hue clusters.
+fn group_bins(bins: &[[f32; 5]; HUE_BINS], i: usize) -> [f32; 5] {
+    let mut g = [0.0f32; 5];
+    for d in [HUE_BINS - 1, 0, 1] {
+        let bin = bins[(i + d) % HUE_BINS];
+        for c in 0..5 {
+            g[c] += bin[c];
+        }
+    }
+    g
+}
+
+/// Extract `primaryVibrant`, upper-region `secondarySoft`, and HSL-darkened `deepDark` (8%–12% L)
+/// from the poster for the multi-layered mini player ambient backdrop.
+fn extract_mini_bg(img: &image::RgbImage, grad_bins: &[[f32; 5]; HUE_BINS], n: f32, mean: [f32; 3], colour: f32) -> MiniBgPalette {
+    let (w, h) = img.dimensions();
+    let top_h = (h / 2).max(1);
+    let mut top_bins = [[0.0f32; 5]; HUE_BINS];
+    let (mut top_bright_sum, mut top_bright_w) = ([0.0f32; 3], 0.0f32);
+
+    for y in 0..top_h {
+        for x in 0..w {
+            let p = img.get_pixel(x, y);
+            let rgb = [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0];
+            let (_, sat, light) = rgb_to_hsl(rgb);
+            let max = rgb[0].max(rgb[1]).max(rgb[2]);
+            let min = rgb[0].min(rgb[1]).min(rgb[2]);
+            if max > min && sat > 0.12 && (0.14..=0.88).contains(&light) {
+                let score = sat * sat * (0.45 + 0.55 * light);
+                let tb = &mut top_bins[hue_bin(rgb, max, min)];
+                for c in 0..3 {
+                    tb[c] += rgb[c] * score;
+                }
+                tb[3] += score;
+                tb[4] += 1.0;
+            }
+            if light > 0.16 && light < 0.88 {
+                let bw = 0.25 + sat;
+                for c in 0..3 {
+                    top_bright_sum[c] += rgb[c] * bw;
+                }
+                top_bright_w += bw;
+            }
+        }
+    }
+
+    if colour <= 0.04 {
+        // Pure monochrome cover: preserve neutral slate depth without inventing colour.
+        return MiniBgPalette {
+            deep_dark: Color32::from_rgb(16, 18, 22),
+            primary_vibrant: Color32::from_rgb(62, 68, 80),
+            secondary_soft: Color32::from_rgb(108, 116, 132),
+        };
+    }
+
+    let mut overall_peaks: Vec<(usize, f32, [f32; 3])> = (0..HUE_BINS)
+        .filter(|&i| grad_bins[i][3] > 0.0 && grad_bins[i][4] > 0.0)
+        .filter(|&i| grad_bins[i][3] * 4.0 >= group_bins(grad_bins, i)[3])
+        .filter_map(|i| {
+            let g = group_bins(grad_bins, i);
+            (g[4] / n >= 0.005 && g[3] > 0.0).then_some((i, g[3], [g[0] / g[3], g[1] / g[3], g[2] / g[3]]))
+        })
+        .collect();
+    overall_peaks.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let (primary_bin, primary_rgb) = overall_peaks
+        .first()
+        .map(|&(b, _, rgb)| (Some(b), rgb))
+        .unwrap_or((None, mean));
+    let (ph, ps, pl) = rgb_to_hsl(primary_rgb);
+    let primary_s = ps.clamp(0.42, 0.90);
+    let primary_l = pl.clamp(0.32, 0.54);
+    let primary_vibrant = hsl_to_color(ph, primary_s, primary_l);
+
+    // Secondary soft colour from the upper region of the poster; prefers a distinct bright
+    // hue cluster in the top half if one holds meaningful weight, else the strongest upper hue.
+    let top_n = (w * top_h).max(1) as f32;
+    let mut top_peaks: Vec<(usize, f32, [f32; 3])> = (0..HUE_BINS)
+        .filter(|&i| top_bins[i][3] > 0.0 && top_bins[i][4] > 0.0)
+        .filter(|&i| top_bins[i][3] * 4.0 >= group_bins(&top_bins, i)[3])
+        .filter_map(|i| {
+            let g = group_bins(&top_bins, i);
+            (g[4] / top_n >= 0.01 && g[3] > 0.0).then_some((i, g[3], [g[0] / g[3], g[1] / g[3], g[2] / g[3]]))
+        })
+        .collect();
+    top_peaks.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let sec_rgb = if let Some(&(_, best_score, best_rgb)) = top_peaks.first() {
+        let distinct = primary_bin.and_then(|pb| {
+            top_peaks.iter().find(|&&(b, sc, _)| {
+                let d = b.abs_diff(pb).min(HUE_BINS - b.abs_diff(pb));
+                d >= 1 && sc >= best_score * 0.22
+            })
+        });
+        distinct.map_or(best_rgb, |&(_, _, rgb)| rgb)
+    } else if let Some(&(_, _, rgb)) = primary_bin.and_then(|pb| {
+        overall_peaks.iter().find(|&&(b, _, _)| b.abs_diff(pb).min(HUE_BINS - b.abs_diff(pb)) >= 2)
+    }) {
+        rgb
+    } else if top_bright_w > 0.0 {
+        [top_bright_sum[0] / top_bright_w, top_bright_sum[1] / top_bright_w, top_bright_sum[2] / top_bright_w]
+    } else {
+        primary_rgb
+    };
+    let (mut sh, mut ss, mut sl) = rgb_to_hsl(sec_rgb);
+    if ss < 0.16 {
+        // Upper region was achromatic white/grey highlights: soften along the poster hue.
+        sh = (ph + 0.03).rem_euclid(1.0);
+        ss = (primary_s * 0.65).clamp(0.32, 0.68);
+    } else {
+        ss = ss.clamp(0.36, 0.78);
+    }
+    sl = sl.max(primary_l + 0.08).clamp(0.42, 0.68);
+    let secondary_soft = hsl_to_color(sh, ss, sl);
+
+    // deepDark: same hue as primaryVibrant with HSL lightness reduced to 8%–12% (9.5%)
+    // so white lyrics/titles keep high contrast while retaining poster colour warmth/coolness.
+    let deep_dark = hsl_to_color(ph, (primary_s * 0.90).clamp(0.35, 0.85), 0.095);
+
+    MiniBgPalette { deep_dark, primary_vibrant, secondary_soft }
+}
+
+/// Convert linear-channel `[0..1]` RGB to HSL `(h in 0..1, s in 0..1, l in 0..1)`.
+fn rgb_to_hsl(rgb: [f32; 3]) -> (f32, f32, f32) {
+    let [r, g, b] = rgb.map(|v| v.clamp(0.0, 1.0));
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let l = (max + min) * 0.5;
+    let d = max - min;
+    if d <= 1e-5 {
+        return (0.0, 0.0, l);
+    }
+    let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+    let h = if max == r {
+        ((g - b) / d + if g < b { 6.0 } else { 0.0 }) / 6.0
+    } else if max == g {
+        ((b - r) / d + 2.0) / 6.0
+    } else {
+        ((r - g) / d + 4.0) / 6.0
+    };
+    (h.rem_euclid(1.0), s.clamp(0.0, 1.0), l.clamp(0.0, 1.0))
+}
+
+/// Convert HSL (`0..1`) to an `egui::Color32`.
+fn hsl_to_color(h: f32, s: f32, l: f32) -> Color32 {
+    let (h, s, l) = (h.rem_euclid(1.0), s.clamp(0.0, 1.0), l.clamp(0.0, 1.0));
+    if s <= 1e-5 {
+        let v = (l * 255.0).round() as u8;
+        return Color32::from_rgb(v, v, v);
+    }
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let p = 2.0 * l - q;
+    let hue_to_rgb = |t: f32| {
+        let t = t.rem_euclid(1.0);
+        if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        }
+    };
+    Color32::from_rgb(
+        (hue_to_rgb(h + 1.0 / 3.0) * 255.0).round().clamp(0.0, 255.0) as u8,
+        (hue_to_rgb(h) * 255.0).round().clamp(0.0, 255.0) as u8,
+        (hue_to_rgb(h - 1.0 / 3.0) * 255.0).round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+/// Shift a colour in HSL by `hue_deg` degrees and `dl` lightness (leaving greyscale neutral).
+pub(crate) fn shift_color(c: Color32, hue_deg: f32, dl: f32) -> Color32 {
+    let (h, s, l) = rgb_to_hsl([c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0]);
+    if s <= GREYSCALE {
+        return hsl_to_color(h, s, (l + dl * 0.5).clamp(0.08, 0.72));
+    }
+    hsl_to_color((h + hue_deg / 360.0).rem_euclid(1.0), s, (l + dl).clamp(0.14, 0.78))
+}
+
+/// Derive a harmonious second stop for single-hue posters by shifting hue ~30° and brightening.
+fn shift_highlight(c: Color32) -> Color32 {
+    let [r, g, b] = [c.r() as f32, c.g() as f32, c.b() as f32];
+    let nr = (r * 0.80 + g * 0.22 + 28.0).clamp(0.0, 255.0);
+    let ng = (g * 0.80 + b * 0.22 + 24.0).clamp(0.0, 255.0);
+    let nb = (b * 0.80 + r * 0.22 + 28.0).clamp(0.0, 255.0);
+    vivid_stop(Color32::from_rgb(nr as u8, ng as u8, nb as u8))
 }
 
 /// Which of [`HUE_BINS`] equal hue sectors a pixel with chroma (`max > min`) falls in.
@@ -368,7 +694,14 @@ pub fn idle() -> Art {
             rgba.extend_from_slice(&[r as u8, g as u8, b as u8, 255]);
         }
     }
-    Art { rgba, accent: crate::theme::RED, brightness: 0.0 }
+    Art {
+        blur_rgba: rgba.clone(),
+        rgba,
+        accent: crate::theme::RED,
+        gradient: [Color32::from_rgb(255, 72, 102), Color32::from_rgb(255, 148, 86), Color32::from_rgb(225, 86, 178)],
+        mini_bg: MiniBgPalette::idle(),
+        brightness: 0.0,
+    }
 }
 
 /// Below this, a background behind white text is left as the theme has it.
@@ -703,5 +1036,33 @@ mod tests {
         // …and the darkening grows with it: barely over the knee, hardly any.
         assert!(readable_dim(READABLE_KNEE + 0.01) > 0.98);
         assert!(readable_dim(1.0) < 0.41);
+    }
+
+    #[test]
+    fn mini_bg_palette_extracts_vibrant_upper_soft_and_hsl_deep_dark() {
+        let img = image::RgbImage::from_fn(64, 64, |_, y| {
+            if y < 28 {
+                image::Rgb([59, 98, 184]) // upper soft sky blue (#3B62B8)
+            } else {
+                image::Rgb([36, 66, 198]) // cobalt dominant (#2442C6)
+            }
+        });
+        let art = process_rgb(&img);
+        let p = art.mini_bg;
+        assert!(p.primary_vibrant.b() > p.primary_vibrant.r() + 80, "expected vibrant blue primary, got {:?}", p.primary_vibrant);
+        assert!(p.secondary_soft.b() > p.secondary_soft.r() + 50, "expected soft blue secondary from top half, got {:?}", p.secondary_soft);
+        let (_, _, dark_l) = super::rgb_to_hsl([p.deep_dark.r() as f32 / 255.0, p.deep_dark.g() as f32 / 255.0, p.deep_dark.b() as f32 / 255.0]);
+        assert!((0.08..=0.12).contains(&dark_l), "expected deepDark lightness in 8%..=12%, got {dark_l:.3} ({:?})", p.deep_dark);
+    }
+
+    #[test]
+    fn mini_bg_palette_keeps_greyscale_neutral() {
+        let img = image::RgbImage::from_fn(64, 64, |_, y| {
+            let v = if y < 32 { 160 } else { 40 };
+            image::Rgb([v, v, v])
+        });
+        let p = process_rgb(&img).mini_bg;
+        assert_eq!(p.deep_dark, Color32::from_rgb(16, 18, 22));
+        assert!(p.primary_vibrant.b().abs_diff(p.primary_vibrant.r()) <= 20);
     }
 }

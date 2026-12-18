@@ -1,7 +1,5 @@
 ### App interface.
 
-window-update-ready = 更新准备就绪
-
 ui-off = 关闭
 ui-none = 无
 ui-normal = 正常
@@ -23,22 +21,7 @@ window-restore = 恢复
 window-tray-hide = 隐藏 YouTube 音乐
 window-tray-show = 显示 YT Music
 window-quit = 退出
-window-update-available = 可用更新
-window-release-available = ytm-rs { $version } 已出
-window-update-to = 重新启动以更新到 ytm-rs { $version }
-window-release-notes-github = GitHub 的完整发行说明
-window-current-version = 您正在运行的版本。
-window-loading-notes = 正在加载发行说明...
-window-later = 稍后
-window-updated = 更新为{ $version }
-window-what-changed = 变化如下。
 # Last in the card shown after updating, for the changes it leaves out.
-window-more-changes = + 另外 { $count } 项更改
-window-dismiss = 驳回
-window-all-notes = 查看所有注释
-window-got-it = 明白了
-window-installed-when-closed = { $version } 版本已准备就绪。当您关闭应用程序时它会安装。
-window-notes-status = 您正在使用 { $version }。 { $step }
 window-package-instructions = 下载新软件包并使用 sudo pacman -U 进行安装。
 window-package-download = 下载新的 .deb 并打开它以覆盖此版本。
 window-package-rpm = 下载新的 .rpm 并覆盖安装此版本：在 Fedora 上使用 sudo dnf install，在 openSUSE 上使用 sudo zypper install --oldpackage --allow-unsigned-rpm。

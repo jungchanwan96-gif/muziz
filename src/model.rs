@@ -24,6 +24,21 @@ impl Thumb {
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
         }
     }
+
+    /// UV rect that shows a 16:9 widescreen frame, trimming 4:3 letterbox bars or square tops/bottoms.
+    pub fn wide_uv(&self) -> egui::Rect {
+        use egui::{pos2, Rect};
+        let ratio = if self.height > 0 { self.width as f32 / self.height as f32 } else { 16.0 / 9.0 };
+        if ratio > 1.6 {
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
+        } else if ratio > 1.2 {
+            // 16:9 picture inside a 4:3 frame: content is the middle 75% vertically.
+            Rect::from_min_max(pos2(0.0, 0.125), pos2(1.0, 0.875))
+        } else {
+            let h = (ratio * (9.0 / 16.0)).clamp(0.1, 1.0);
+            Rect::from_min_max(pos2(0.0, 0.5 - h / 2.0), pos2(1.0, 0.5 + h / 2.0))
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -60,6 +75,14 @@ pub struct Track {
     /// as the song YouTube Music matched it to, and the like is the video's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stands_for: Option<String>,
+}
+
+pub fn is_external_id(id: &str) -> bool {
+    id.starts_with("sp:")
+        || id.starts_with("zg:")
+        || id.starts_with("am:")
+        || id.starts_with("dz:")
+        || id.starts_with("sc:")
 }
 
 impl Track {
@@ -128,6 +151,16 @@ pub fn sized(url: &str, px: u32) -> String {
     url.to_owned()
 }
 
+/// [`sized`] for a rectangular `w × h` slot (e.g. 16:9 video card thumbnails).
+pub fn wide_sized(url: &str, w: u32, h: u32) -> String {
+    if (url.contains("googleusercontent.com") || url.contains("ggpht.com"))
+        && let Some(i) = url.rfind('=')
+    {
+        return format!("{}=w{w}-h{h}-p-l90-rj", &url[..i]);
+    }
+    url.to_owned()
+}
+
 /// Whether image options like `w120-h120-p-l90-rj` or `s120-c-k-no` ask for a square crop.
 fn square_crop(opts: &str) -> bool {
     let parts: Vec<&str> = opts.split('-').collect();
@@ -183,6 +216,9 @@ pub struct Card {
     /// song doesn't have it (an album without a name would show blank wherever it went).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub album: Option<String>,
+    /// Video cards in horizontal shelves (e.g. Forgotten favorites) use a 16:9 thumbnail.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wide: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -191,6 +227,24 @@ pub enum ShelfKind {
     Cards(Vec<Card>),
     /// Song rows laid out in columns of `rows` (Quick picks).
     Songs { tracks: Vec<Track>, rows: usize },
+}
+
+/// Action pill shown on the right of a shelf header (`Phát tất cả`, `Xem thêm`, `History`).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ShelfMore {
+    pub label: String,
+    pub action: ShelfAction,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum ShelfAction {
+    PlaySongs,
+    PlayTarget(Target),
+    Open(Target),
+    History,
+    Playlists,
+    Explore,
+    Mood(String),
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -208,6 +262,8 @@ pub struct Shelf {
     /// when it arrives as cards.
     #[serde(default)]
     pub speed_dial: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more: Option<ShelfMore>,
     pub kind: ShelfKind,
 }
 
@@ -227,7 +283,7 @@ mod quick_picks_tests {
 
     fn shelf(title: &str, songs: bool) -> Shelf {
         let kind = if songs { ShelfKind::Songs { tracks: vec![], rows: 4 } } else { ShelfKind::Cards(vec![]) };
-        Shelf { title: title.into(), strapline: None, strap_thumb: None, own: false, speed_dial: false, kind }
+        Shelf { title: title.into(), strapline: None, strap_thumb: None, own: false, speed_dial: false, more: None, kind }
     }
 
     #[test]

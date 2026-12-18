@@ -571,11 +571,11 @@ fn with_count(subtitle: &str, n: u64) -> Option<String> {
     Some(parts.join(" • "))
 }
 
-/// The playlist cards `order`ed (indices into `cards`), the `pinned` ones first in the
+/// The playlist & album cards `order`ed (indices into `cards`), the `pinned` ones first in the
 /// order they're pinned in.
 pub(super) fn pinned_first(pinned: &[String], cards: &[Card], order: impl IntoIterator<Item = usize>) -> Vec<usize> {
     let rank = |i: usize| match &cards[i].target {
-        Target::Playlist(id) => pinned.iter().position(|p| p == id),
+        Target::Playlist(id) | Target::Album(id) => pinned.iter().position(|p| p == id),
         _ => None,
     };
     let mut order: Vec<usize> = order.into_iter().collect();
@@ -617,7 +617,7 @@ mod tests {
 
     #[test]
     fn pinned_playlists_come_first() {
-        let card = |id: &str| Card { title: String::new(), subtitle: String::new(), thumbs: Vec::new(), target: Target::Playlist(id.into()), round: false, links: Vec::new(), album: None };
+        let card = |id: &str| Card { title: String::new(), subtitle: String::new(), thumbs: Vec::new(), target: Target::Playlist(id.into()), round: false, links: Vec::new(), album: None, wide: false };
         let cards = [card("a"), card("b"), card("c"), card("d")];
         let pinned = ["d".to_owned(), "b".to_owned(), "gone".to_owned()];
         assert_eq!(pinned_first(&pinned, &cards, 0..4), [3, 1, 0, 2]);

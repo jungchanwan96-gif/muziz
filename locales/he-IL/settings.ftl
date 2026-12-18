@@ -13,7 +13,6 @@ settings-appearance = מראה
 settings-connections = חיבורים
 settings-account = חשבון
 settings-general = כללי
-settings-keyboard-shortcuts = קיצורי מקשים
 settings-about = אודות
 settings-content-and-ratings = תוכן ודירוגים
 settings-advanced = מתקדם
@@ -117,10 +116,6 @@ settings-ratings-hold-to-remove = החזקה להסרת לייק
 
 settings-sound = שמע
 settings-volume-normalization = איזון עוצמת שמע
-settings-logarithmic-volume = עוצמת שמע לוגריתמית
-settings-logarithmic-volume-desc = מפזר את מחוון עוצמת השמע לפי האופן שבו האוזן שומעת עוצמה, כך שרמות שקטות לא נדחסות בכמה הפיקסלים הראשונים.
-settings-volume-step = צעד עוצמת שמע
-settings-volume-step-desc = כמה גלגל העכבר, או הגברה / הנמכה של עוצמת שמע, מזיזים את העוצמה בכל צעד.
 settings-fade-when-pausing = עמעום בהשהיה
 settings-fade-when-pausing-desc = מנמיך את המוזיקה בהשהיה ומגביר אותה בחזרה בהפעלה, בתוך חמישית שנייה. כשהאפשרות כבויה, הכול נעצר ומתחיל מיד.
 settings-high-quality-audio = שמע באיכות גבוהה
@@ -158,20 +153,8 @@ settings-centre = מרכז
 
 settings-equalizer = אקולייזר
 settings-equalizer-desc = עיצוב הצליל מבס עמוק ועד גבהים. משפיע רק על מה שנשמע אצלך: לא על הורדות, ולא על מה ששומעים אחרים בהאזנה משותפת.
-settings-preset = הגדרה מוכנה
 settings-custom = מותאם אישית
-settings-equalizer-preset = הגדרה מוכנה לאקולייזר
 # The equalizer's presets.
-settings-eq-flat = שטוח
-settings-eq-bass-boost = הגברת בס
-settings-eq-treble-boost = הגברת גבהים
-settings-eq-vocal = קול
-settings-eq-rock = רוק
-settings-eq-pop = פופ
-settings-eq-electronic = אלקטרוני
-settings-eq-acoustic = אקוסטי
-settings-eq-classical = קלאסי
-settings-eq-late-night = לילה מאוחר
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = אקולייזר Equalizer להקות bands בס bass אמצעיים mids גבהים treble תדר frequency
 settings-prevent-clipping = מניעת עיוות
@@ -573,39 +556,12 @@ settings-esc = Esc
 
 ## Updates
 
-settings-updates = עדכונים
-settings-updates-dev-build = עדכונים עובדים רק באפליקציה המותקנת או הניידת (זו גרסת פיתוח).
-settings-checking-for-updates = בודק עדכונים…
-settings-up-to-date = הגרסה שלך עדכנית ({ $version }).
-settings-update-downloading = מוריד את { $version }… { $percent }%
-settings-update-ready = גרסה { $version } מוכנה. היא מותקנת כשסוגרים את ytm-rs.
-settings-update-available = גרסה { $version } זמינה. { $step }
-settings-update-failed = לא ניתן לבדוק עדכונים: { $error }
-settings-update-rate-limited = { $minutes ->
-    [one] GitHub מגביל בדיקות עדכון מהרשת שלך. אפשר לנסות שוב בעוד דקה אחת.
-    [two] GitHub מגביל בדיקות עדכון מהרשת שלך. אפשר לנסות שוב בעוד שתי דקות.
-   *[other] GitHub מגביל בדיקות עדכון מהרשת שלך. אפשר לנסות שוב בעוד { $minutes } דקות.
-}
-settings-version = גרסה { $version }.
-settings-automatic-updates-desc-packaged = בודק אם יש גרסאות חדשות ומודיע כשיוצאת אחת.
-settings-automatic-updates-desc = מוריד גרסאות חדשות ברקע ומתקין אותן כשסוגרים את האפליקציה.
-settings-automatic-updates = עדכונים אוטומטיים
-settings-update-channel = ערוץ עדכונים
-settings-nightly = Nightly
-settings-stable = יציב
 settings-status = סטטוס
-settings-restart-to-update = הפעלה מחדש לעדכון
 settings-download = הורדה
-settings-check-now = בדיקה עכשיו
-settings-another-copy = עותק נוסף
-settings-another-copy-desc = ytm-rs מותקן גם מ{ $kind }. כדי להסיר את העותק הזה, יש להריץ { $cmd }
 # { $kind } above, for the copy from the .deb, the .rpm or the Arch package (install.sh stays as it is).
 settings-another-copy-deb = ה-.deb
 settings-another-copy-arch = חבילת Arch
 settings-another-copy-rpm = ה-.rpm
-settings-whats-new = מה חדש
-settings-whats-new-in = מה חדש ב-{ $version }
-
 ## About
 
 settings-about-tagline = לקוח YouTube Music מהיר ונייטיב.
@@ -621,9 +577,3 @@ settings-about-background-credit = פורט של Kawarp, MIT © Better Lyrics
 settings-fonts-and-icons = גופנים וסמלים
 settings-about-fonts-credit = Inter, DM Sans, Google Sans Flex, Figtree, Instrument Sans (SIL OFL 1.1) • Lucide (ISC)
 # { $shown } is { $count } written with its thousands separators.
-settings-downloads-and-counting = { $count ->
-    [one] הורדה אחת ועוד נספרות
-    [two] שתי הורדות ועוד נספרות
-   *[other] { $shown } הורדות ועוד נספרות
-}
-settings-counting-downloads = סופר הורדות…

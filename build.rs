@@ -5,6 +5,7 @@ fn main() {
     theme_presets();
     locales();
     lastfm_key();
+    build_info();
     // Recognize song's Core Audio tap is macOS 14.2 on: weakly, so the app still starts on
     // older macOS, which it checks before tapping.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
@@ -115,4 +116,74 @@ fn locales() {
     }
     out += "]\n";
     std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("locales.rs"), out).unwrap();
+}
+
+fn watch_tree(dir: &std::path::Path) {
+    println!("cargo:rerun-if-changed={}", dir.display());
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.filter_map(|e| e.ok()) {
+            let p = entry.path();
+            if p.is_dir() {
+                watch_tree(&p);
+            } else {
+                println!("cargo:rerun-if-changed={}", p.display());
+            }
+        }
+    }
+}
+
+fn command_output(cmd: &str, args: &[&str]) -> Option<String> {
+    std::process::Command::new(cmd)
+        .args(args)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+// Automatically embed current build number, build timestamp, and target platform so every
+// new build reflects updated info inside Settings > About ("Giới thiệu").
+fn build_info() {
+    let manifest_dir = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+    for rel in ["Cargo.toml", "build.rs", "macos/Info.plist", "macos/bundle.sh"] {
+        println!("cargo:rerun-if-changed={}", manifest_dir.join(rel).display());
+    }
+    watch_tree(&manifest_dir.join("src"));
+    for env_key in ["YTM_VERSION", "YTM_BUILD_NUMBER", "YTM_BUILD_TIME"] {
+        println!("cargo:rerun-if-env-changed={env_key}");
+    }
+
+    let build_number = std::env::var("YTM_BUILD_NUMBER")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .or_else(|| command_output("date", &["+%Y%m%d.%H%M"]))
+        .unwrap_or_else(|| {
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            secs.to_string()
+        });
+    let build_time = std::env::var("YTM_BUILD_TIME")
+        .ok()
+        .map(|v| v.trim().to_owned())
+        .filter(|v| !v.is_empty())
+        .or_else(|| command_output("date", &["+%d/%m/%Y %H:%M"]))
+        .unwrap_or_else(|| build_number.clone());
+
+    let raw_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_else(|_| std::env::consts::OS.to_owned());
+    let target_os = match raw_os.as_str() {
+        "macos" => "macOS",
+        "linux" => "Linux",
+        "windows" => "Windows",
+        other => other,
+    };
+    let target_arch = std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_else(|_| std::env::consts::ARCH.to_owned());
+    let build_platform = format!("{target_os} • {target_arch}");
+
+    let out = format!(
+        "pub const BUILD_NUMBER: &str = {build_number:?};\npub const BUILD_TIME: &str = {build_time:?};\npub const BUILD_PLATFORM: &str = {build_platform:?};\n"
+    );
+    std::fs::write(std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("build_info.rs"), out).unwrap();
 }

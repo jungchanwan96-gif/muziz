@@ -67,7 +67,7 @@
     "menu_radius": 14,
     "menu_border": 0.08,
     "menu_color": "#0e0e12",
-    "text_dim": "#b3b3b3",
+    "text_dim": "#ffffff99",
     "search_alpha": 0.55,
     "search_border": 0.08,
     "search_look": { "max_px": 700, "color": "#0e0e12", "drop_alpha": 0.55 },

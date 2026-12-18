@@ -173,7 +173,7 @@
     "panel_radius": 24,
     "menu_radius": 16,
     "menu_border": 0.15,
-    "text_dim": "#b3b3b3",
+    "text_dim": "#ffffff99",
     "menu_color": "#0a0a0a",
     "menu_look": {
       "row_px": 34,

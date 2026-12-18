@@ -52,7 +52,6 @@ player-nothing-playing = Er speelt niets
 player-full-window = Volledig venster
 player-more = Meer
 player-less = Minder
-player-volume-level = Volume { $percent }%
 player-speed-pitch-details = { $name } · { $details }
 player-pitch-semitones = { $count ->
     [one] { $pitch } halve toon
@@ -76,7 +75,6 @@ player-next-song = Volgend nummer
 player-previous-song = Vorig nummer
 player-added-by = Toegevoegd door { $name }
 player-play-next = Hierna afspelen
-player-start-radio = Radio starten
 player-go-to-album = Naar album
 player-go-to-artist = Naar artiest
 player-sleep-timer = Slaaptimer

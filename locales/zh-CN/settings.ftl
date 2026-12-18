@@ -13,7 +13,6 @@ settings-appearance = 外观
 settings-connections = 连接
 settings-account = 账号
 settings-general = 常规
-settings-keyboard-shortcuts = 键盘快捷键
 settings-about = 关于
 settings-content-and-ratings = 内容与分级
 settings-advanced = 高级
@@ -103,8 +102,6 @@ settings-ratings-hold-to-remove = 按住可删除类似
 
 settings-sound = 声音
 settings-volume-normalization = 音量标准化
-settings-logarithmic-volume = 对数体积
-settings-logarithmic-volume-desc = 将音量滑块放置在耳朵听到响度的位置，这样安静的水平就不会被挤压到前几个像素中。
 settings-fade-when-pausing = 暂停时淡出音量
 settings-fade-when-pausing-desc = 暂停时在 0.2 秒内逐渐降低音量，继续播放时恢复音量。关闭后会立即暂停和继续播放。
 settings-high-quality-audio = 高品质音频
@@ -142,20 +139,8 @@ settings-centre = 中心
 
 settings-equalizer = 均衡器
 settings-equalizer-desc = 将声音塑造为从深沉的低音到高音。只有您听到的内容会发生变化：下载或其他人听到的内容不会发生变化。
-settings-preset = 预设
 settings-custom = 自定义
-settings-equalizer-preset = 均衡器预设
 # The equalizer's presets.
-settings-eq-flat = 平直
-settings-eq-bass-boost = 低音增强
-settings-eq-treble-boost = 高音增强
-settings-eq-vocal = 人声
-settings-eq-rock = 摇滚
-settings-eq-pop = 流行
-settings-eq-electronic = 电子
-settings-eq-acoustic = 原声
-settings-eq-classical = 古典
-settings-eq-late-night = 深夜
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = 均衡器频段低音中高音频率
 settings-prevent-clipping = 防止削波
@@ -546,35 +531,12 @@ settings-esc = 退出
 
 ## Updates
 
-settings-updates = 更新
-settings-updates-dev-build = 更新仅适用于已安装或便携式应用程序（这是开发版本）。
-settings-checking-for-updates = 正在检查更新...
-settings-up-to-date = 您使用的是最新版本 ({ $version })。
-settings-update-downloading = 正在下载{ $version }…{ $percent }%
-settings-update-ready = { $version } 版本已准备就绪。它会在您关闭 ytm-rs 时安装。
-settings-update-available = 版本 { $version } 已发布。 { $step }
-settings-update-failed = 无法检查更新：{ $error }
-settings-update-rate-limited = GitHub 正在限制你所在网络的更新检查。请在 { $minutes } 分钟后再试。
-settings-version = 版本 { $version }。
-settings-automatic-updates-desc-packaged = 检查新版本并在新版本发布时通知您。
-settings-automatic-updates-desc = 在后台下载新版本，并在关闭应用程序时安装它们。
-settings-automatic-updates = 自动更新
-settings-update-channel = 更新频道
-settings-nightly = 每晚
-settings-stable = 稳定
 settings-status = 状态
-settings-restart-to-update = 重新启动以更新
 settings-download = 下载
-settings-check-now = 立即检查
-settings-another-copy = 另一份
-settings-another-copy-desc = ytm-rs 也是从 { $kind } 安装的。要删除该副本，请运行 { $cmd }
 # { $kind } above, for the copy from the .deb, the .rpm or the Arch package (install.sh stays as it is).
 settings-another-copy-deb = .deb 包
 settings-another-copy-arch = Arch 包
 settings-another-copy-rpm = .rpm 包
-settings-whats-new = 最新消息
-settings-whats-new-in = { $version } 的新功能
-
 ## About
 
 settings-about-tagline = 快速、本机 YouTube Music 客户端。
@@ -590,5 +552,3 @@ settings-about-background-credit = Kawarp 的端口，麻省理工学院 © Bett
 settings-fonts-and-icons = 字体和图标
 settings-about-fonts-credit = Inter、DM Sans、Google Sans Flex、Figtree、Instrument Sans (SIL OFL 1.1) • Lucide (ISC)
 # { $shown } is { $count } written with its thousands separators.
-settings-downloads-and-counting = 截至目前已下载 { $shown } 次
-settings-counting-downloads = 正在计算下载量...

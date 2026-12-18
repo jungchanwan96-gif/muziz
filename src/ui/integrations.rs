@@ -5,23 +5,9 @@ use std::time::Duration;
 
 use crate::backend;
 
-use super::{App, dev_var, notes, updatable};
+use super::{App, dev_var};
 
 impl App {
-    pub(super) fn set_discord_enabled(&mut self, enabled: bool) {
-        self.discord_enabled = enabled;
-        if enabled {
-            if self.discord.is_none() {
-                self.discord = crate::discord::Discord::spawn();
-            }
-        } else {
-            if let Some(discord) = self.discord.take() {
-                discord.set(None);
-            }
-            self.discord_sent = None;
-        }
-    }
-
     /// What's playing, as Discord would get it, paused or not.
     pub(super) fn discord_presence(&self) -> Option<crate::discord::Presence> {
         let t = self.playing_track()?;
@@ -50,24 +36,13 @@ impl App {
 
     /// Mirror playback into Discord. Cheap enough to run every frame: it only sends when
     /// the card would look different, as on a new song, play/pause, a seek or new settings.
-    pub(super) fn sync_discord(&mut self, ctx: &egui::Context) {
+    pub(super) fn sync_discord(&mut self, _ctx: &egui::Context) {
         if self.discord.is_none() {
             return;
         }
         self.want_artist_pic();
         let Some(d) = &self.discord else { return };
-        // A name is sent once it's typed, not a letter at a time: Discord limits how often
-        // the card may change.
-        let typing = ctx.memory(|m| m.has_focus(super::presence::name_id()));
         let prefs = &self.discord_prefs;
-        let typed;
-        let prefs = if typing {
-            let name = self.discord_sent.as_ref().and_then(|c| c.name.clone()).unwrap_or_default();
-            typed = crate::discord::Prefs { app_name: name, ..prefs.clone() };
-            &typed
-        } else {
-            prefs
-        };
         let want = self.discord_presence().filter(|p| !p.paused || prefs.when_paused).map(|p| crate::discord::Card::new(&p, prefs));
         let same = match (&want, &self.discord_sent) {
             (Some(a), Some(b)) => a.same(b),
@@ -358,65 +333,6 @@ impl App {
         log::info!("app icon: {id}");
     }
 
-    /// Automatic update checks: shortly after launch, then every six hours.
-    pub(super) fn tick_updates(&mut self, ctx: &egui::Context, now: f64) {
-        use crate::update::{State, Updater};
-        if self.updater.is_none() {
-            let c = ctx.clone();
-            self.updater = Some(Updater::new(self.backend.data_dir(), self.update_nightly, move || c.request_repaint()));
-        }
-        let Some(u) = self.updater.clone() else { return };
-        // After a check GitHub turned down for its rate limit (a manual one too), again when the limit ends.
-        let next = match u.state() {
-            State::RateLimited { until } => now + until.saturating_duration_since(std::time::Instant::now()).as_secs_f64(),
-            _ => self.update_checked.map_or(8.0, |t| t + 6.0 * 3600.0),
-        };
-        let due = now >= next && !matches!(u.state(), State::Ready { .. });
-        let enabled = self.auto_update && updatable() && dev_var("YTM_BACKGROUND").is_none_or(|_| dev_var("YTM_UPDATE_FORCE").is_some() || dev_var("YTM_UPDATE_FEED").is_some());
-        if enabled && due {
-            self.update_checked = Some(now);
-            u.check();
-        } else if enabled && !matches!(u.state(), State::Ready { .. }) {
-            // An idle app doesn't repaint on its own: wake up when the next check is due.
-            ctx.request_repaint_after(Duration::from_secs_f64((next - now).max(0.5) + 0.1));
-        }
-        match u.state() {
-            State::Ready { version, .. } if !self.update_announced => {
-                self.update_announced = true;
-                self.notes_dialog = Some(notes::NotesDialog { version, ready: true });
-            }
-            // A packaged copy (.deb, .rpm, Arch, Flatpak): once per version, not every launch (the sidebar keeps saying so).
-            State::Available { version, .. } if !self.update_announced && self.update_seen.as_ref() != Some(&version) => {
-                self.update_announced = true;
-                self.update_seen = Some(version.clone());
-                self.notes_dialog = Some(notes::NotesDialog { version, ready: true });
-            }
-            _ => {}
-        }
-    }
-
-    /// Switch between the stable and nightly update channels, and look for an update
-    /// on the new one if updates are automatic.
-    pub(super) fn set_update_nightly(&mut self, nightly: bool) {
-        if nightly == self.update_nightly {
-            return;
-        }
-        self.update_nightly = nightly;
-        log::info!("update channel: {}", if nightly { "nightly" } else { "stable" });
-        if let Some(u) = &self.updater {
-            u.set_nightly(nightly);
-            if self.auto_update && updatable() {
-                u.check();
-            }
-        }
-    }
-
-    /// Close the app so the downloaded update installs, then relaunch it.
-    pub(super) fn restart_to_update(&mut self, ctx: &egui::Context) {
-        self.restart_for_update = true;
-        self.quit(ctx);
-    }
-
     /// Close and start again, e.g. so a new proxy setting takes effect.
     pub(super) fn restart(&mut self, ctx: &egui::Context) {
         self.restart_app = true;
@@ -431,10 +347,6 @@ impl App {
             Ok(()) => {
                 self.autostart = start;
                 self.autostart_error = None;
-                // The tray is where it opens: × should keep it there too.
-                if start == Start::Tray {
-                    self.close_to_tray = true;
-                }
             }
             Err(e) => {
                 log::warn!("open when signing in: {e:#}");
@@ -443,124 +355,41 @@ impl App {
         }
     }
 
-    /// Close the app for real, even with "Close to tray" on.
+    /// Close the app for real.
     pub(super) fn quit(&mut self, ctx: &egui::Context) {
         self.exiting = true;
+        crate::fullscreen::shutdown();
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
-    /// "Close to tray": while it's on there's a tray icon, and × hides the window
-    /// behind it. The icon brings the window back or quits. eframe keeps running
-    /// `logic` while the window is hidden.
-    ///
-    /// On Wayland a window can't hide itself, so × minimizes it instead. It can't
-    /// bring itself back either: the compositor is only asked for attention, and the
-    /// window counts as hidden until it has focus again.
-    pub(super) fn tray_window(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        // Turning the setting off and on again tries again after a failure.
-        self.tray_failed &= self.close_to_tray;
-        let want = self.close_to_tray && !self.exiting && !self.tray_failed;
-        if want && self.tray.is_none() {
-            let c = ctx.clone();
-            self.tray_error = None;
-            match crate::tray::Tray::new(crate::appicon::get(self.app_icon), move || c.request_repaint()) {
-                Ok(t) => self.tray = Some(t),
-                // Without an icon there'd be no way back: × just closes.
-                Err(e) => {
-                    log::warn!("tray icon unavailable: {e:#}");
-                    if let Some(u) = e.downcast_ref::<crate::tray::Unsupported>() {
-                        // It can't work here: off, with the reason under the setting.
-                        self.close_to_tray = false;
-                        self.tray_error = Some(u.0.clone());
-                    } else {
-                        self.tray_failed = true;
-                    }
-                }
-            }
-        } else if !want && self.tray.is_some() {
+    /// Always exit completely when closing the app — never hide to tray or keep running in the background.
+    pub(super) fn tray_window(&mut self, ctx: &egui::Context, _frame: &eframe::Frame) {
+        self.close_to_tray = false;
+        if self.tray.is_some() {
             self.tray = None;
-            if self.in_tray && !self.exiting {
-                self.show_window(ctx);
-            }
         }
-        // A launch at sign-in: into the tray once it's there, else minimized.
-        if let Some(start) = self.start_hidden.take() {
-            if start == crate::autostart::Start::Tray && self.tray.is_some() {
-                ctx.send_viewport_cmd(hide_command(is_wayland(frame)));
-                self.in_tray = true;
-                self.tray_left_focus = false;
-            } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-            }
-        }
-        if self.tray.is_none() {
-            return;
-        }
-        let wayland = is_wayland(frame);
-        if wayland && self.in_tray && back_from_tray(ctx.input(|i| i.viewport().focused) != Some(false), &mut self.tray_left_focus) {
+        if self.in_tray && !self.exiting {
             self.in_tray = false;
         }
-        let hide = |app: &mut Self| {
-            ctx.send_viewport_cmd(hide_command(wayland));
-            app.in_tray = true;
-            app.tray_left_focus = false;
-        };
-        let show = |app: &mut Self| app.bring_back(ctx, wayland);
-        if ctx.input(|i| i.viewport().close_requested()) && !self.exiting {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            hide(self);
+        if let Some(_start) = self.start_hidden.take() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
-        // Minimized counts as hidden: "Show" is what brings it back.
-        let shown = |app: &Self| !app.in_tray && ctx.input(|i| i.viewport().minimized) != Some(true);
-        for cmd in crate::tray::take() {
-            match cmd {
-                crate::tray::Cmd::Click if !self.tray_click_plays => show(self),
-                // Playing or pausing waits to see it isn't a double-click, which shows the window.
-                crate::tray::Cmd::Click if self.tray_click.take().is_some() => show(self),
-                crate::tray::Cmd::Click => self.tray_click = Some(std::time::Instant::now()),
-                crate::tray::Cmd::Toggle if shown(self) => hide(self),
-                crate::tray::Cmd::Toggle => show(self),
-                // As the media keys do.
-                crate::tray::Cmd::PlayPause => self.toggle(),
-                crate::tray::Cmd::Next => self.next(),
-                crate::tray::Cmd::Prev => self.prev(),
-                crate::tray::Cmd::Recognize => super::recognize::toggle(self),
-                crate::tray::Cmd::Quit => self.quit(ctx),
-            }
-        }
-        if self.tray_click.is_some_and(|at| tray_click_due(ctx, at, crate::tray::double_click_time())) {
-            self.tray_click = None;
-            if self.queue.index.is_some() {
-                self.toggle();
-            } else {
-                show(self);
-            }
-        }
-        let shown = shown(self);
-        // "Pause" while a song is starting too, as the media controls have it.
-        let playing = self.playing() || self.buffering;
-        let song = self.current().map(|t| (t.title.clone(), t.artist_line()));
-        if let Some(t) = &mut self.tray {
-            t.set_shown(shown);
-            t.set_now(song.as_ref().map(|(title, artist)| (title.as_str(), artist.as_str())), playing);
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.exiting = true;
+            crate::fullscreen::shutdown();
         }
     }
 
-    /// macOS: the red button and ⌘W hide the window and the music plays on, as Mac apps
-    /// do, tray icon or not; the Dock icon brings it back. Settings… and Quit come from the
-    /// menu bar (see `crate::macos`). With the tray icon on, `tray_window` hides it already.
+    /// macOS: red close button, ⌘W, and ⌘Q all quit the app completely (no hidden background running).
     #[cfg(target_os = "macos")]
     pub(super) fn mac_window(&mut self, ctx: &egui::Context) {
-        if self.tray.is_none() && !self.exiting && ctx.input(|i| i.viewport().close_requested()) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            self.in_tray = true;
+        if ctx.input(|i| i.viewport().close_requested()) {
+            self.exiting = true;
+            crate::fullscreen::shutdown();
         }
         for cmd in crate::macos::take() {
             match cmd {
                 crate::macos::Cmd::Settings => {
-                    // The mini player is this window without its pages: back to the full
-                    // window first, or Settings opens where it can't be seen.
                     if self.mini.target() {
                         self.mini.request(false);
                         ctx.request_repaint();
@@ -568,7 +397,14 @@ impl App {
                     self.show_window(ctx);
                     self.go(super::Page::Settings);
                 }
-                crate::macos::Cmd::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                crate::macos::Cmd::Close => {
+                    if self.mini.target() {
+                        self.actions.push(super::Action::Mini(false));
+                        ctx.request_repaint();
+                    } else {
+                        self.quit(ctx);
+                    }
+                }
                 crate::macos::Cmd::Reopen => self.show_window(ctx),
                 crate::macos::Cmd::Quit => self.quit(ctx),
             }
@@ -687,7 +523,7 @@ fn window_title(song: Option<(&str, String)>) -> String {
     match song {
         Some((title, artist)) if !artist.is_empty() => format!("{title} – {artist}"),
         Some((title, _)) if !title.is_empty() => title.to_owned(),
-        _ => "YT Music".to_owned(),
+        _ => "Muziz".to_owned(),
     }
 }
 
@@ -696,14 +532,12 @@ pub(super) fn is_wayland(frame: &eframe::Frame) -> bool {
     frame.display_handle().is_ok_and(|h| matches!(h.as_raw(), RawDisplayHandle::Wayland(_)))
 }
 
-/// `Visible(false)` does nothing on Wayland; minimizing is what's left.
+#[cfg(test)]
 fn hide_command(wayland: bool) -> egui::ViewportCommand {
     if wayland { egui::ViewportCommand::Minimized(true) } else { egui::ViewportCommand::Visible(false) }
 }
 
-/// Wayland doesn't say when a minimized window comes back (from the taskbar, say),
-/// but it gets focus again. `left_focus` needs the focus lost first, since the window
-/// still has it for a moment after being minimized.
+#[cfg(test)]
 fn back_from_tray(focused: bool, left_focus: &mut bool) -> bool {
     if !focused {
         *left_focus = true;
@@ -722,6 +556,7 @@ fn file_safe(id: &str) -> String {
 /// then it asks for a repaint when it will have, on every pass: one asked for in the pass
 /// the tray's wake runs gets lost, as egui only passes on a delay shorter than the one
 /// already due, and a paused app in the tray has nothing else to wake it (#661).
+#[cfg(test)]
 fn tray_click_due(ctx: &egui::Context, at: std::time::Instant, wait: std::time::Duration) -> bool {
     let left = wait.saturating_sub(at.elapsed());
     if !left.is_zero() {
@@ -775,8 +610,8 @@ mod tests {
     fn window_title_is_the_song() {
         assert_eq!(window_title(Some(("Get Lucky", "Daft Punk".to_owned()))), "Get Lucky – Daft Punk");
         assert_eq!(window_title(Some(("Get Lucky", String::new()))), "Get Lucky");
-        assert_eq!(window_title(Some(("", String::new()))), "YT Music");
-        assert_eq!(window_title(None), "YT Music");
+        assert_eq!(window_title(Some(("", String::new()))), "Muziz");
+        assert_eq!(window_title(None), "Muziz");
     }
 
     #[test]

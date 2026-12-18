@@ -136,6 +136,10 @@ impl super::Mini {
             return;
         }
         let pointer = ctx.input(|i| i.pointer.hover_pos());
+        if self.card && pointer.is_some_and(|p| self.playlist_scroll_rect.is_some_and(|sr| sr.contains(p))) {
+            self.swipe = Swipe::default();
+            return;
+        }
         self.swipe.filter(&mut raw.events, raw.time.unwrap_or_default(), pointer, raw.screen_rect.unwrap_or_else(|| ctx.content_rect()));
     }
 

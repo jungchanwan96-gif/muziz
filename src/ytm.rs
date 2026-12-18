@@ -289,8 +289,11 @@ pub async fn search_cards(api: &Api, query: &str, filter: Filter, auth: bool) ->
 pub enum Scope {
     #[default]
     Everywhere,
+    #[allow(dead_code)]
     Library,
+    #[allow(dead_code)]
     Uploads,
+    Video,
 }
 
 /// What a search of your library or your uploads found: rows that play (episodes apart,
@@ -306,7 +309,7 @@ pub struct ScopedResults {
 /// its search history, as on the website).
 pub async fn search_in(api: &Api, query: &str, scope: Scope) -> anyhow::Result<ScopedResults> {
     let params = match scope {
-        Scope::Everywhere => anyhow::bail!("not a search of your own music"),
+        Scope::Everywhere | Scope::Video => anyhow::bail!("not a search of your own music"),
         Scope::Library => "agIYBA%3D%3D",
         Scope::Uploads => "agIYAw%3D%3D",
     };
@@ -369,7 +372,7 @@ fn suggested_hit(r: &Value, podcasts: bool) -> Option<Card> {
     // An episode names its show where a song names its artists.
     if !show_links(detail).is_empty() {
         let t = episode_row(r).filter(|_| podcasts)?;
-        return Some(Card { title: t.title.clone(), subtitle: subtitle(), thumbs: t.thumbs.clone(), round: false, links: t.artists.clone(), target: Target::Song(t), album: None });
+        return Some(Card { title: t.title.clone(), subtitle: subtitle(), thumbs: t.thumbs.clone(), round: false, links: t.artists.clone(), target: Target::Song(t), album: None, wide: false });
     }
     let mut t = list_item(r)?;
     // These rows lead with their kind ("Song • Daft Punk • 401M plays"), in the language
@@ -384,7 +387,7 @@ fn suggested_hit(r: &Value, podcasts: bool) -> Option<Card> {
             t.artists.remove(0);
         }
     }
-    Some(Card { title: t.title.clone(), subtitle: subtitle(), thumbs: t.thumbs.clone(), round: false, links: t.artists.clone(), target: Target::Song(t), album: None })
+    Some(Card { title: t.title.clone(), subtitle: subtitle(), thumbs: t.thumbs.clone(), round: false, links: t.artists.clone(), target: Target::Song(t), album: None, wide: false })
 }
 
 fn parse_suggestions(v: &Value) -> Vec<Suggestion> {
@@ -2294,7 +2297,9 @@ pub async fn set_subscribed(api: &Api, channel_id: &str, on: bool) -> anyhow::Re
 
 pub async fn save_collection(api: &Api, playlist_id: &str, save: bool) -> anyhow::Result<()> {
     let endpoint = if save { "like/like" } else { "like/removelike" };
-    write(api, endpoint, json!({"target": {"playlistId": list_id(playlist_id)}})).await?;
+    let clean = list_id(playlist_id);
+    let clean = clean.strip_prefix("VL").unwrap_or(clean);
+    write(api, endpoint, json!({"target": {"playlistId": clean}})).await?;
     Ok(())
 }
 
@@ -2326,6 +2331,14 @@ fn library_toggles() -> std::sync::RwLockWriteGuard<'static, std::collections::H
 /// can't be saved, or no list has shown it signed in.
 pub fn in_library(video_id: &str) -> Option<bool> {
     LIBRARY_TOGGLES.read().unwrap_or_else(|e| e.into_inner()).get(video_id).map(|t| t.saved)
+}
+
+/// Optimistically update (or roll back) a song's cached library state so menus reflect the
+/// user's click on the very first press without waiting for a full network round-trip.
+pub fn set_in_library(video_id: &str, saved: bool) {
+    if let Some(t) = library_toggles().get_mut(video_id) {
+        t.saved = saved;
+    }
 }
 
 /// Forget every toggle: they're the account's, and another one (or none) is signed in.
@@ -2402,11 +2415,9 @@ pub async fn save_song(api: &Api, video_id: &str, save: bool) -> anyhow::Result<
                 .ok_or_else(|| anyhow::anyhow!("YouTube Music offers no Save to library for this song"))?
         }
     };
-    if toggle.saved != save {
-        let token = if save { &toggle.add } else { &toggle.remove };
-        let v = api.call_signed_in("feedback", json!({ "feedbackTokens": [token] })).await?;
-        anyhow::ensure!(v["feedbackResponses"][0]["isProcessed"] == true, "YouTube Music didn't take the change");
-    }
+    let token = if save { &toggle.add } else { &toggle.remove };
+    let v = api.call_signed_in("feedback", json!({ "feedbackTokens": [token] })).await?;
+    anyhow::ensure!(v["feedbackResponses"][0]["isProcessed"] == true, "YouTube Music didn't take the change");
     // Only a toggle still kept: signing out or switching channel meanwhile forgot them all.
     if let Some(t) = library_toggles().get_mut(video_id) {
         t.saved = save;
@@ -2651,25 +2662,27 @@ fn shelf(s: &Value) -> Option<Shelf> {
     // The title is translated, so the id is what tells it apart.
     let listen_again = |ep: &Value| ep["browseEndpoint"]["browseId"].as_str() == Some("FEmusic_listen_again");
     let speed_dial = listen_again(&h["moreContentButton"]["buttonRenderer"]["navigationEndpoint"]) || listen_again(&h["title"]["runs"][0]["navigationEndpoint"]);
-    let items: Vec<&Value> = arr(&r["contents"]).iter().filter(|i| !is_video(i)).collect();
+    let items: Vec<&Value> = arr(&r["contents"]).iter().collect();
     let kind = if podcasts() && items.iter().any(|i| !i["musicMultiRowListItemRenderer"].is_null()) {
         let tracks: Vec<Track> = items.iter().filter_map(|i| episode(&i["musicMultiRowListItemRenderer"])).collect();
-        let rows = r["numItemsPerColumn"].as_str().and_then(|n| n.parse().ok()).unwrap_or(3);
+        let rows = r["numItemsPerColumn"].as_str().and_then(|n| n.parse().ok()).or_else(|| r["numItemsPerColumn"].as_u64().map(|n| n as usize)).unwrap_or(3);
         ShelfKind::Songs { tracks, rows }
     } else if items.iter().any(|i| !i["musicResponsiveListItemRenderer"].is_null()) {
         let tracks: Vec<Track> = items.iter().filter_map(|i| list_item(&i["musicResponsiveListItemRenderer"])).collect();
-        let rows = r["numItemsPerColumn"].as_str().and_then(|n| n.parse().ok()).unwrap_or(4);
+        let rows = r["numItemsPerColumn"].as_str().and_then(|n| n.parse().ok()).or_else(|| r["numItemsPerColumn"].as_u64().map(|n| n as usize)).unwrap_or(4);
         ShelfKind::Songs { tracks, rows }
     } else {
         ShelfKind::Cards(items.iter().filter_map(|i| two_row(&i["musicTwoRowItemRenderer"])).collect())
     };
+    let is_songs = matches!(&kind, ShelfKind::Songs { .. });
+    let more = more_content(&h["moreContentButton"]["buttonRenderer"], is_songs);
     let empty = match &kind {
         ShelfKind::Cards(c) => c.is_empty(),
         ShelfKind::Songs { tracks, .. } => tracks.is_empty(),
     };
     // Only a card shelf is drawn in two rows, so the flag says what is drawn.
     let speed_dial = speed_dial && matches!(&kind, ShelfKind::Cards(_));
-    (!empty).then_some(Shelf { title, strapline, strap_thumb, own, speed_dial, kind })
+    (!empty).then_some(Shelf { title, strapline, strap_thumb, own, speed_dial, more, kind })
 }
 
 /// The album a menu's Go to album opens: a song card's only mention of its album.
@@ -2718,7 +2731,45 @@ fn two_row(r: &Value) -> Option<Card> {
     }
     let round = matches!(target, Target::Artist(_));
     let album = matches!(target, Target::Song(_)).then(|| menu_album(&r["menu"])).flatten();
-    Some(Card { title, subtitle, thumbs, target, round, links: artist_links(&r["subtitle"]), album })
+    let wide = r["aspectRatio"].as_str() == Some("MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_RECTANGLE_16_9")
+        || (r["aspectRatio"].is_null()
+            && matches!(&target, Target::Song(t) if t.has_video())
+            && !thumbs.is_empty()
+            && thumbs.iter().all(|th| th.height > 0 && th.width * 4 > th.height * 5));
+    Some(Card { title, subtitle, thumbs, target, round, links: artist_links(&r["subtitle"]), album, wide })
+}
+
+fn more_content(btn: &Value, songs: bool) -> Option<crate::model::ShelfMore> {
+    use crate::model::{ShelfAction, ShelfMore};
+    let ep = &btn["navigationEndpoint"];
+    let action = if let Some(id) = ep["watchPlaylistEndpoint"]["playlistId"].as_str() {
+        if songs { ShelfAction::PlaySongs } else { ShelfAction::PlayTarget(Target::Playlist(id.to_owned())) }
+    } else if let Some(id) = ep["watchEndpoint"]["playlistId"].as_str() {
+        if songs { ShelfAction::PlaySongs } else { ShelfAction::PlayTarget(Target::Playlist(id.to_owned())) }
+    } else if ep["watchEndpoint"]["videoId"].as_str().is_some() {
+        ShelfAction::PlaySongs
+    } else if let Some(id) = ep["browseEndpoint"]["browseId"].as_str() {
+        match id {
+            "FEmusic_listen_again" | "FEmusic_history" => ShelfAction::History,
+            "FEmusic_liked_playlists" => ShelfAction::Playlists,
+            "FEmusic_moods_and_genres_category" => ep["browseEndpoint"]["params"].as_str().map_or(ShelfAction::Explore, |p| ShelfAction::Mood(p.to_owned())),
+            "FEmusic_explore"
+            | "FEmusic_charts"
+            | "FEmusic_new_releases"
+            | "FEmusic_new_releases_albums"
+            | "FEmusic_new_releases_videos"
+            | "FEmusic_moods_and_genres" => ShelfAction::Explore,
+            _ => ShelfAction::Open(target(ep)?),
+        }
+    } else {
+        return None;
+    };
+    let label = text(&btn["text"]).unwrap_or_else(|| match &action {
+        ShelfAction::PlaySongs | ShelfAction::PlayTarget(_) => crate::tr!("nav-play-all").into(),
+        ShelfAction::History => crate::tr!("nav-history").into(),
+        _ => crate::tr!("nav-see-more").into(),
+    });
+    Some(ShelfMore { label, action })
 }
 
 /// What a browse endpoint opens.
@@ -2764,7 +2815,7 @@ fn list_card(r: &Value) -> Option<Card> {
         _ => parts.join(" • "),
     };
     let round = matches!(target, Target::Artist(_));
-    Some(Card { title, subtitle, thumbs: thumbs(&r["thumbnail"]["musicThumbnailRenderer"]), target, round, links: artist_links(detail), album: None })
+    Some(Card { title, subtitle, thumbs: thumbs(&r["thumbnail"]["musicThumbnailRenderer"]), target, round, links: artist_links(detail), album: None, wide: false })
 }
 
 /// A podcast episode as Home's Podcasts feed and a show's page list it: its show stands
@@ -5256,5 +5307,89 @@ mod podcast_tests {
         assert!(matches!(&shelves[1].kind, ShelfKind::Cards(c) if c.len() == 1 && c[0].title == "Chill Mix"));
         assert_eq!(shelves[2].title, "Similar artists");
         assert!(matches!(&shelves[2].kind, ShelfKind::Cards(c) if c.len() == 1 && c[0].title == "Artist B"));
+    }
+
+    #[test]
+    fn home_shelves_keep_videos_wide_cards_and_more_buttons() {
+        let carousel = json!({
+            "musicCarouselShelfRenderer": {
+                "header": {
+                    "musicCarouselShelfBasicHeaderRenderer": {
+                        "title": {"runs": [{"text": "Những bản nhạc yêu thích dần trôi vào quên lãng"}]},
+                        "moreContentButton": {
+                            "buttonRenderer": {
+                                "text": {"runs": [{"text": "Xem thêm"}]},
+                                "navigationEndpoint": {"browseEndpoint": {"browseId": "FEmusic_explore"}}
+                            }
+                        }
+                    }
+                },
+                "contents": [
+                    {
+                        "musicTwoRowItemRenderer": {
+                            "aspectRatio": "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_RECTANGLE_16_9",
+                            "title": {"runs": [{"text": "Gặp Lại Năm Ta 60"}]},
+                            "subtitle": {"runs": [{"text": "Vie Channel"}, {"text": " • "}, {"text": "6,3 Tr lượt xem"}]},
+                            "thumbnailRenderer": {"musicThumbnailRenderer": {"thumbnail": {"thumbnails": [{"url": "https://i.ytimg.com/vi/abc/hq720.jpg", "width": 1280, "height": 720}]}}},
+                            "navigationEndpoint": {
+                                "watchEndpoint": {
+                                    "videoId": "vid16_9",
+                                    "watchEndpointMusicSupportedConfigs": {"watchEndpointMusicConfig": {"musicVideoType": "MUSIC_VIDEO_TYPE_UGC"}}
+                                }
+                            }
+                        }
+                    },
+                    {
+                        "musicTwoRowItemRenderer": {
+                            "aspectRatio": "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_SQUARE",
+                            "title": {"runs": [{"text": "Archive Mix"}]},
+                            "subtitle": {"runs": [{"text": "Playlist"}]},
+                            "navigationEndpoint": {
+                                "browseEndpoint": {
+                                    "browseId": "VLPLarchive",
+                                    "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_PLAYLIST"}}
+                                }
+                            }
+                        }
+                    }
+                ]
+            }
+        });
+        let songs_carousel = json!({
+            "musicCarouselShelfRenderer": {
+                "header": {
+                    "musicCarouselShelfBasicHeaderRenderer": {
+                        "title": {"runs": [{"text": "Bài hát thịnh hành dành cho bạn"}]},
+                        "moreContentButton": {
+                            "buttonRenderer": {
+                                "text": {"runs": [{"text": "Phát tất cả"}]},
+                                "navigationEndpoint": {"watchPlaylistEndpoint": {"playlistId": "RDtrending"}}
+                            }
+                        }
+                    }
+                },
+                "numItemsPerColumn": 4,
+                "contents": [
+                    {
+                        "musicResponsiveListItemRenderer": {
+                            "playlistItemData": {"videoId": "ugc1"},
+                            "flexColumns": [
+                                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Remix Hot", "navigationEndpoint": {"watchEndpoint": {"videoId": "ugc1", "watchEndpointMusicSupportedConfigs": {"watchEndpointMusicConfig": {"musicVideoType": "MUSIC_VIDEO_TYPE_UGC"}}}}}]}}},
+                                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Remix Cực Cuốn"}]}}}
+                            ]
+                        }
+                    }
+                ]
+            }
+        });
+        let s1 = shelf(&carousel).expect("mixed video shelf should be kept");
+        assert_eq!(s1.more.as_ref().map(|m| m.label.as_str()), Some("Xem thêm"));
+        assert!(matches!(s1.more.as_ref().map(|m| &m.action), Some(crate::model::ShelfAction::Explore)));
+        assert!(matches!(&s1.kind, ShelfKind::Cards(c) if c.len() == 2 && c[0].wide && !c[1].wide));
+
+        let s2 = shelf(&songs_carousel).expect("trending ugc songs shelf should be kept");
+        assert_eq!(s2.more.as_ref().map(|m| m.label.as_str()), Some("Phát tất cả"));
+        assert!(matches!(s2.more.as_ref().map(|m| &m.action), Some(crate::model::ShelfAction::PlaySongs)));
+        assert!(matches!(&s2.kind, ShelfKind::Songs { tracks, rows: 4 } if tracks.len() == 1 && tracks[0].id == "ugc1"));
     }
 }

@@ -1,7 +1,6 @@
 ### Options and descriptions used in Settings.
 
 extra-renderer-desc = Gunakan { $api } (wgpu) alih-alih OpenGL. Opsi ini memakan memori sekitar tiga kali lipat dan berguna jika tampilan OpenGL bermasalah. Otomatis kembali ke OpenGL jika { $api } tidak dapat dimulai.
-extra-channel-release-desc = Rilis Stable siap digunakan sehari-hari. Build Nightly bersifat eksperimental dan dapat terjadi kendala.
 extra-theme-accessible-name = Tema: { $name }
 extra-built-in = Bawaan
 extra-theme-author = oleh { $name }

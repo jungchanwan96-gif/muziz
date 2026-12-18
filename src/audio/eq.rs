@@ -14,7 +14,133 @@ pub const MAX_DB: f32 = 12.0;
 
 pub type Gains = [f32; 10];
 
+/// Display labels matching Liner's 10-band equalizer (`32 Hz .. 16 kHz`).
+pub const BAND_LABELS: [&str; 10] = ["32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"];
+pub const MAX_CUSTOM_PRESETS: usize = 12;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PresetCategory {
+    #[default]
+    Enhance,
+    Genres,
+    Accents,
+    Mine,
+}
+
+impl PresetCategory {
+    pub const ALL: [Self; 4] = [Self::Enhance, Self::Genres, Self::Accents, Self::Mine];
+
+    pub fn label(self, vi: bool) -> &'static str {
+        if vi {
+            match self {
+                Self::Enhance => "Tăng cường",
+                Self::Genres => "Thể loại",
+                Self::Accents => "Điểm nhấn",
+                Self::Mine => "Của tôi",
+            }
+        } else {
+            match self {
+                Self::Enhance => "Enhance",
+                Self::Genres => "Genres",
+                Self::Accents => "Accents",
+                Self::Mine => "Mine",
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct LinerPreset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub hint_vi: &'static str,
+    pub hint_en: &'static str,
+    pub category: PresetCategory,
+    pub gains: Gains,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CustomPreset {
+    pub id: String,
+    pub name: String,
+    pub gains: Gains,
+}
+
+/// Complete 24-preset Liner 10-band equalizer library (Enhance, Genres, Accents).
+pub const LINER_PRESETS: [LinerPreset; 24] = [
+    // Enhance (9)
+    LinerPreset { id: "hifi", name: "Hi-Fi", hint_vi: "Âm trầm đầy hơn và thoáng hơn, giữ nguyên dải trung", hint_en: "Fuller lows and more air, mids untouched", category: PresetCategory::Enhance, gains: [2.0, 1.5, 0.5, 0.0, -0.5, 0.0, 0.5, 1.5, 2.0, 2.5] },
+    LinerPreset { id: "clarity", name: "Clarity", hint_vi: "Giảm đục trung-trầm, tách bạch nhạc cụ rõ hơn", hint_en: "Removes low-mid mud, instruments separate better", category: PresetCategory::Enhance, gains: [0.0, 0.0, -0.5, -1.5, -1.0, 0.0, 1.5, 2.0, 1.5, 1.0] },
+    LinerPreset { id: "warmth", name: "Warmth", hint_vi: "Chất ấm analog, làm dịu bản thu quá chói", hint_en: "Analog-like warmth, tames harsh bright masters", category: PresetCategory::Enhance, gains: [1.5, 2.0, 1.5, 0.5, 0.0, 0.0, -0.5, -1.0, -1.0, -1.5] },
+    LinerPreset { id: "spacious", name: "Spacious", hint_vi: "Âm trường rộng mở và thoáng đãng hơn", hint_en: "A wider, more open stage", category: PresetCategory::Enhance, gains: [1.0, 1.0, 0.0, -1.0, -1.5, -1.0, 0.0, 1.0, 2.0, 2.5] },
+    LinerPreset { id: "headphones", name: "Headphones", hint_vi: "Bù dải sub-bass và trung-cao thường hụt trên tai nghe", hint_en: "Fills typical headphone dips in sub bass and upper mids", category: PresetCategory::Enhance, gains: [2.5, 2.0, 1.0, 0.0, -0.5, 0.0, 1.0, 1.5, 0.5, -0.5] },
+    LinerPreset { id: "laptop", name: "Laptop", hint_vi: "Cho loa nhỏ: cắt sub-bass thừa, tăng độ dày", hint_en: "For small speakers: no wasted sub bass, more body", category: PresetCategory::Enhance, gains: [-4.0, -1.0, 2.0, 2.5, 1.0, 0.0, 1.0, 1.5, 1.0, 0.0] },
+    LinerPreset { id: "night", name: "Night", hint_vi: "Nghe êm buổi đêm: giảm ù và chói, rõ giọng hát", hint_en: "Quiet listening: less boom and sizzle, clear voices", category: PresetCategory::Enhance, gains: [-2.0, -1.5, -0.5, 0.0, 0.5, 1.0, 1.0, 0.0, -1.0, -2.0] },
+    LinerPreset { id: "punch", name: "Punch", hint_vi: "Âm chắc gọn với tiếng trống đập rõ lực", hint_en: "Tighter mix with a punchy kick and attack", category: PresetCategory::Enhance, gains: [1.0, 2.0, 1.5, 0.0, -1.5, -0.5, 1.0, 1.5, 0.5, 0.0] },
+    LinerPreset { id: "smooth", name: "Smooth", hint_vi: "Làm mềm dải cao gắt để nghe lâu không mệt tai", hint_en: "Softens harsh highs for long listening", category: PresetCategory::Enhance, gains: [0.5, 0.5, 0.5, 0.0, 0.0, 0.0, -1.0, -2.0, -1.0, 0.0] },
+    // Genres (9)
+    LinerPreset { id: "pop", name: "Pop", hint_vi: "Dải trung nổi bật và dải cao mượt sáng", hint_en: "Forward mids and a polished top", category: PresetCategory::Genres, gains: [-1.0, 0.0, 1.5, 2.5, 2.0, 0.5, -0.5, 0.0, 1.0, 1.5] },
+    LinerPreset { id: "rock", name: "Rock", hint_vi: "Trống chắc nịch và tiếng guitar sắc nét", hint_en: "Punchy drums and bite on the guitars", category: PresetCategory::Genres, gains: [3.0, 2.5, 1.0, -0.5, -1.0, -0.5, 1.0, 2.0, 2.5, 2.5] },
+    LinerPreset { id: "hiphop", name: "Hip-Hop", hint_vi: "Trầm 808 uy lực nhưng vẫn giữ giọng hát nổi trên nền", hint_en: "Heavy 808s with vocals kept on top", category: PresetCategory::Genres, gains: [4.0, 3.5, 1.5, 0.5, -0.5, -0.5, 0.5, 0.0, 1.0, 1.5] },
+    LinerPreset { id: "electronic", name: "Electronic", hint_vi: "Tiếng kick sâu và synth sắc sảo", hint_en: "Deep kick and crisp synths", category: PresetCategory::Genres, gains: [3.5, 3.0, 1.0, 0.0, -1.5, 0.0, 1.0, 1.0, 2.5, 3.0] },
+    LinerPreset { id: "jazz", name: "Jazz", hint_vi: "Contrabass ấm áp và chũm chọe bay bổng", hint_en: "Warm double bass and airy cymbals", category: PresetCategory::Genres, gains: [2.0, 1.5, 0.5, 1.0, -1.0, -1.0, 0.0, 1.0, 1.5, 2.0] },
+    LinerPreset { id: "classical", name: "Classical", hint_vi: "Âm vang khán phòng tự nhiên, mở rộng nhẹ 2 đầu dải", hint_en: "Natural hall sound, gentle extension at both ends", category: PresetCategory::Genres, gains: [2.0, 1.5, 1.0, 0.5, 0.0, 0.0, 0.0, 1.0, 1.5, 2.0] },
+    LinerPreset { id: "acoustic", name: "Acoustic", hint_vi: "Thân đàn mộc ấm và chi tiết dây đàn rõ ràng", hint_en: "Wooden body and string detail", category: PresetCategory::Genres, gains: [1.5, 1.0, 1.0, 1.5, 0.5, 0.5, 1.0, 1.5, 1.0, 0.5] },
+    LinerPreset { id: "rnb", name: "R&B", hint_vi: "Giọng hát mượt mà trên nền trầm tròn ấm", hint_en: "Silky vocals over a round, warm low end", category: PresetCategory::Genres, gains: [3.0, 3.0, 1.5, 0.0, -1.0, 0.0, 1.0, 1.0, 1.5, 2.0] },
+    LinerPreset { id: "lofi", name: "Lo-Fi", hint_vi: "Chất mộc cổ điển, hạ dải cao như băng cassette", hint_en: "Dusty, rolled-off top like old tape", category: PresetCategory::Genres, gains: [1.0, 1.5, 2.0, 1.0, 0.0, -0.5, -1.5, -2.5, -4.0, -6.0] },
+    // Accents (6)
+    LinerPreset { id: "bass", name: "Bass", hint_vi: "Tăng cường dải trầm", hint_en: "More low end", category: PresetCategory::Accents, gains: [6.0, 5.0, 4.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+    LinerPreset { id: "deep_bass", name: "Deep Bass", hint_vi: "Tối đa âm siêu trầm (sub bass)", hint_en: "Maximum sub bass", category: PresetCategory::Accents, gains: [9.0, 8.0, 5.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+    LinerPreset { id: "less_bass", name: "Less Bass", hint_vi: "Cắt bớt tiếng ù trầm trên loa hoặc nhạc nặng bass", hint_en: "Cuts boom on bassy tracks or speakers", category: PresetCategory::Accents, gains: [-6.0, -5.0, -3.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+    LinerPreset { id: "vocal", name: "Vocal", hint_vi: "Đẩy giọng hát tiến về phía trước", hint_en: "Pushes voices forward", category: PresetCategory::Accents, gains: [-2.0, -2.0, -1.0, 0.0, 2.0, 4.0, 4.0, 2.0, 0.0, -1.0] },
+    LinerPreset { id: "treble", name: "Treble", hint_vi: "Tăng độ sáng và chi tiết dải cao", hint_en: "More highs and detail", category: PresetCategory::Accents, gains: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 4.0, 5.0, 6.0] },
+    LinerPreset { id: "loudness", name: "Loudness", hint_vi: "Tăng trầm và bổng khi nghe ở âm lượng nhỏ", hint_en: "Boosted lows and highs for low volume", category: PresetCategory::Accents, gains: [5.0, 4.0, 2.0, 0.0, -1.0, 0.0, 0.0, 2.0, 4.0, 5.0] },
+];
+
+/// Snap gain to Liner's 0.5 dB step inside `[-12, +12]`.
+#[inline]
+pub fn snap_db(v: f32) -> f32 {
+    if !v.is_finite() {
+        return 0.0;
+    }
+    ((v * 2.0).round() / 2.0).clamp(-MAX_DB, MAX_DB)
+}
+
+#[inline]
+pub fn is_flat(gains: &Gains) -> bool {
+    gains.iter().all(|g| g.abs() < 0.01)
+}
+
+#[inline]
+pub fn gains_equal(a: &Gains, b: &Gains) -> bool {
+    a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 0.01)
+}
+
+/// Format a band gain like Liner (`+0.5`, `+2`, `0`, `-1`, `-2.5`).
+pub fn format_db(v: f32) -> String {
+    let s = snap_db(v);
+    if s.abs() < 0.01 {
+        return "0".to_owned();
+    }
+    let sign = if s > 0.0 { "+" } else { "-" };
+    let a = s.abs();
+    if (a - a.round()).abs() < 0.05 {
+        format!("{sign}{:.0}", a.round())
+    } else {
+        format!("{sign}{a:.1}")
+    }
+}
+
+/// Matching built-in Liner preset or custom saved preset name for `gains`.
+pub fn active_preset_name<'a>(gains: &Gains, custom: &'a [CustomPreset]) -> Option<&'a str> {
+    if let Some(p) = LINER_PRESETS.iter().find(|p| gains_equal(&p.gains, gains)) {
+        return Some(p.name);
+    }
+    custom.iter().find(|p| gains_equal(&p.gains, gains)).map(|p| p.name.as_str())
+}
+
 /// Ready-made curves, in band order.
+#[allow(dead_code)]
 pub const PRESETS: [(&str, Gains); 10] = [
     ("Flat", [0.0; 10]),
     ("Bass boost", [6.0, 5.0, 4.0, 2.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]),
@@ -30,6 +156,7 @@ pub const PRESETS: [(&str, Gains); 10] = [
 ];
 
 /// The preset these gains are, if any.
+#[allow(dead_code)]
 pub fn preset_name(gains: &Gains) -> Option<&'static str> {
     PRESETS.iter().find(|(_, g)| g == gains).map(|(n, _)| *n)
 }
@@ -172,6 +299,7 @@ fn solve(mut a: [[f64; 10]; 10], mut b: [f64; 10], n: usize) -> [f64; 10] {
 
 /// The curve the sliders make, in dB by frequency (at 48 kHz, which is what nearly
 /// every device runs at; the curve barely differs at 44.1).
+#[cfg(test)]
 pub fn response(sliders: &Gains) -> impl Fn(f32) -> f32 + use<> {
     let coefs = design_all(&fit(sliders, 48_000.0), 48_000.0);
     move |f| curve_db(&coefs, f as f64, 48_000.0) as f32
@@ -644,5 +772,20 @@ mod tests {
             e.process((k as f32 * 0.05).sin(), 0);
             assert_eq!(e.process(0.0, 1), 0.0, "{k}");
         }
+    }
+
+    #[test]
+    fn liner_presets_cover_all_24_curves_and_snap_format_cleanly() {
+        assert_eq!(LINER_PRESETS.len(), 24);
+        assert_eq!(LINER_PRESETS.iter().filter(|p| p.category == PresetCategory::Enhance).count(), 9);
+        assert_eq!(LINER_PRESETS.iter().filter(|p| p.category == PresetCategory::Genres).count(), 9);
+        assert_eq!(LINER_PRESETS.iter().filter(|p| p.category == PresetCategory::Accents).count(), 6);
+        assert_eq!(format_db(0.0), "0");
+        assert_eq!(format_db(0.5), "+0.5");
+        assert_eq!(format_db(-2.0), "-2");
+        assert_eq!(snap_db(1.74), 1.5);
+        assert_eq!(snap_db(1.76), 2.0);
+        let smooth = LINER_PRESETS.iter().find(|p| p.id == "smooth").unwrap();
+        assert_eq!(active_preset_name(&smooth.gains, &[]), Some("Smooth"));
     }
 }

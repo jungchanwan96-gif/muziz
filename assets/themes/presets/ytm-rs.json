@@ -8,8 +8,56 @@
   "background": { "mode": "kawarp", "solid": "#0c0a0e", "np_dim": 0.85, "scrim": 0.3 },
   "lyrics": {
     "rem": 16,
-    "opacity_transition": { "secs": 0.195 },
-    "blur_transition": { "secs": 0.35 }
+    "dim_alpha": 0.28,
+    "past": [
+      [0.42, 2.2],
+      [0.18, 4.2],
+      [0.0, 6.2]
+    ],
+    "upcoming": [
+      [0.62, 1.4],
+      [0.44, 2.8],
+      [0.30, 4.2],
+      [0.18, 5.8],
+      [0.10, 7.4]
+    ],
+    "opacity_transition": { "secs": 0.42 },
+    "blur_transition": { "secs": 0.42 },
+    "past_opacity_transition": { "secs": 0.72 },
+    "past_blur_transition": { "secs": 0.32 },
+    "line_fade_secs": 0.38,
+    "edge_fade": [0.14, 0.16],
+    "rest_scale": 0.96,
+    "active_scale": 1.02,
+    "scale_secs": 0.36,
+    "scale_ease": [0.22, 1.0, 0.36, 1.0],
+    "scale_exit_ease": [0.25, 0.8, 0.25, 1.0],
+    "wobble": false,
+    "word_bounce": {
+      "lift": 0.028,
+      "scale": 1.018,
+      "secs": 0.44,
+      "settle": 0.0,
+      "spring": true
+    },
+    "word_rise_px": 3.0,
+    "word_rise_secs": 0.24,
+    "word_rise_ratio": 0.75,
+    "word_rest_scale": 0.985,
+    "sweep_lead": 0.08,
+    "sweep_ratio": 1.45,
+    "sweep_soft": 0.24,
+    "glow_alpha": 0.32,
+    "long_glow_alpha": 0.85,
+    "glow_rem": 0.75,
+    "glow_ratio": 1.15,
+    "glow_min_secs": 0.7,
+    "line_stagger": 0.04,
+    "scroll_secs": 0.62,
+    "scroll_offset": 0.52,
+    "early_scroll": 0.46,
+    "scroll_ease": [0.22, 1.02, 0.36, 1.0],
+    "scroll_curve": [480, 22, 540, 88, 44]
   },
   "cover": { "radius": 12, "shadow": 0.55, "shadow_blur": 60 },
   "now_playing": { "title_align": "left", "title_px": 28, "artist_px": 17 },
@@ -22,6 +70,6 @@
     "thumb_radius": 5,
     "panel_radius": 14,
     "search_radius": 21,
-    "text_dim": "#b2acba"
+    "text_dim": "#ffffff99"
   }
 }

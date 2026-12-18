@@ -475,7 +475,7 @@ mod tests {
     }
 
     fn card(title: &str) -> Card {
-        Card { title: title.into(), subtitle: String::new(), thumbs: vec![], target: Target::Playlist(title.into()), round: false, links: vec![], album: None }
+        Card { title: title.into(), subtitle: String::new(), thumbs: vec![], target: Target::Playlist(title.into()), round: false, links: vec![], album: None, wide: false }
     }
 
     #[test]

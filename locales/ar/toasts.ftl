@@ -49,7 +49,6 @@ recognize-no-match = لا يوجد تطابق
 recognize-no-match-line = لا يعرف Shazam هذه الأغنية
 recognize-failed = تعذّر التعرّف عليها
 recognize-unsupported = لا يستطيع هذا الحاسوب تسجيل ما يشغّله
-recognize-headset-output = لا يمكن الاستماع إلى سمّاعة رأس. بدّل مخرج الصوت إلى المكبّرات وحاول مرة أخرى.
 recognize-no-device = لا يوجد مخرج صوت للاستماع إليه
 recognize-nothing-playing = لا شيء قيد التشغيل
 recognize-device-changed = تغيّر مخرج الصوت. حاول مرة أخرى.

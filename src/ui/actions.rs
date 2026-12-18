@@ -256,20 +256,13 @@ impl App {
                 // Set here, it speaks for this play too; an earlier switch choice gives way.
                 self.video_choice = None;
             }
-            // The Song/Video switch, on a song's music video or a music video itself. The
-            // choice is for this play only: the setting stays as it was.
-            Action::SongVideo(video) => {
-                if video == self.current().is_some_and(Track::has_video) {
-                    self.play_listed_upload();
-                } else if video {
-                    self.play_music_video();
-                } else {
-                    self.play_song_version();
-                }
-            }
+            // The Song/Video switch, on a song's music video or a music video itself.
+            // Keeps the continuous playing audio locked across tabs with zero stutter or volume shift.
+            Action::SongVideo(video) => self.switch_song_video_tab(video),
             Action::Seek(secs) => {
                 self.seek_to(Duration::from_secs_f32(secs.max(0.0)));
                 self.lyric_view.resume();
+                self.video_lyric_view.resume();
             }
             Action::LoopStart(_) | Action::LoopEnd(_) | Action::LoopClear => {
                 match a {
@@ -282,7 +275,10 @@ impl App {
                 self.clear_staged();
                 self.audio.send(crate::audio::AudioCmd::ClearNext);
             }
-            Action::Like(t, false) => self.request_unlike(Unlike::Track(t)),
+            Action::Like(t, false) => {
+                self.backend.record_like(t.clone(), false);
+                self.request_unlike(Unlike::Track(t));
+            }
             Action::Like(t, true) => {
                 if !self.logged_in {
                     self.toast(crate::tr!("status-sign-in-like"));
@@ -292,6 +288,8 @@ impl App {
                 if self.unliking_soon(&t.id) {
                     return self.undo();
                 }
+                self.backend.record_like(t.clone(), true);
+                self.mascot.on_like();
                 // Optimistic: update the like state and the cached Liked songs list now.
                 self.set_liked(std::slice::from_ref(&t), true);
                 self.backend.request(Req::Like { video_id: t.id, like: true });
@@ -466,10 +464,43 @@ impl App {
                 }
             }
             Action::SaveToLibrary(target, save) => {
-                if !self.logged_in {
+                let is_external = matches!(
+                    &target,
+                    Target::Album(id) | Target::Playlist(id) if crate::sources::is_external_collection_id(id)
+                );
+                let card = self.find_card_for_target(&target);
+                if is_external {
+                    if save {
+                        self.mascot.on_save_library();
+                        if !self.saved_external.iter().any(|c| c.target == target)
+                            && let Some(c) = card.clone()
+                        {
+                            self.saved_external.insert(0, c);
+                        }
+                    } else {
+                        self.saved_external.retain(|c| c.target != target);
+                    }
+                    self.apply_library_save_local(&target, save, card);
+                    self.toast(if save {
+                        crate::tr!("status-library-saved")
+                    } else {
+                        crate::tr!("status-library-removed")
+                    });
+                } else if !self.logged_in {
                     self.toast(crate::tr!("status-sign-in-save"));
                 } else {
-                    self.backend.request(Req::SaveToLibrary { target, save });
+                    let save_id = match &target {
+                        Target::Album(id) => self.current_collection().filter(|c| c.is_album && c.id == *id).and_then(|c| c.save_id.clone()),
+                        _ => None,
+                    };
+                    if !self.library_saves.start(&target, save, card.clone()) {
+                        return;
+                    }
+                    if save {
+                        self.mascot.on_save_library();
+                    }
+                    self.apply_library_save_local(&target, save, card);
+                    self.backend.request(Req::SaveToLibrary { target, save, save_id });
                 }
             }
             Action::SpeedDial(target, pin) => self.backend.request(Req::SpeedDial { target, pin }),
@@ -506,7 +537,16 @@ impl App {
                 self.focus_mini_active = false;
                 self.focus_mini_interacted = false;
                 self.focus_mini_switch_at = None;
+                if on {
+                    self.pending_video_fullscreen = false;
+                }
                 self.mini.request(on);
+            }
+            Action::VideoFullscreen => {
+                self.pending_video_fullscreen = true;
+                if self.mini.active() {
+                    self.mini.request(false);
+                }
             }
         }
     }
@@ -753,6 +793,11 @@ impl App {
         if mini {
             self.actions.push(Action::Mini(!self.mini.target()));
         }
+        if self.mini.showing() && !super::mini::video_active() && lyr {
+            let now = ctx.input(|i| i.time);
+            let id = self.playing_id().map(str::to_owned);
+            self.mini.toggle_lyrics(now, id.as_deref());
+        }
         // The mini player has no pages or now playing to go to, nor does a window on
         // its way back until it's there.
         let (back, fwd, lyr, queue, full, esc, refresh) =
@@ -829,10 +874,16 @@ impl App {
 
     /// Full screen in now playing, or out of it (F).
     pub(super) fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+        if self.mini.active() {
+            self.pending_video_fullscreen = true;
+            self.mini.request(false);
+            return;
+        }
         // With a video on show, full screen is the video's, as F is on YouTube.
         if self.fullscreen {
             self.set_fullscreen(ctx, false);
         } else if self.shown_video().is_some() {
+            self.np_open = true;
             self.set_video_fullscreen(ctx, true);
         } else {
             self.set_fullscreen(ctx, true);
@@ -852,10 +903,11 @@ impl App {
         }
     }
 
-    pub(super) fn nudge_volume(&self, up: bool) {
-        let step = self.volume_step as f32 / 100.0;
-        let v = (self.audio.volume() + if up { step } else { -step }).clamp(0.0, 1.0);
-        self.audio.set_volume(v);
+    pub(super) fn nudge_volume(&self, _up: bool) {
+        // In-app volume is removed; system volume controls playback loudness at unity gain.
+        if (self.audio.volume() - 1.0).abs() > 0.001 {
+            self.audio.set_volume(1.0);
+        }
     }
 
     /// Into the mini player or back. Full screen ends first, a frame ahead.
@@ -872,8 +924,9 @@ impl App {
             self.toast = None;
             self.settle();
         }
-        // With a video on show, the mini player is that video (picture in picture).
-        let video = on && self.np_open && self.shown_video().is_some();
+        // With a video on show, the mini player is that video (picture in picture), even if
+        // Now Playing was collapsed to the bottom bar while keeping video mode on.
+        let video = on && self.shown_video().is_some();
         self.mini.toggle(ctx, now, video);
     }
 
@@ -919,6 +972,312 @@ fn share_url(target: &Target, plain: bool) -> String {
             }
         }
         Target::Artist(id) => format!("https://{host}/channel/{id}"),
+    }
+}
+
+impl App {
+    /// Locate full card metadata for `target` across the open collection, library, sidebar,
+    /// and loaded pages (Home, Explore, Search, Artist, Mood) so saving from any menu or page
+    /// preserves cover art and subtitle.
+    pub(super) fn find_card_for_target(&mut self, target: &Target) -> Option<crate::model::Card> {
+        if let Some(c) = self.library.as_ref().and_then(|l| match target {
+            Target::Playlist(_) => l.playlists.iter().find(|c| c.target == *target),
+            Target::Album(_) => l.albums.iter().find(|c| c.target == *target),
+            _ => None,
+        }) {
+            return Some(c.clone());
+        }
+        if let Some(c) = self.saved_external.iter().find(|c| c.target == *target) {
+            return Some(c.clone());
+        }
+        if let Some(c) = self.current_collection() {
+            let matches_cur = match target {
+                Target::Playlist(id) => !c.is_album && c.id == *id,
+                Target::Album(id) => c.is_album && c.id == *id,
+                _ => false,
+            };
+            if matches_cur {
+                return Some(crate::model::Card {
+                    title: c.title.clone(),
+                    subtitle: c.byline(),
+                    thumbs: c.thumbs.clone(),
+                    target: target.clone(),
+                    round: false,
+                    wide: false,
+                    album: None,
+                    links: Vec::new(),
+                });
+            }
+        }
+        if let Some(c) = self.sidebar_cache.as_ref().and_then(|v| v.iter().find(|c| c.target == *target)) {
+            return Some(c.clone());
+        }
+        let find_in_shelves = |shelves: &[crate::model::Shelf]| -> Option<crate::model::Card> {
+            shelves
+                .iter()
+                .filter_map(|s| match &s.kind {
+                    crate::model::ShelfKind::Cards(cards) => Some(cards.as_slice()),
+                    _ => None,
+                })
+                .flatten()
+                .find(|c| c.target == *target)
+                .cloned()
+        };
+        if let Some(h) = &self.home
+            && let Some(c) = find_in_shelves(&h.shelves)
+        {
+            return Some(c);
+        }
+        if let Some(e) = &self.explore
+            && let Some(c) = e.new_albums.iter().chain(e.charts.iter()).find(|c| c.target == *target)
+        {
+            return Some(c.clone());
+        }
+        if let Some(s) = &self.search
+            && let Some(c) = s
+                .albums
+                .iter()
+                .chain(s.playlists.iter())
+                .chain(s.community.iter())
+                .chain(s.podcasts.iter())
+                .find(|c| c.target == *target)
+        {
+            return Some(c.clone());
+        }
+        if let Some(a) = &self.artist
+            && let Some(c) = a
+                .releases
+                .iter()
+                .flat_map(|r| r.cards.iter())
+                .chain(a.playlists.iter())
+                .chain(a.library.iter())
+                .find(|c| c.target == *target)
+        {
+            return Some(c.clone());
+        }
+        if let Some(m) = &self.mood
+            && let Some(c) = find_in_shelves(&m.shelves)
+        {
+            return Some(c);
+        }
+        None
+    }
+
+    /// Synchronize the global `saved::EXTERNAL_*` sets from `self.saved_external`.
+    pub(super) fn sync_saved_external_index(&self) {
+        super::saved::set_external(
+            self.saved_external.iter().filter_map(|c| match &c.target {
+                Target::Album(id) => Some(id.as_str()),
+                _ => None,
+            }),
+            self.saved_external.iter().filter_map(|c| match &c.target {
+                Target::Playlist(id) => Some(id.as_str()),
+                _ => None,
+            }),
+        );
+    }
+
+    /// Merge locally saved external albums/playlists into `lib` without duplicates.
+    pub(super) fn merge_saved_external(&self, lib: &mut crate::backend::Library) {
+        merge_external_cards_into_library(&self.saved_external, lib);
+    }
+
+    /// Apply an optimistic (or rolled-back) Save-to-Library / Remove-from-Library state change
+    /// immediately across `self.library`, `self.sidebar_cache`, `saved::ALBUMS`, and `ytm::LIBRARY_TOGGLES`.
+    pub(super) fn apply_library_save_local(&mut self, target: &Target, save: bool, card: Option<crate::model::Card>) {
+        match target {
+            Target::Playlist(id) => {
+                super::saved::set_playlist(id, save);
+                if let Some(lib) = &mut self.library {
+                    if save {
+                        if !lib.playlists.iter().any(|c| c.target == *target)
+                            && let Some(c) = card.clone()
+                        {
+                            let pos = lib.playlists.iter().position(|x| !matches!(&x.target, Target::Playlist(p) if matches!(p.as_str(), "LM" | "SE"))).unwrap_or(lib.playlists.len());
+                            lib.playlists.insert(pos, c);
+                        }
+                    } else {
+                        lib.playlists.retain(|c| !matches!(&c.target, Target::Playlist(p) if p == id.as_str()));
+                    }
+                }
+                if let Some(cache) = &mut self.sidebar_cache {
+                    if save {
+                        if !cache.iter().any(|c| c.target == *target)
+                            && let Some(c) = card
+                        {
+                            let pos = cache.iter().position(|x| !matches!(&x.target, Target::Playlist(p) if matches!(p.as_str(), "LM" | "SE"))).unwrap_or(cache.len());
+                            cache.insert(pos, c);
+                        }
+                    } else {
+                        cache.retain(|c| !matches!(&c.target, Target::Playlist(p) if p == id.as_str()));
+                    }
+                }
+            }
+            Target::Album(id) => {
+                super::saved::set_album(id, save);
+                if let Some(lib) = &mut self.library {
+                    if save {
+                        if !lib.albums.iter().any(|c| c.target == *target)
+                            && let Some(c) = card.clone()
+                        {
+                            lib.albums.insert(0, c);
+                        }
+                    } else {
+                        lib.albums.retain(|c| !matches!(&c.target, Target::Album(a) if a == id.as_str()));
+                    }
+                }
+                if let Some(cache) = &mut self.sidebar_cache {
+                    if save {
+                        if !cache.iter().any(|c| c.target == *target)
+                            && let Some(c) = card
+                        {
+                            let pos = cache
+                                .iter()
+                                .position(|x| matches!(&x.target, Target::Album(_)))
+                                .unwrap_or(cache.len());
+                            cache.insert(pos, c);
+                        }
+                    } else {
+                        cache.retain(|c| !matches!(&c.target, Target::Album(a) if a == id.as_str()));
+                    }
+                }
+            }
+            Target::Song(t) => {
+                crate::ytm::set_in_library(&t.id, save);
+            }
+            Target::Artist(_) => {}
+        }
+    }
+}
+
+#[derive(Clone)]
+struct LibrarySaveEntry {
+    saved: bool,
+    pending: bool,
+    updated_at: Instant,
+    card: Option<crate::model::Card>,
+}
+
+/// Optimistic state & anti-stale-overwrite guard for Save-to-Library / Remove-from-Library
+/// across playlists, albums, and songs. Ensures the very first click takes effect immediately
+/// and cannot be snapped back by YouTube Music's eventually-consistent library listing.
+#[derive(Default)]
+pub(super) struct LibrarySaves {
+    entries: HashMap<String, LibrarySaveEntry>,
+}
+
+impl LibrarySaves {
+    const GRACE: Duration = Duration::from_secs(18);
+
+    fn key(target: &Target) -> String {
+        match target {
+            Target::Playlist(id) => format!("pl:{id}"),
+            Target::Album(id) => format!("al:{id}"),
+            Target::Song(t) => format!("song:{}", t.id),
+            Target::Artist(id) => format!("ar:{id}"),
+        }
+    }
+
+    /// Begin an optimistic save/remove. Returns `false` only if an identical request in the
+    /// same direction is already in flight (deduplicates accidental rapid double-clicks).
+    pub(super) fn start(&mut self, target: &Target, save: bool, card: Option<crate::model::Card>) -> bool {
+        let k = Self::key(target);
+        if let Some(cur) = self.entries.get(&k)
+            && cur.pending
+            && cur.saved == save
+        {
+            return false;
+        }
+        let keep_card = card.or_else(|| self.entries.get(&k).and_then(|e| e.card.clone()));
+        self.entries.insert(
+            k,
+            LibrarySaveEntry {
+                saved: save,
+                pending: true,
+                updated_at: Instant::now(),
+                card: keep_card,
+            },
+        );
+        true
+    }
+
+    /// Complete a backend `SaveToLibrary` reply. Returns `Some((revert_to, card))` if the call
+    /// failed and the caller must roll back the optimistic UI state.
+    pub(super) fn finish(&mut self, target: &Target, save: bool, ok: bool) -> Option<(bool, Option<crate::model::Card>)> {
+        let k = Self::key(target);
+        let Some(entry) = self.entries.get_mut(&k) else {
+            return None;
+        };
+        // A newer opposite click superseded this reply: leave the newer click in charge.
+        if entry.saved != save {
+            return None;
+        }
+        entry.pending = false;
+        entry.updated_at = Instant::now();
+        if !ok {
+            let card = entry.card.clone();
+            self.entries.remove(&k);
+            return Some((!save, card));
+        }
+        None
+    }
+
+    /// Active optimistic/grace-window override for `target`, if any.
+    pub(super) fn override_for(&self, target: &Target) -> Option<bool> {
+        let e = self.entries.get(&Self::key(target))?;
+        (e.pending || e.updated_at.elapsed() < Self::GRACE).then_some(e.saved)
+    }
+
+    /// Authoritative saved status for a playlist/album combining active overrides and `library`.
+    pub(super) fn is_saved_in_library(&self, target: &Target, lib: Option<&crate::backend::Library>) -> bool {
+        if let Some(ov) = self.override_for(target) {
+            return ov;
+        }
+        lib.is_some_and(|l| match target {
+            Target::Album(_) => l.albums.iter().any(|c| c.target == *target),
+            Target::Playlist(_) => l.playlists.iter().any(|c| c.target == *target),
+            _ => false,
+        })
+    }
+
+    /// Reconcile a freshly arrived `Resp::Library` against pending/recent local saves and removals
+    /// so YouTube Music's eventual consistency never reverts the user's click.
+    pub(super) fn reconcile_library(&mut self, lib: &mut crate::backend::Library) {
+        let mut drop_keys = Vec::new();
+        for (k, e) in &self.entries {
+            let active = e.pending || e.updated_at.elapsed() < Self::GRACE;
+            if !active {
+                drop_keys.push(k.clone());
+                continue;
+            }
+            if let Some(id) = k.strip_prefix("pl:") {
+                let server_has = lib.playlists.iter().any(|c| matches!(&c.target, Target::Playlist(p) if p == id));
+                if !e.pending && server_has == e.saved {
+                    drop_keys.push(k.clone());
+                } else if e.saved && !server_has {
+                    if let Some(card) = e.card.clone() {
+                        let pos = lib.playlists.iter().position(|x| !matches!(&x.target, Target::Playlist(p) if matches!(p.as_str(), "LM" | "SE"))).unwrap_or(lib.playlists.len());
+                        lib.playlists.insert(pos, card);
+                    }
+                } else if !e.saved && server_has {
+                    lib.playlists.retain(|c| !matches!(&c.target, Target::Playlist(p) if p == id));
+                }
+            } else if let Some(id) = k.strip_prefix("al:") {
+                let server_has = lib.albums.iter().any(|c| matches!(&c.target, Target::Album(a) if a == id));
+                if !e.pending && server_has == e.saved {
+                    drop_keys.push(k.clone());
+                } else if e.saved && !server_has {
+                    if let Some(card) = e.card.clone() {
+                        lib.albums.insert(0, card);
+                    }
+                } else if !e.saved && server_has {
+                    lib.albums.retain(|c| !matches!(&c.target, Target::Album(a) if a == id));
+                }
+            }
+        }
+        for k in drop_keys {
+            self.entries.remove(&k);
+        }
     }
 }
 
@@ -1046,5 +1405,121 @@ mod share_tests {
         assert!(!shareable(&Target::Album("FEmusic_library_privately_owned_release_detailb_po_CICr2crg7OWpchIOZ2hvc3Qgc3Rvcmllcw".into())));
         assert!(shareable(&Target::Artist("UC123".into())));
         assert!(shareable(&Target::Album("MPRE123".into())));
+    }
+
+    #[test]
+    fn library_saves_applies_on_first_click_and_shields_against_stale_server_reload() {
+        let mut saves = LibrarySaves::default();
+        let pl = Target::Playlist("PLtop100".into());
+        let card = crate::model::Card {
+            title: "100 video".into(),
+            subtitle: "Chart".into(),
+            thumbs: Vec::new(),
+            target: pl.clone(),
+            round: false,
+            wide: false,
+            album: None,
+            links: Vec::new(),
+        };
+        let mut lib = crate::backend::Library {
+            playlists: vec![card.clone()],
+            albums: Vec::new(),
+            artists: Vec::new(),
+            podcasts: Vec::new(),
+            playlists_failed: false,
+            albums_failed: false,
+            artists_failed: false,
+        };
+
+        assert!(saves.start(&pl, false, Some(card.clone())));
+        assert!(!saves.start(&pl, false, Some(card.clone())), "duplicate click while pending must be ignored");
+        assert!(!saves.is_saved_in_library(&pl, Some(&lib)), "override must immediately show removed");
+
+        assert!(saves.finish(&pl, false, true).is_none());
+        saves.reconcile_library(&mut lib);
+        assert!(lib.playlists.is_empty(), "stale server reload must NOT restore a just-removed playlist");
+
+        assert!(saves.start(&pl, true, Some(card.clone())));
+        assert!(saves.is_saved_in_library(&pl, Some(&lib)));
+        assert!(saves.finish(&pl, true, true).is_none());
+        let mut stale_empty = crate::backend::Library {
+            playlists: Vec::new(),
+            albums: Vec::new(),
+            artists: Vec::new(),
+            podcasts: Vec::new(),
+            playlists_failed: false,
+            albums_failed: false,
+            artists_failed: false,
+        };
+        saves.reconcile_library(&mut stale_empty);
+        assert_eq!(stale_empty.playlists.len(), 1, "stale server reload must NOT wipe out a just-saved playlist");
+
+        let al = Target::Album("MPREb_test".into());
+        assert!(saves.start(&al, true, None));
+        let rollback = saves.finish(&al, true, false);
+        assert!(matches!(rollback, Some((false, None))));
+        assert_eq!(saves.override_for(&al), None);
+    }
+
+    #[test]
+    fn external_saved_albums_merge_into_library_without_duplicates() {
+        let ext_album = crate::model::Card {
+            title: "HVL".into(),
+            subtitle: "Apple Music • RPT MCK".into(),
+            thumbs: Vec::new(),
+            target: Target::Album("am_al:172839405:vn".into()),
+            round: false,
+            wide: false,
+            album: None,
+            links: Vec::new(),
+        };
+        let ytm_album = crate::model::Card {
+            title: "YTM Album".into(),
+            subtitle: "Artist".into(),
+            thumbs: Vec::new(),
+            target: Target::Album("MPREb_123".into()),
+            round: false,
+            wide: false,
+            album: None,
+            links: Vec::new(),
+        };
+        let mut lib = crate::backend::Library {
+            playlists: Vec::new(),
+            albums: vec![ytm_album],
+            artists: Vec::new(),
+            podcasts: Vec::new(),
+            playlists_failed: false,
+            albums_failed: false,
+            artists_failed: false,
+        };
+        merge_external_cards_into_library(&[ext_album.clone()], &mut lib);
+        assert_eq!(lib.albums.len(), 2);
+        assert_eq!(lib.albums[0].target, ext_album.target);
+        // Merging again must not duplicate.
+        merge_external_cards_into_library(&[ext_album], &mut lib);
+        assert_eq!(lib.albums.len(), 2);
+    }
+}
+
+fn merge_external_cards_into_library(saved: &[crate::model::Card], lib: &mut crate::backend::Library) {
+    for c in saved.iter().rev() {
+        match &c.target {
+            Target::Album(_) => {
+                if !lib.albums.iter().any(|x| x.target == c.target) {
+                    lib.albums.insert(0, c.clone());
+                }
+            }
+            Target::Playlist(_) => {
+                if !lib.playlists.iter().any(|x| x.target == c.target) {
+                    let pos = lib
+                        .playlists
+                        .iter()
+                        .position(|x| !matches!(&x.target, Target::Playlist(p) if matches!(p.as_str(), "LM" | "SE")))
+                        .unwrap_or(lib.playlists.len());
+                    lib.playlists.insert(pos, c.clone());
+                }
+            }
+            _ => {}
+        }
     }
 }

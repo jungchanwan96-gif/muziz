@@ -13,7 +13,6 @@ settings-appearance = Weergave
 settings-connections = Verbindingen
 settings-account = Account
 settings-general = Algemeen
-settings-keyboard-shortcuts = Sneltoetsen
 settings-about = Over de app
 settings-content-and-ratings = Inhoud en classificaties
 settings-advanced = Geavanceerd
@@ -103,8 +102,6 @@ settings-ratings-hold-to-remove = Houd ingedrukt om de like te verwijderen
 
 settings-sound = Geluid
 settings-volume-normalization = Volumenormalisatie
-settings-logarithmic-volume = Logaritmisch volume
-settings-logarithmic-volume-desc = Stemt de schuifregelaar af op het gehoor en geeft lage volumes meer ruimte.
 settings-fade-when-pausing = Geluid geleidelijk dempen bij pauzeren
 settings-fade-when-pausing-desc = Dempt de muziek bij pauzeren en herstelt het volume bij hervatten, in 0,2 seconden. Uitgeschakeld stopt en start de muziek meteen.
 settings-high-quality-audio = Audio van hoge kwaliteit
@@ -142,20 +139,8 @@ settings-centre = Midden
 
 settings-equalizer = Equalizer
 settings-equalizer-desc = Regelt het geluid van diepe bas tot hoge tonen. Je hoort het effect alleen zelf. Downloads en andere deelnemers blijven onveranderd.
-settings-preset = Voorinstelling
 settings-custom = Aangepast
-settings-equalizer-preset = Equalizervoorinstelling
 # The equalizer's presets.
-settings-eq-flat = Vlak
-settings-eq-bass-boost = Basversterking
-settings-eq-treble-boost = Hoge tonen
-settings-eq-vocal = Vocaal
-settings-eq-rock = Rock
-settings-eq-pop = Pop
-settings-eq-electronic = Elektronisch
-settings-eq-acoustic = Akoestisch
-settings-eq-classical = Klassiek
-settings-eq-late-night = Late avond
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = equalizer banden bas middentonen hoge tonen frequentie
 settings-prevent-clipping = Oversturing voorkomen
@@ -546,38 +531,12 @@ settings-esc = Esc
 
 ## Updates
 
-settings-updates = Updates
-settings-updates-dev-build = Updates werken alleen in de geïnstalleerde of draagbare app. Dit is een ontwikkelbuild.
-settings-checking-for-updates = Zoeken naar updates…
-settings-up-to-date = Je gebruikt de nieuwste versie ({ $version }).
-settings-update-downloading = { $version } downloaden… { $percent }%
-settings-update-ready = Versie { $version } is klaar. De installatie begint als je ytm-rs sluit.
-settings-update-available = Versie { $version } is beschikbaar. { $step }
-settings-update-failed = Controleren op updates is mislukt: { $error }
-settings-update-rate-limited = { $minutes ->
-    [one] GitHub beperkt het zoeken naar updates vanaf je netwerk. Probeer het opnieuw over { $minutes } minuut.
-   *[other] GitHub beperkt het zoeken naar updates vanaf je netwerk. Probeer het opnieuw over { $minutes } minuten.
-}
-settings-version = Versie { $version }.
-settings-automatic-updates-desc-packaged = Zoekt naar nieuwe versies en meldt wanneer er een verschijnt.
-settings-automatic-updates-desc = Downloadt nieuwe versies op de achtergrond en installeert ze als je de app sluit.
-settings-automatic-updates = Automatische updates
-settings-update-channel = Updatekanaal
-settings-nightly = Nachtelijke builds
-settings-stable = Stabiel
 settings-status = Status
-settings-restart-to-update = Herstarten om bij te werken
 settings-download = Downloaden
-settings-check-now = Nu controleren
-settings-another-copy = Andere installatie
-settings-another-copy-desc = ytm-rs is ook geïnstalleerd via { $kind }. Verwijderopdracht: { $cmd }
 # { $kind } above, for the copy from the .deb, the .rpm or the Arch package (install.sh stays as it is).
 settings-another-copy-deb = het .deb-pakket
 settings-another-copy-arch = het Arch-pakket
 settings-another-copy-rpm = het .rpm-pakket
-settings-whats-new = Nieuw in deze versie
-settings-whats-new-in = Nieuw in { $version }
-
 ## About
 
 settings-about-tagline = Een snelle, native client voor YouTube Music.
@@ -593,8 +552,3 @@ settings-about-background-credit = Een port van Kawarp, MIT © Better Lyrics
 settings-fonts-and-icons = Lettertypen en pictogrammen
 settings-about-fonts-credit = Inter, DM Sans, Google Sans Flex, Figtree, Instrument Sans (SIL OFL 1.1) • Lucide (ISC)
 # { $shown } is { $count } written with its thousands separators.
-settings-downloads-and-counting = { $count ->
-    [one] Al { $shown } download
-   *[other] Al { $shown } downloads
-}
-settings-counting-downloads = Downloads tellen…

@@ -192,6 +192,12 @@ pub struct Queue {
     /// Playback can start on the audio thread just before the UI skips to another song.
     pending_plays: BTreeMap<u64, String>,
     played: HashSet<String>,
+    /// Cross-context session playback history so pressing Back after jumping from a single
+    /// song (or another playlist) into an album/playlist still returns to the previous track.
+    back_history: Vec<Entry>,
+    /// Index where the current queue context started after `replace`; pressing Back while at
+    /// this index returns to `back_history` instead of losing the previous song.
+    context_entry: Option<usize>,
 }
 
 /// Smart shuffle mixes one song in after every this many.
@@ -222,7 +228,45 @@ const SAVED_AFTER: usize = 150;
 
 impl Queue {
     pub fn new(repeat: Repeat) -> Self {
-        Self { entries: Vec::new(), elsewhere: Default::default(), index: None, repeat, unshuffled: None, fill: None, hide_explicit: false, mixed: Default::default(), sel: Default::default(), pending_plays: Default::default(), played: Default::default() }
+        Self {
+            entries: Vec::new(),
+            elsewhere: Default::default(),
+            index: None,
+            repeat,
+            unshuffled: None,
+            fill: None,
+            hide_explicit: false,
+            mixed: Default::default(),
+            sel: Default::default(),
+            pending_plays: Default::default(),
+            played: Default::default(),
+            back_history: Vec::new(),
+            context_entry: None,
+        }
+    }
+
+    fn push_back_history(&mut self, entry: Entry) {
+        if self.back_history.last().is_some_and(|e| e.track.id == entry.track.id) {
+            return;
+        }
+        const MAX_BACK_HISTORY: usize = 200;
+        if self.back_history.len() >= MAX_BACK_HISTORY {
+            self.back_history.remove(0);
+        }
+        self.back_history.push(entry);
+    }
+
+    fn pop_back_history(&mut self) -> Option<Entry> {
+        while let Some(entry) = self.back_history.pop() {
+            if self.hide_explicit && entry.track.explicit {
+                continue;
+            }
+            if self.current().is_some_and(|cur| cur.id == entry.track.id) {
+                continue;
+            }
+            return Some(entry);
+        }
+        None
     }
 
     /// The picks from row `from` on move down one: a song joining at or above them.
@@ -309,8 +353,15 @@ impl Queue {
         if entries.is_empty() {
             return false;
         }
+        let new_idx = start.min(entries.len() - 1);
+        if let Some(prev) = self.current_entry().cloned()
+            && prev.track.id != entries[new_idx].track.id
+        {
+            self.push_back_history(prev);
+        }
         self.fill = fill;
-        self.index = Some(start.min(entries.len() - 1));
+        self.index = Some(new_idx);
+        self.context_entry = Some(new_idx);
         self.entries = entries;
         self.reset_play_history();
         self.elsewhere.clear();
@@ -419,20 +470,34 @@ impl Queue {
         } else {
             return false;
         }
+        self.context_entry = None;
         // An explicit song left to finish when those were hidden goes once it has.
         self.drop_explicit();
         !self.current().is_some_and(|t| self.hide_explicit && t.explicit)
     }
 
-    /// Back to the song before: false at the first.
+    /// Back to the song before: steps backward in the current queue, or restores the
+    /// previously played track across context switches (e.g. single song -> album track).
     pub fn back(&mut self) -> bool {
-        match self.index.filter(|&i| i > 0) {
-            Some(i) => {
-                self.index = Some(i - 1);
-                self.drop_explicit();
-                true
-            }
-            None => false,
+        let Some(cur_i) = self.index else { return false };
+        let at_context_boundary = self.context_entry == Some(cur_i) || cur_i == 0;
+        if at_context_boundary && let Some(prev) = self.pop_back_history() {
+            let id = prev.track.id.clone();
+            self.entries.insert(cur_i, prev);
+            self.picks_inserted(cur_i);
+            self.elsewhere.insert(id);
+            self.index = Some(cur_i);
+            self.context_entry = Some(cur_i);
+            self.drop_explicit();
+            return true;
+        }
+        if cur_i > 0 {
+            self.index = Some(cur_i - 1);
+            self.context_entry = None;
+            self.drop_explicit();
+            true
+        } else {
+            false
         }
     }
 
@@ -1735,5 +1800,39 @@ mod tests {
         back.toggle_shuffle();
         assert!(!back.entries.iter().any(|e| e.track.id.starts_with('r')), "{:?}", ids(&back));
         assert_eq!(back.entries.len(), 8);
+    }
+
+    #[test]
+    fn back_restores_previous_track_across_album_switch() {
+        let mut q = Queue::new(Repeat::Off);
+        // Play single song "solo1", then single song "solo2".
+        assert!(q.replace(vec![track("solo1")], 0, None));
+        assert!(q.replace(vec![track("solo2")], 0, None));
+        // Now open an album and play its first track (index 0).
+        assert!(q.replace(vec![track("al1"), track("al2"), track("al3")], 0, None));
+        assert_eq!(q.current().unwrap().id, "al1");
+
+        // Pressing Back from index 0 returns to "solo2", then "solo1".
+        assert!(q.back());
+        assert_eq!(q.current().unwrap().id, "solo2");
+        assert!(q.back());
+        assert_eq!(q.current().unwrap().id, "solo1");
+        assert!(!q.back());
+
+        // Pressing Next steps cleanly forward through "solo2" -> "al1" -> "al2".
+        assert!(q.advance());
+        assert_eq!(q.current().unwrap().id, "solo2");
+        assert!(q.advance());
+        assert_eq!(q.current().unwrap().id, "al1");
+        assert!(q.advance());
+        assert_eq!(q.current().unwrap().id, "al2");
+
+        // Jump to another album's 3rd track (index 2): immediate Back still remembers "al2".
+        assert!(q.replace(vec![track("b1"), track("b2"), track("b3")], 2, None));
+        assert_eq!(q.current().unwrap().id, "b3");
+        assert!(q.back());
+        assert_eq!(q.current().unwrap().id, "al2");
+        assert!(q.advance());
+        assert_eq!(q.current().unwrap().id, "b3");
     }
 }

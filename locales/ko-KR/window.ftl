@@ -1,7 +1,5 @@
 ### App interface.
 
-window-update-ready = 업데이트 준비됨
-
 ui-off = 끄기
 ui-none = 없음
 ui-normal = 보통
@@ -23,22 +21,7 @@ window-restore = 복원
 window-tray-hide = YT 뮤직 숨기기
 window-tray-show = YT Music 표시
 window-quit = 종료
-window-update-available = 업데이트 가능
-window-release-available = ytm-rs { $version }가 나왔습니다
-window-update-to = ytm-rs { $version }로 업데이트하려면 다시 시작하세요.
-window-release-notes-github = GitHub에 대한 전체 릴리스 노트
-window-current-version = 실행 중인 버전입니다.
-window-loading-notes = 릴리스 노트 로드 중…
-window-later = 나중에
-window-updated = { $version }로 업데이트됨
-window-what-changed = 변경된 사항은 다음과 같습니다.
 # Last in the card shown after updating, for the changes it leaves out.
-window-more-changes = + { $count }개 변경 사항 더 있음
-window-dismiss = 닫기
-window-all-notes = 모든 노트 보기
-window-got-it = 알았어요
-window-installed-when-closed = 버전 { $version }가 준비되었습니다. 앱을 닫으면 설치됩니다.
-window-notes-status = 당신은 { $version }에 있습니다. { $step }
 window-package-instructions = 새 패키지를 다운로드하고 sudo pacman -U로 설치하세요.
 window-package-download = 새로운 .deb를 다운로드하고 열어 이 위에 설치하세요.
 window-package-rpm = 새 .rpm을 다운로드한 뒤 이 버전 위에 설치하세요. Fedora에서는 sudo dnf install, openSUSE에서는 sudo zypper install --oldpackage --allow-unsigned-rpm을 사용합니다.

@@ -23,6 +23,8 @@ pub(super) const MIN_UNLIKE_MS: f32 = 200.0;
 pub(super) const MAX_UNLIKE_MS: f32 = 3000.0;
 pub(super) const DEFAULT_UNLIKE_MS: f32 = 600.0;
 const UNLIKE_MS: &str = "ratings_unlike_hold_ms";
+/// Opt-in key for hold-to-unlike (v2 defaults off so clicking a liked heart unlikes immediately).
+const CONFIRM_UNLIKE_KEY: &str = "ratings_confirm_unlike_v2";
 
 pub(super) struct Settings {
     pub player_button: bool,
@@ -45,7 +47,7 @@ impl Settings {
             list_icons: on("ratings_list_icons"),
             dim_disliked: on("ratings_dim_disliked"),
             skip_disliked: get("ratings_skip_disliked").is_some_and(|v| v == "1"),
-            confirm_unlike: on("ratings_confirm_unlike"),
+            confirm_unlike: get(CONFIRM_UNLIKE_KEY).is_some_and(|v| v == "1"),
             unlike_hold_ms: hold.map_or(DEFAULT_UNLIKE_MS, |v| v.round().clamp(MIN_UNLIKE_MS, MAX_UNLIKE_MS)),
             unlike_notices: on("ratings_unlike_notices"),
             dislike_notices: on("ratings_dislike_notices"),
@@ -59,6 +61,7 @@ impl Settings {
             ("ratings_dim_disliked", self.dim_disliked),
             ("ratings_skip_disliked", self.skip_disliked),
             ("ratings_confirm_unlike", self.confirm_unlike),
+            (CONFIRM_UNLIKE_KEY, self.confirm_unlike),
             ("ratings_unlike_notices", self.unlike_notices),
             ("ratings_dislike_notices", self.dislike_notices),
         ] {
@@ -431,6 +434,10 @@ pub(super) fn row(ui: &Ui, track: &Track, liked: bool, hovered: bool) -> (Option
 }
 
 pub(super) fn player_button(app: &mut App, ui: &Ui, rect: Rect, track: &Track, size: f32, visible: bool) {
+    player_button_with_ink(app, ui, rect, track, size, visible, theme::text_dim());
+}
+
+pub(super) fn player_button_with_ink(app: &mut App, ui: &Ui, rect: Rect, track: &Track, size: f32, visible: bool, idle_ink: Color32) {
     let disliked = app.ratings.get(&track.id) == Some(SongRating::Dislike);
     let name = if disliked { crate::tr!("ui-remove-dislike") } else { crate::tr!("ui-dislike-song") };
     let resp = widgets::named(ui.interact(rect, ui.scope_id().with("dislike"), Sense::click()), name)
@@ -439,7 +446,7 @@ pub(super) fn player_button(app: &mut App, ui: &Ui, rect: Rect, track: &Track, s
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
     let a = theme::anim_bool(ui.ctx(), resp.id.with("show"), visible || disliked || resp.has_focus(), 0.15);
     ui.painter().circle_filled(rect.center(), rect.width() / 2.0, theme::glass(0.1 * h));
-    let color = if disliked { theme::RED } else { theme::lerp_color(theme::text_dim(), theme::text(), h) };
+    let color = if disliked { theme::RED } else { theme::lerp_color(idle_ink, Color32::WHITE, h) };
     super::vector::dislike(ui, rect.center(), size, disliked, theme::with_alpha(color, a));
     widgets::focus_ring(ui, &resp, rect, rect.width() / 2.0);
     if resp.clicked() {
@@ -500,9 +507,10 @@ mod tests {
     #[test]
     fn unlike_duration_defaults_to_600_ms_and_stays_in_range() {
         let defaults = Settings::load(|_| None);
-        assert!(defaults.confirm_unlike);
+        assert!(!defaults.confirm_unlike);
         assert!(defaults.unlike_notices);
         assert_eq!(defaults.unlike_hold_ms, 600.0);
+        assert!(Settings::load(|key| (key == CONFIRM_UNLIKE_KEY).then(|| "1".to_owned())).confirm_unlike);
         for (saved, expected) in [("0", 200.0), ("450", 450.0), ("3000", 3000.0), ("6000", 3000.0), ("NaN", 600.0)] {
             let settings = Settings::load(|key| (key == UNLIKE_MS).then(|| saved.to_owned()));
             assert_eq!(settings.unlike_hold_ms, expected);
@@ -536,6 +544,7 @@ mod tests {
         use egui::{Event, Modifiers, RawInput};
 
         let ctx = Context::default();
+        // Default: single click unlikes immediately without holding.
         Settings::load(|_| None).share_unlike_settings(&ctx, 0);
         let rect = Rect::from_min_size(pos2(20.0, 20.0), vec2(44.0, 34.0));
         let center = rect.center();
@@ -551,9 +560,17 @@ mod tests {
             result.unwrap()
         };
         let press = |pressed| Event::PointerButton { pos: center, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-        frame(0.0, "first", false, vec![Event::PointerMoved(center)]);
-        frame(0.1, "first", false, vec![press(true)]);
-        assert!(frame(0.2, "first", false, vec![press(false)]).activate);
+        frame(0.0, "instant", true, vec![Event::PointerMoved(center)]);
+        frame(0.05, "instant", true, vec![press(true)]);
+        let instant_unlike = frame(0.1, "instant", true, vec![press(false)]);
+        assert!(instant_unlike.activate);
+        assert!(!instant_unlike.hint);
+
+        // Opt-in confirm_unlike keeps hold behavior when explicitly enabled.
+        Settings::load(|key| (key == CONFIRM_UNLIKE_KEY).then(|| "1".to_owned())).share_unlike_settings(&ctx, 1);
+        frame(0.15, "first", false, vec![Event::PointerMoved(center)]);
+        frame(0.2, "first", false, vec![press(true)]);
+        assert!(frame(0.25, "first", false, vec![press(false)]).activate);
         frame(0.3, "first", true, vec![press(true)]);
         let quick = frame(0.4, "first", true, vec![press(false)]);
         assert!(quick.hint);

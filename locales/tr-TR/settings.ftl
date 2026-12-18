@@ -13,7 +13,6 @@ settings-appearance = Görünüm
 settings-connections = Bağlantılar
 settings-account = Hesap
 settings-general = Genel
-settings-keyboard-shortcuts = Klavye kısayolları
 settings-about = Hakkında
 settings-content-and-ratings = İçerik ve derecelendirmeler
 settings-advanced = Gelişmiş
@@ -103,8 +102,6 @@ settings-ratings-hold-to-remove = Beğeniyi kaldırmak için basılı tutun
 
 settings-sound = Ses
 settings-volume-normalization = Hacim normalizasyonu
-settings-logarithmic-volume = Logaritmik hacim
-settings-logarithmic-volume-desc = Sessizlik düzeylerinin ilk birkaç piksele sıkıştırılmaması için ses düzeyi kaydırıcısını kulakların yüksek sesi duyacağı şekilde boşluk bırakın.
 settings-fade-when-pausing = Duraklatırken sesi yavaşça kıs
 settings-fade-when-pausing-desc = Duraklatırken sesi 0,2 saniyede azaltır, devam ederken eski düzeyine getirir. Kapalıyken müzik hemen durur ve başlar.
 settings-high-quality-audio = Yüksek kaliteli ses
@@ -142,20 +139,8 @@ settings-centre = Merkez
 
 settings-equalizer = Ekolayzer
 settings-equalizer-desc = Sesi derin bastan tize doğru şekillendirin. Yalnızca duyduklarınız değişir: indirmeler veya başkalarının duydukları değil.
-settings-preset = Ön Ayar
 settings-custom = Özel
-settings-equalizer-preset = Ekolayzer ön ayarı
 # The equalizer's presets.
-settings-eq-flat = Düz
-settings-eq-bass-boost = Bas artırma
-settings-eq-treble-boost = Tiz artırma
-settings-eq-vocal = Vokal
-settings-eq-rock = Rock
-settings-eq-pop = Pop
-settings-eq-electronic = Elektronik
-settings-eq-acoustic = Akustik
-settings-eq-classical = Klasik
-settings-eq-late-night = Gece
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = Ekolayzer bantları bas orta tiz frekansı
 settings-prevent-clipping = Kırpmayı önle
@@ -546,35 +531,12 @@ settings-esc = Esc
 
 ## Updates
 
-settings-updates = Güncellemeler
-settings-updates-dev-build = Güncellemeler yalnızca yüklü veya taşınabilir uygulamada çalışır (bu bir geliştirme sürümüdür).
-settings-checking-for-updates = Güncellemeler kontrol ediliyor…
-settings-up-to-date = En son sürümdesiniz ({ $version }).
-settings-update-downloading = { $version } indiriliyor… { $percent }%
-settings-update-ready = { $version } Sürümü hazır. ytm-rs'yi kapattığınızda yüklenir.
-settings-update-available = { $version } Sürümü çıktı. { $step }
-settings-update-failed = Güncellemeler kontrol edilemedi: { $error }
-settings-update-rate-limited = GitHub ağınızdaki güncelleme denetimlerini sınırlıyor. { $minutes } dakika sonra yeniden deneyin.
-settings-version = Sürüm { $version }.
-settings-automatic-updates-desc-packaged = Yeni sürümleri kontrol edin ve çıktığında size haber verin.
-settings-automatic-updates-desc = Arka planda yeni sürümleri indirin ve uygulamayı kapattığınızda yükleyin.
-settings-automatic-updates = Otomatik güncellemeler
-settings-update-channel = Kanalı güncelle
-settings-nightly = Gecelik
-settings-stable = Kararlı
 settings-status = Durum
-settings-restart-to-update = Güncellemek için yeniden başlatın
 settings-download = İndir
-settings-check-now = Şimdi kontrol et
-settings-another-copy = Başka bir kopya
-settings-another-copy-desc = ytm-rs ayrıca { $kind }'den yüklenir. Bu kopyayı kaldırmak için { $cmd } komutunu çalıştırın
 # { $kind } above, for the copy from the .deb, the .rpm or the Arch package (install.sh stays as it is).
 settings-another-copy-deb = .deb paketi
 settings-another-copy-arch = Arch paketi
 settings-another-copy-rpm = .rpm paketi
-settings-whats-new = Yenilikler
-settings-whats-new-in = { $version }'deki yenilikler
-
 ## About
 
 settings-about-tagline = Hızlı, yerel bir YouTube Music istemcisi.
@@ -590,5 +552,3 @@ settings-about-background-credit = Kawarp limanı, MIT © Better Lyrics
 settings-fonts-and-icons = Yazı tipleri ve simgeler
 settings-about-fonts-credit = Inter, DM Sans, Google Sans Flex, Figtree, Instrument Sans (SIL OFL 1.1) • Lucide (ISC)
 # { $shown } is { $count } written with its thousands separators.
-settings-downloads-and-counting = Şu ana kadar { $shown } indirme
-settings-counting-downloads = İndirmeler sayılıyor…

@@ -13,7 +13,6 @@ settings-appearance = 外観
 settings-connections = 連携
 settings-account = アカウント
 settings-general = 一般
-settings-keyboard-shortcuts = キーボード ショートカット
 settings-about = アプリについて
 settings-content-and-ratings = コンテンツとレーティング
 settings-advanced = 詳細設定
@@ -103,8 +102,6 @@ settings-ratings-hold-to-remove = 長押しで高評価を取り消す
 
 settings-sound = サウンド
 settings-volume-normalization = 音量の正規化
-settings-logarithmic-volume = 対数スケールの音量
-settings-logarithmic-volume-desc = 人の聴覚に合わせて音量スライダーの目盛りを配分し、小さい音量を細かく調整できるようにします。
 settings-fade-when-pausing = 一時停止時にフェードアウト
 settings-fade-when-pausing-desc = 一時停止時に0.2秒かけて音量を下げ、再開時には元の音量に戻します。オフの場合、すぐに停止・再開します。
 settings-high-quality-audio = 高音質
@@ -142,20 +139,8 @@ settings-centre = 中央
 
 settings-equalizer = イコライザー
 settings-equalizer-desc = 低音から高音まで音質を調整します。効果は自分の再生にだけ適用されます。ダウンロードや一緒に聴く相手の音には影響しません。
-settings-preset = プリセット
 settings-custom = カスタム
-settings-equalizer-preset = イコライザーのプリセット
 # The equalizer's presets.
-settings-eq-flat = フラット
-settings-eq-bass-boost = 低音ブースト
-settings-eq-treble-boost = 高音ブースト
-settings-eq-vocal = ボーカル
-settings-eq-rock = ロック
-settings-eq-pop = ポップ
-settings-eq-electronic = エレクトロニック
-settings-eq-acoustic = アコースティック
-settings-eq-classical = クラシック
-settings-eq-late-night = レイトナイト
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = イコライザー バンド 低音 中音 高音 周波数
 settings-prevent-clipping = クリッピングを防ぐ
@@ -548,35 +533,12 @@ settings-esc = Esc
 
 ## Updates
 
-settings-updates = アップデート
-settings-updates-dev-build = アップデートはインストール版とポータブル版でのみ利用できます。現在は開発ビルドです。
-settings-checking-for-updates = アップデートを確認中…
-settings-up-to-date = 最新バージョン（{ $version }）を使用しています。
-settings-update-downloading = { $version } をダウンロード中… { $percent }%
-settings-update-ready = バージョン { $version } の準備ができました。ytm-rs を終了するとインストールされます。
-settings-update-available = バージョン { $version } が公開されました。{ $step }
-settings-update-failed = アップデートを確認できませんでした：{ $error }
-settings-update-rate-limited = GitHubがこのネットワークからのアップデート確認を制限しています。{ $minutes } 分後にもう一度試してください。
-settings-version = バージョン { $version }。
-settings-automatic-updates-desc-packaged = 新しいバージョンを確認し、公開されたら知らせます。
-settings-automatic-updates-desc = 新しいバージョンをバックグラウンドでダウンロードし、アプリの終了時にインストールします。
-settings-automatic-updates = 自動アップデート
-settings-update-channel = アップデート チャンネル
-settings-nightly = ナイトリー
-settings-stable = 安定版
 settings-status = 状態
-settings-restart-to-update = 再起動してアップデート
 settings-download = ダウンロード
-settings-check-now = 今すぐ確認
-settings-another-copy = 別のインストール
-settings-another-copy-desc = ytm-rs は { $kind } からもインストールされています。削除コマンド：{ $cmd }
 # { $kind } above, for the copy from the .deb, the .rpm or the Arch package (install.sh stays as it is).
 settings-another-copy-deb = .deb パッケージ
 settings-another-copy-arch = Arch パッケージ
 settings-another-copy-rpm = .rpm パッケージ
-settings-whats-new = 新機能
-settings-whats-new-in = { $version } の新機能
-
 ## About
 
 settings-about-tagline = 高速なネイティブ YouTube Music クライアント。
@@ -592,5 +554,3 @@ settings-about-background-credit = Kawarp の移植版、MIT © Better Lyrics
 settings-fonts-and-icons = フォントとアイコン
 settings-about-fonts-credit = Inter、DM Sans、Google Sans Flex、Figtree、Instrument Sans（SIL OFL 1.1）• Lucide（ISC）
 # { $shown } is { $count } written with its thousands separators.
-settings-downloads-and-counting = これまでに { $shown } 件のダウンロード
-settings-counting-downloads = ダウンロード数を集計中…

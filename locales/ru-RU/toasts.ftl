@@ -47,7 +47,6 @@ recognize-no-match = Нет совпадения
 recognize-no-match-line = Shazam не знает этот трек
 recognize-failed = Не удалось распознать
 recognize-unsupported = Этот компьютер не может записать то, что играет
-recognize-headset-output = Гарнитуру прослушать нельзя. Переключите вывод звука на колонки и попробуйте снова.
 recognize-no-device = Нет вывода звука, который можно прослушать
 recognize-nothing-playing = Ничего не играет
 recognize-device-changed = Вывод звука изменился. Попробуйте ещё раз.

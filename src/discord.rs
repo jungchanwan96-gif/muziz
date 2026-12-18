@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Discord Rich Presence: "Listening to <song>" with cover art and a progress bar, laid
 //! out as the listener sets it in Settings › Connections.
 //!

@@ -42,7 +42,6 @@ recognize-no-match = Eşleşme yok
 recognize-no-match-line = Shazam bunu bilmiyor
 recognize-failed = Tanınamadı
 recognize-unsupported = Bu bilgisayar çaldığını kaydedemiyor
-recognize-headset-output = Bir kulaklık dinlenemez. Ses çıkışını hoparlörlere alıp yeniden deneyin.
 recognize-no-device = Dinlenecek bir ses çıkışı yok
 recognize-nothing-playing = Hiçbir şey çalmıyor
 recognize-device-changed = Ses çıkışı değişti. Yeniden deneyin.

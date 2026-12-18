@@ -13,7 +13,6 @@ settings-appearance = Внешний вид
 settings-connections = Подключения
 settings-account = Аккаунт
 settings-general = Общие
-settings-keyboard-shortcuts = Сочетания клавиш
 settings-about = О приложении
 settings-content-and-ratings = Контент и рейтинги
 settings-advanced = Дополнительно
@@ -103,8 +102,6 @@ settings-ratings-hold-to-remove = Удерживайте, чтобы снять 
 
 settings-sound = Звук
 settings-volume-normalization = Нормализация громкости
-settings-logarithmic-volume = Логарифмическая шкала громкости
-settings-logarithmic-volume-desc = Настраивает шкалу по восприятию слуха, выделяя больше места для регулировки тихого звука.
 settings-fade-when-pausing = Плавное затухание при паузе
 settings-fade-when-pausing-desc = За пятую долю секунды плавно уменьшает громкость при паузе и повышает её при возобновлении. Если выключить, воспроизведение останавливается и возобновляется сразу.
 settings-high-quality-audio = Высокое качество звука
@@ -142,20 +139,8 @@ settings-centre = По центру
 
 settings-equalizer = Эквалайзер
 settings-equalizer-desc = Настраивает звучание от глубоких басов до высоких частот. Изменяется только ваш звук. На загрузки и звук других участников это не влияет.
-settings-preset = Предустановка
 settings-custom = Пользовательская
-settings-equalizer-preset = Предустановка эквалайзера
 # The equalizer's presets.
-settings-eq-flat = Ровный
-settings-eq-bass-boost = Усиление басов
-settings-eq-treble-boost = Усиление высоких
-settings-eq-vocal = Вокал
-settings-eq-rock = Рок
-settings-eq-pop = Поп
-settings-eq-electronic = Электроника
-settings-eq-acoustic = Акустика
-settings-eq-classical = Классика
-settings-eq-late-night = Ночной
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = эквалайзер полосы басы средние высокие частота
 settings-prevent-clipping = Предотвращать клиппинг
@@ -546,40 +531,12 @@ settings-esc = Esc
 
 ## Updates
 
-settings-updates = Обновления
-settings-updates-dev-build = Обновления доступны в установленной или портативной версии. Сейчас запущена сборка для разработчиков.
-settings-checking-for-updates = Проверка обновлений…
-settings-up-to-date = Установлена последняя версия ({ $version }).
-settings-update-downloading = Загрузка { $version }… { $percent }%
-settings-update-ready = Версия { $version } готова. Она установится при закрытии ytm-rs.
-settings-update-available = Доступна версия { $version }. { $step }
-settings-update-failed = Не удалось проверить обновления: { $error }
-settings-update-rate-limited = { $minutes ->
-    [one] GitHub ограничивает проверку обновлений из вашей сети. Попробуйте снова через { $minutes } минуту.
-    [few] GitHub ограничивает проверку обновлений из вашей сети. Попробуйте снова через { $minutes } минуты.
-    [many] GitHub ограничивает проверку обновлений из вашей сети. Попробуйте снова через { $minutes } минут.
-   *[other] GitHub ограничивает проверку обновлений из вашей сети. Попробуйте снова через { $minutes } минуты.
-}
-settings-version = Версия { $version }.
-settings-automatic-updates-desc-packaged = Проверяет наличие новых версий и сообщает об их выходе.
-settings-automatic-updates-desc = Загружает новые версии в фоновом режиме и устанавливает их при закрытии приложения.
-settings-automatic-updates = Автоматические обновления
-settings-update-channel = Канал обновлений
-settings-nightly = Ночные сборки
-settings-stable = Стабильный
 settings-status = Состояние
-settings-restart-to-update = Перезапустить для обновления
 settings-download = Скачать
-settings-check-now = Проверить сейчас
-settings-another-copy = Другая копия
-settings-another-copy-desc = ytm-rs также установлен через { $kind }. Команда удаления этой копии: { $cmd }
 # { $kind } above, for the copy from the .deb, the .rpm or the Arch package (install.sh stays as it is).
 settings-another-copy-deb = пакет .deb
 settings-another-copy-arch = пакет Arch
 settings-another-copy-rpm = пакет .rpm
-settings-whats-new = Что нового
-settings-whats-new-in = Что нового в { $version }
-
 ## About
 
 settings-about-tagline = Быстрый нативный клиент для YouTube Music.
@@ -595,10 +552,3 @@ settings-about-background-credit = Порт Kawarp, MIT © Better Lyrics
 settings-fonts-and-icons = Шрифты и значки
 settings-about-fonts-credit = Inter, DM Sans, Google Sans Flex, Figtree, Instrument Sans (SIL OFL 1.1) • Lucide (ISC)
 # { $shown } is { $count } written with its thousands separators.
-settings-downloads-and-counting = { $count ->
-    [one] Уже { $shown } скачивание
-    [few] Уже { $shown } скачивания
-    [many] Уже { $shown } скачиваний
-   *[other] Уже { $shown } скачивания
-}
-settings-counting-downloads = Подсчёт загрузок…

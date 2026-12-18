@@ -31,6 +31,10 @@ const API: &str = "https://lyrics.api.dacubeking.com/";
 const LYRICS_PROXY: &str = "https://ytm-rs-lyrics.grapedjuice.workers.dev/";
 const UNISON_API: &str = "https://unison.betterlyrics.org/lyrics";
 const LRCLIB_SEARCH: &str = "https://lrclib.net/api/search";
+const LYRICSPLUS_API: &str = "https://lyricsplus.binimum.org/v2/lyrics/get";
+const ITUNES_SEARCH: &str = "https://itunes.apple.com/search";
+const PAXSENIX_APPLE_LYRICS: &str = "https://lyrics.paxsenix.org/apple-music/lyrics";
+const LYRICS_OVH: &str = "https://api.lyrics.ovh/v1/";
 const NETEASE: &str = "https://music.163.com";
 static NETEASE_ENABLED: AtomicBool = AtomicBool::new(false);
 
@@ -46,18 +50,23 @@ pub enum Provider {
     BLyricsRich,
     UnisonRich,
     BinimumRich,
+    LyricsPlusRich,
+    AppleMusicRich,
     UnisonWord,
     PortatoRich,
     NeteaseWord,
     BLyricsSynced,
     UnisonSynced,
     BinimumSynced,
+    LyricsPlusSynced,
+    AppleMusicSynced,
     LrclibSynced,
     LegatoSynced,
     NeteaseSynced,
     OriginalRetimed,
     UnisonPlain,
     LrclibPlain,
+    LyricsOvhPlain,
     NeteasePlain,
     YoutubePlain,
     /// Musixmatch lyrics a downloaded song kept from when it was a source. Never asked
@@ -76,22 +85,27 @@ pub enum SyncKind {
 }
 
 impl Provider {
-    pub const ALL: [Provider; 17] = [
+    pub const ALL: [Provider; 22] = [
         Provider::BLyricsRich,
         Provider::UnisonRich,
         Provider::BinimumRich,
+        Provider::LyricsPlusRich,
+        Provider::AppleMusicRich,
         Provider::UnisonWord,
         Provider::PortatoRich,
         Provider::NeteaseWord,
         Provider::BLyricsSynced,
         Provider::UnisonSynced,
         Provider::BinimumSynced,
+        Provider::LyricsPlusSynced,
+        Provider::AppleMusicSynced,
         Provider::LrclibSynced,
         Provider::LegatoSynced,
         Provider::NeteaseSynced,
         Provider::OriginalRetimed,
         Provider::UnisonPlain,
         Provider::LrclibPlain,
+        Provider::LyricsOvhPlain,
         Provider::NeteasePlain,
         Provider::YoutubePlain,
     ];
@@ -102,18 +116,23 @@ impl Provider {
             Provider::BLyricsRich => "bLyrics-richsynced",
             Provider::UnisonRich => "unison-richsynced",
             Provider::BinimumRich => "binimum-richsynced",
+            Provider::LyricsPlusRich => "lyricsplus-richsynced",
+            Provider::AppleMusicRich => "apple-richsynced",
             Provider::UnisonWord => "unison-wordsynced",
             Provider::PortatoRich => "portato-richsynced",
             Provider::NeteaseWord => "netease-wordsynced",
             Provider::BLyricsSynced => "bLyrics-synced",
             Provider::UnisonSynced => "unison-synced",
             Provider::BinimumSynced => "binimum-synced",
+            Provider::LyricsPlusSynced => "lyricsplus-synced",
+            Provider::AppleMusicSynced => "apple-synced",
             Provider::LrclibSynced => "lrclib-synced",
             Provider::LegatoSynced => "legato-synced",
             Provider::NeteaseSynced => "netease-synced",
             Provider::OriginalRetimed => "original-retimed",
             Provider::UnisonPlain => "unison-plain",
             Provider::LrclibPlain => "lrclib-plain",
+            Provider::LyricsOvhPlain => "lyricsovh-plain",
             Provider::NeteasePlain => "netease-plain",
             Provider::YoutubePlain => "yt-lyrics",
             Provider::MusixmatchSaved => "musixmatch-saved",
@@ -140,10 +159,13 @@ impl Provider {
             Provider::BLyricsRich | Provider::BLyricsSynced => "Better Lyrics",
             Provider::UnisonRich | Provider::UnisonWord | Provider::UnisonSynced | Provider::UnisonPlain => "Unison",
             Provider::BinimumRich | Provider::BinimumSynced => "BiniLyrics",
+            Provider::LyricsPlusRich | Provider::LyricsPlusSynced => "LyricsPlus",
+            Provider::AppleMusicRich | Provider::AppleMusicSynced => "Apple Music",
             // Named by where they come from, as LRCLib through the same API is: Better
             // Lyrics' names for them don't say it (#507).
             Provider::PortatoRich => "QQ Music (Portato)",
             Provider::LrclibSynced | Provider::LrclibPlain => "LRCLib",
+            Provider::LyricsOvhPlain => "Lyrics.ovh",
             Provider::LegatoSynced => "KuGou (Legato)",
             Provider::NeteaseWord | Provider::NeteaseSynced | Provider::NeteasePlain => "NetEase Cloud Music",
             Provider::OriginalRetimed => crate::tr!("player-lyrics-original-retimed"),
@@ -163,17 +185,19 @@ impl Provider {
 
     pub fn sync(self) -> SyncKind {
         match self {
-            Provider::BLyricsRich | Provider::UnisonRich | Provider::BinimumRich => SyncKind::Syllable,
+            Provider::BLyricsRich | Provider::UnisonRich | Provider::BinimumRich | Provider::LyricsPlusRich | Provider::AppleMusicRich => SyncKind::Syllable,
             Provider::UnisonWord | Provider::PortatoRich | Provider::NeteaseWord => SyncKind::Word,
             Provider::BLyricsSynced
             | Provider::UnisonSynced
             | Provider::BinimumSynced
+            | Provider::LyricsPlusSynced
+            | Provider::AppleMusicSynced
             | Provider::LrclibSynced
             | Provider::LegatoSynced
             | Provider::NeteaseSynced
             | Provider::OriginalRetimed
             | Provider::MusixmatchSaved => SyncKind::Line,
-            Provider::UnisonPlain | Provider::LrclibPlain | Provider::NeteasePlain | Provider::YoutubePlain => SyncKind::Unsynced,
+            Provider::UnisonPlain | Provider::LrclibPlain | Provider::LyricsOvhPlain | Provider::NeteasePlain | Provider::YoutubePlain => SyncKind::Unsynced,
         }
     }
 }
@@ -472,7 +496,14 @@ impl Client {
         let netease = async {
             if netease_on { self.fetch_netease(q).await } else { Ok(vec![]) }
         };
-        let (stream, unison, youtube, netease) = tokio::join!(self.fetch_stream(q), self.fetch_unison(q), youtube, netease);
+        let (stream, unison, lyricsplus, apple, youtube, netease) = tokio::join!(
+            self.fetch_stream(q),
+            self.fetch_unison(q),
+            self.fetch_lyricsplus(q),
+            self.fetch_apple_music(q),
+            youtube,
+            netease,
+        );
         let mut sources = Vec::new();
         // Whether every source answered, a "no lyrics" included: what's kept on disk is
         // only what nothing failed to add to.
@@ -492,6 +523,20 @@ impl Client {
             Err(e) => {
                 all_ok = false;
                 log::info!("unison: {e:#}");
+            }
+        }
+        match lyricsplus {
+            Ok(s) => sources.extend(s),
+            Err(e) => {
+                all_ok = false;
+                log::info!("lyricsplus: {e:#}");
+            }
+        }
+        match apple {
+            Ok(s) => sources.extend(s),
+            Err(e) => {
+                all_ok = false;
+                log::info!("apple music: {e:#}");
             }
         }
         match youtube {
@@ -525,6 +570,15 @@ impl Client {
                 Err(e) => {
                     all_ok = false;
                     log::info!("lrclib original: {e:#}");
+                }
+            }
+        }
+        if !sources.iter().any(usable) {
+            match self.fetch_lyrics_ovh(q).await {
+                Ok(s) => sources.extend(s),
+                Err(e) => {
+                    all_ok = false;
+                    log::info!("lyrics.ovh: {e:#}");
                 }
             }
         }
@@ -695,13 +749,13 @@ impl Client {
     }
 
     /// LRCLib's best match by bare title and first artist: within 3 s of the song's length
-    /// (names alone could be a cover's), synced lyrics over plain, then the closest.
+    /// (names alone could be a cover's), matching title & artist, synced over plain, then closest.
     async fn fetch_lrclib(&self, q: &Query<'_>) -> anyhow::Result<Vec<Lyrics>> {
         if q.bare_song.is_empty() || q.main_artist.is_empty() || q.duration.is_none_or(|d| d == 0) {
             return Ok(vec![]);
         }
         let hits = self.search_lrclib(q.bare_song, q.main_artist).await?;
-        Ok(from_lrclib(&hits, q.duration.unwrap_or(0) as i32 * 1000))
+        Ok(from_lrclib_matched(&hits, q.bare_song, q.main_artist, q.duration.unwrap_or(0) as i32 * 1000))
     }
 
     async fn search_lrclib(&self, title: &str, artist: &str) -> anyhow::Result<Vec<Value>> {
@@ -709,13 +763,93 @@ impl Client {
             .get(LRCLIB_SEARCH)
             .query(&[("track_name", title), ("artist_name", artist)])
             // LRCLib asks clients to say who they are.
-            .header(reqwest::header::USER_AGENT, concat!("ytm-rs/", env!("CARGO_PKG_VERSION"), " (https://github.com/grapedjuice/ytm-rs)"))
+            .header(reqwest::header::USER_AGENT, concat!("Muziz/", env!("CARGO_PKG_VERSION"), " (https://github.com/jungchanwan96-gif/muziz)"))
             .timeout(Duration::from_secs(10))
             .send()
             .await?
             .error_for_status()?
             .json()
             .await?)
+    }
+
+    /// LyricsPlus public aggregator (Apple Music, LyricsPlus, Deezer, QQ Music, Musixmatch).
+    async fn fetch_lyricsplus(&self, q: &Query<'_>) -> anyhow::Result<Vec<Lyrics>> {
+        let Some((title, artist)) = preferred_query_names(q) else { return Ok(vec![]) };
+        let mut params = vec![("title", title.to_owned()), ("artist", artist.to_owned())];
+        if let Some(a) = q.album.map(str::trim).filter(|a| !a.is_empty()) {
+            params.push(("album", a.to_owned()));
+        }
+        if let Some(d) = q.duration.filter(|d| *d > 0) {
+            params.push(("duration", d.to_string()));
+        }
+        let resp = self.http
+            .get(LYRICSPLUS_API)
+            .query(&params)
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .timeout(Duration::from_secs(6))
+            .send()
+            .await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(vec![]);
+        }
+        let v: Value = resp.error_for_status()?.json().await?;
+        Ok(from_lyricsplus(&v, title, artist, q.duration.unwrap_or(0) as i32 * 1000))
+    }
+
+    /// Apple Music TTML directly via public iTunes track lookup and Paxsenix TTML mirror.
+    async fn fetch_apple_music(&self, q: &Query<'_>) -> anyhow::Result<Vec<Lyrics>> {
+        let Some((title, artist)) = preferred_query_names(q) else { return Ok(vec![]) };
+        let term = format!("{title} {artist}");
+        let search: Value = self.http
+            .get(ITUNES_SEARCH)
+            .query(&[("term", term.as_str()), ("media", "music"), ("entity", "song"), ("limit", "10")])
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let dur_ms = q.duration.unwrap_or(0);
+        let ids = itunes_match_ids(&search["results"], title, artist, dur_ms.saturating_mul(1000));
+        for id in ids.into_iter().take(2) {
+            let resp = self.http
+                .get(PAXSENIX_APPLE_LYRICS)
+                .query(&[("id", id.to_string().as_str()), ("ttml", "true"), ("v", "2")])
+                .header(reqwest::header::USER_AGENT, USER_AGENT)
+                .timeout(Duration::from_secs(6))
+                .send()
+                .await?;
+            if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                continue;
+            }
+            let v: Value = resp.error_for_status()?.json().await?;
+            let out = from_apple_ttml(&v, dur_ms as i32 * 1000);
+            if !out.is_empty() {
+                return Ok(out);
+            }
+        }
+        Ok(vec![])
+    }
+
+    /// Plain-lyrics fallback from Lyrics.ovh when synced and primary sources found nothing.
+    async fn fetch_lyrics_ovh(&self, q: &Query<'_>) -> anyhow::Result<Vec<Lyrics>> {
+        let Some((title, artist)) = preferred_query_names(q) else { return Ok(vec![]) };
+        let mut url = reqwest::Url::parse(LYRICS_OVH)?;
+        url.path_segments_mut()
+            .map_err(|()| anyhow::anyhow!("lyrics.ovh base URL takes segments"))?
+            .extend([artist, title]);
+        let resp = self.http
+            .get(url)
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(vec![]);
+        }
+        let v: Value = resp.error_for_status()?.json().await?;
+        Ok(from_lyrics_ovh(&v))
     }
 
     /// A valid JWT, from cache or by running the Turnstile challenge.
@@ -759,7 +893,7 @@ impl Client {
     }
 }
 
-const USER_AGENT: &str = concat!("ytm-rs/", env!("CARGO_PKG_VERSION"), " (+https://github.com/grapedjuice/ytm-rs)");
+const USER_AGENT: &str = concat!("Muziz/", env!("CARGO_PKG_VERSION"), " (+https://github.com/jungchanwan96-gif/muziz)");
 
 /// The stream request's form, without its token.
 fn stream_form<'a>(q: &Query) -> Vec<(&'a str, String)> {
@@ -1177,12 +1311,34 @@ fn netease_lyrics(value: &Value, song_ms: i32) -> Vec<Lyrics> {
 }
 
 /// The best of LRCLib's search hits for a song `dur_ms` long.
+#[cfg(test)]
 fn from_lrclib(hits: &[Value], dur_ms: i32) -> Vec<Lyrics> {
+    from_lrclib_filtered(hits, None, dur_ms)
+}
+
+/// The best of LRCLib's search hits verifying title, artist, and duration within 3 s.
+fn from_lrclib_matched(hits: &[Value], title: &str, artist: &str, dur_ms: i32) -> Vec<Lyrics> {
+    from_lrclib_filtered(hits, Some((title, artist)), dur_ms)
+}
+
+fn from_lrclib_filtered(hits: &[Value], expected: Option<(&str, &str)>, dur_ms: i32) -> Vec<Lyrics> {
     let off = |h: &Value| h["duration"].as_f64().map_or(i32::MAX, |d| ((d * 1000.0) as i32 - dur_ms).abs());
     let text = |h: &Value, k: &str| h[k].as_str().filter(|t| !t.trim().is_empty()).map(str::to_owned);
+    let matches_track = |h: &Value| match expected {
+        None => true,
+        Some((title, artist)) => match (h["trackName"].as_str(), h["artistName"].as_str()) {
+            (Some(ht), Some(ha)) => {
+                let ht = strip_leading_artist(ht, ha);
+                let tm = match_title(ht, title);
+                let am = artists_match(ha, artist);
+                tm.is_some() && am.is_some()
+            }
+            _ => false,
+        },
+    };
     let Some(best) = hits
         .iter()
-        .filter(|h| h["instrumental"] != true && off(h) <= 3000)
+        .filter(|h| h["instrumental"] != true && off(h) <= 3000 && matches_track(h))
         .min_by_key(|h| (text(h, "syncedLyrics").is_none(), off(h)))
     else {
         return vec![];
@@ -1327,6 +1483,314 @@ fn from_unison(data: &Value, video_id: &str, dur_ms: i32) -> Vec<Lyrics> {
         submitter: s(&sub["displayName"]).zip(s(&sub["keyId"])),
     };
     lyrics.into_iter().map(|l| Lyrics { unison: Some(credit.clone()), ..l }).collect()
+}
+
+fn preferred_query_names<'a>(q: &'a Query<'_>) -> Option<(&'a str, &'a str)> {
+    let title = if q.bare_song.trim().is_empty() { q.song } else { q.bare_song }.trim();
+    let artist = if q.main_artist.trim().is_empty() { q.artist } else { q.main_artist }.trim();
+    (!title.is_empty() && !artist.is_empty()).then_some((title, artist))
+}
+
+fn json_ms(v: &Value) -> Option<i32> {
+    v.as_i64().and_then(|n| i32::try_from(n).ok()).filter(|n| (0..=86_400_000).contains(n))
+}
+
+/// Accent-folded alphanumeric lowercase key (`"Tăng Duy Tân"` -> `"tangduytan"`), keeping
+/// non-Latin scripts intact. Only compare whole strings or whole artist tokens, never substrings.
+fn fold_latin(s: &str) -> String {
+    s.nfkd()
+        .map(|c| match c {
+            'đ' | 'Đ' => 'd',
+            _ => c,
+        })
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn names_equal(a: &str, b: &str) -> bool {
+    let (na, nb) = (netease_norm(a), netease_norm(b));
+    if !na.is_empty() && na == nb {
+        return true;
+    }
+    let (fa, fb) = (fold_latin(a), fold_latin(b));
+    !fa.is_empty() && fa == fb
+}
+
+/// Remove `"Artist - "` leading prefix when a source embeds the artist inside `trackName`.
+fn strip_leading_artist<'a>(title: &'a str, artist: &str) -> &'a str {
+    for sep in [" - ", " – ", " — "] {
+        if let Some((lead, rest)) = title.split_once(sep)
+            && !rest.trim().is_empty()
+            && artists_match(lead, artist) == Some(true)
+        {
+            return rest.trim();
+        }
+    }
+    title
+}
+
+/// Version keywords inside brackets or after `" - "` that change structure/lyrics/timing.
+fn distinct_version_tokens(s: &str) -> Vec<String> {
+    const VERSIONS: &[&str] = &[
+        "remix", "lofi", "cover", "live", "acoustic", "instrumental", "inst", "karaoke",
+        "piano", "slowed", "sped", "speed", "nightcore", "daycore", "reverb", "vip",
+        "mashup", "disco", "unplugged", "demo", "edit", "version", "ver", "radio", "extended",
+        "mix",
+    ];
+    let mut extras = Vec::new();
+    let mut depth = 0usize;
+    let mut buf = String::new();
+    for c in s.chars() {
+        match c {
+            '(' | '[' | '{' | '（' | '［' => {
+                if depth == 0 {
+                    buf.clear();
+                }
+                depth += 1;
+            }
+            ')' | ']' | '}' | '）' | '］' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 && !buf.is_empty() {
+                    extras.push(std::mem::take(&mut buf));
+                }
+            }
+            _ if depth > 0 => buf.push(c),
+            _ => {}
+        }
+    }
+    for sep in [" - ", " – ", " — "] {
+        if let Some((_, tail)) = s.rsplit_once(sep) {
+            extras.push(tail.to_owned());
+        }
+    }
+    let mut out = Vec::new();
+    for seg in extras {
+        let cleaned = seg.nfkc().collect::<String>().to_lowercase().replace("lo-fi", "lofi");
+        for tok in cleaned.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()) {
+            let folded = fold_latin(tok);
+            if VERSIONS.contains(&folded.as_str()) {
+                out.push(folded);
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TitleMatch {
+    Exact,
+    Base,
+}
+
+fn match_title(hit_title: &str, query_title: &str) -> Option<TitleMatch> {
+    if netease_norm(hit_title).is_empty() || netease_norm(query_title).is_empty() {
+        return None;
+    }
+    if names_equal(hit_title, query_title) {
+        return Some(TitleMatch::Exact);
+    }
+    if original_title(hit_title).is_some() != original_title(query_title).is_some() {
+        return None;
+    }
+    if distinct_version_tokens(hit_title) != distinct_version_tokens(query_title) {
+        return None;
+    }
+    let q_base = netease_base(query_title);
+    let h_base = netease_base(hit_title);
+    if let Some(qb) = &q_base
+        && (names_equal(hit_title, qb) || h_base.as_deref().is_some_and(|hb| names_equal(hb, qb)))
+    {
+        return Some(TitleMatch::Base);
+    }
+    if let Some(hb) = &h_base
+        && names_equal(hb, query_title)
+    {
+        return Some(TitleMatch::Base);
+    }
+    let qs = strip_brackets(query_title);
+    let hs = strip_brackets(hit_title);
+    names_equal(&hs, &qs).then_some(TitleMatch::Base)
+}
+
+fn split_artist_tokens(s: &str) -> Vec<String> {
+    let cleaned = s.replace('\u{a0}', " ");
+    let mut parts = vec![cleaned.as_str()];
+    for sep in [" feat. ", " ft. ", " Feat. ", " Ft. ", " x ", " X ", " with ", " and ", " & ", ", ", "/", "|", "×", "、"] {
+        parts = parts.into_iter().flat_map(|p| p.split(sep)).collect();
+    }
+    parts
+        .into_iter()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whole-string or whole-token artist match (accent-tolerant via `fold_latin`, never substring).
+/// Returns `Some(true)` on exact whole-artist equality, `Some(false)` on token overlap.
+fn artists_match(hit_artist: &str, query_artist: &str) -> Option<bool> {
+    if names_equal(hit_artist, query_artist) {
+        return Some(true);
+    }
+    let q_tokens = split_artist_tokens(query_artist);
+    let h_tokens = split_artist_tokens(hit_artist);
+    let q_first = q_tokens.first().map(String::as_str).unwrap_or_default();
+    if q_first.is_empty() || names_equal(hit_artist, "Various Artists") {
+        return None;
+    }
+    if h_tokens.iter().any(|ht| names_equal(ht, query_artist) || q_tokens.iter().any(|qt| names_equal(ht, qt))) {
+        let exact = h_tokens.len() == 1 && names_equal(&h_tokens[0], q_first);
+        return Some(exact);
+    }
+    None
+}
+
+/// A LyricsPlus v2 JSON payload: word/syllable-synced (`Word`) or line-synced (`Line`).
+fn from_lyricsplus(v: &Value, expected_title: &str, expected_artist: &str, dur_ms: i32) -> Vec<Lyrics> {
+    let Some(items) = v["lyrics"].as_array() else { return vec![] };
+    let meta = &v["metadata"];
+    let (Some(hit_title), Some(hit_artist)) = (meta["title"].as_str(), meta["artist"].as_str()) else {
+        return vec![];
+    };
+    let Some(title_match) = match_title(hit_title, expected_title) else {
+        return vec![];
+    };
+    let Some(exact_artist) = artists_match(hit_artist, expected_artist) else {
+        return vec![];
+    };
+    let meta_ms = meta["totalDuration"].as_str().map(ttml_time).unwrap_or(0);
+    // Reject mismatched remixes/edits or fallback wrong songs.
+    if dur_ms > 0 && meta_ms > 0 {
+        if dur_ms.abs_diff(meta_ms) > 8_000 {
+            return vec![];
+        }
+    } else if title_match != TitleMatch::Exact || !exact_artist {
+        return vec![];
+    }
+    let song_ms = if meta_ms > 0 { meta_ms } else { dur_ms };
+    let mut lines = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(start) = json_ms(&item["time"]) else { continue };
+        let dur = json_ms(&item["duration"]).unwrap_or(0);
+        let agent = item["element"]["singer"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let mut parts = Vec::new();
+        for syl in item["syllabus"].as_array().into_iter().flatten() {
+            let Some(p_start) = json_ms(&syl["time"]) else { continue };
+            let p_dur = json_ms(&syl["duration"]).unwrap_or(0);
+            let p_text = syl["text"].as_str().unwrap_or_default().to_owned();
+            if p_text.is_empty() {
+                continue;
+            }
+            let bg = syl["isBackground"].as_bool().unwrap_or(false);
+            parts.push(Part { start: p_start, dur: p_dur, text: p_text, bg });
+        }
+        let text = item["text"]
+            .as_str()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                let main: String = parts.iter().filter(|p| !p.bg).map(|p| p.text.as_str()).collect();
+                let base = if main.trim().is_empty() {
+                    parts.iter().map(|p| p.text.as_str()).collect()
+                } else {
+                    main
+                };
+                base.trim().to_owned()
+            });
+        if text.is_empty() || is_credit_line(&text) {
+            continue;
+        }
+        lines.push(Line { start, dur, text, parts, agent, ..Default::default() });
+    }
+    if lines.is_empty() {
+        return vec![];
+    }
+    let lines = insert_instrumentals(lines, song_ms);
+    let language = meta["language"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    let songwriters = dedup(
+        meta["songWriters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect(),
+    );
+    let provider = if derive_sync(&lines) == Sync::Word { Provider::LyricsPlusRich } else { Provider::LyricsPlusSynced };
+    Lyrics::new(provider, lines, language, songwriters).into_iter().collect()
+}
+
+/// Remove `(...)` / `[...]` tags (`"Bắc Bling (Bắc Ninh)"` -> `"Bắc Bling"`).
+fn strip_brackets(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut depth = 0usize;
+    for c in s.chars() {
+        match c {
+            '(' | '[' | '（' | '［' => depth += 1,
+            ')' | ']' | '）' | '］' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Ranked Apple Music `trackId`s from an iTunes Search `results` array matching title,
+/// artist and duration without substring collisions or version drift.
+fn itunes_match_ids(results: &Value, title: &str, artist: &str, dur_ms: u32) -> Vec<u64> {
+    if netease_norm(title).is_empty() || netease_norm(artist).is_empty() {
+        return vec![];
+    }
+    let mut picks = Vec::new();
+    for hit in results.as_array().into_iter().flatten() {
+        let Some(id) = hit["trackId"].as_u64() else { continue };
+        let Some(hit_title) = hit["trackName"].as_str() else { continue };
+        let Some(hit_artist) = hit["artistName"].as_str() else { continue };
+        let hit_dur = hit["trackTimeMillis"].as_u64().unwrap_or(0);
+        if dur_ms > 0 && hit_dur > 0 && hit_dur.abs_diff(u64::from(dur_ms)) > 6000 {
+            continue;
+        }
+        let Some(title_tier) = match_title(hit_title, title) else { continue };
+        let Some(exact_artist) = artists_match(hit_artist, artist) else { continue };
+        let exact_title = title_tier == TitleMatch::Exact;
+        if (dur_ms == 0 || hit_dur == 0) && (!exact_title || !exact_artist) {
+            continue;
+        }
+        let delta = if dur_ms > 0 && hit_dur > 0 { hit_dur.abs_diff(u64::from(dur_ms)) } else { u64::MAX / 2 };
+        picks.push((!exact_title, !exact_artist, delta, id));
+    }
+    picks.sort();
+    picks.into_iter().map(|(_, _, _, id)| id).collect()
+}
+
+/// Apple Music TTML returned in Paxsenix's `{"content": "<tt ...>"}` response.
+fn from_apple_ttml(v: &Value, dur_ms: i32) -> Vec<Lyrics> {
+    let Some(ttml) = v["content"].as_str().filter(|s| !s.trim().is_empty()) else { return vec![] };
+    let parsed = parse_ttml(ttml, dur_ms);
+    let provider = if parsed.word_synced { Provider::AppleMusicRich } else { Provider::AppleMusicSynced };
+    Lyrics::new(provider, parsed.lines, parsed.language, parsed.songwriters).into_iter().collect()
+}
+
+/// Lyrics.ovh `{"lyrics": "..."}` plain text response.
+fn from_lyrics_ovh(v: &Value) -> Vec<Lyrics> {
+    let Some(raw) = v["lyrics"].as_str() else { return vec![] };
+    let normalized = raw.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines_iter = normalized.trim().lines();
+    // Lyrics.ovh prepends "Paroles de la chanson <title> par <artist>" on some entries.
+    let first = lines_iter.clone().next().unwrap_or_default().trim();
+    if first.starts_with("Paroles de la chanson ") && first.contains(" par ") {
+        lines_iter.next();
+    }
+    let body: Vec<&str> = lines_iter.collect();
+    let cleaned = body.join("\n").trim().to_owned();
+    if cleaned.is_empty() {
+        return vec![];
+    }
+    Lyrics::new(Provider::LyricsOvhPlain, parse_plain(&cleaned), None, vec![]).filter(usable).into_iter().collect()
 }
 
 // ------------------------------------------------------------------- shared helpers
@@ -2778,5 +3242,123 @@ Two");
         assert_eq!(bl.sync, Sync::Word);
         assert!(bl.lines.iter().any(|l| l.timed_roman.len() > 3));
         assert_eq!(bl.songwriters, vec!["野田洋次郎"]);
+    }
+
+    #[test]
+    fn lyricsplus_parses_word_and_line_formats_with_backgrounds_and_duration_guard() {
+        let word = serde_json::json!({
+            "type": "Word",
+            "metadata": {
+                "title": "ngủ một mình",
+                "artist": "HIEUTHUHAI, Negav, Kewtiie",
+                "language": "vi",
+                "totalDuration": "3:01.132",
+                "songWriters": ["Trần Minh Hiếu", "Trần Minh Hiếu", "Kewtiie"]
+            },
+            "lyrics": [
+                {
+                    "time": 15750,
+                    "duration": 1448,
+                    "text": "Hey, Kewtiie (Uh)",
+                    "syllabus": [
+                        {"time": 15750, "duration": 562, "text": "Hey, "},
+                        {"time": 16569, "duration": 629, "text": "Kewtiie "},
+                        {"time": 17200, "duration": 300, "text": "(Uh)", "isBackground": true}
+                    ],
+                    "element": {"singer": "v1"}
+                },
+                {
+                    "time": 24000,
+                    "duration": 2000,
+                    "text": "Written by: Someone",
+                    "element": {"singer": "v1"}
+                },
+                {
+                    "time": 28000,
+                    "duration": 1500,
+                    "text": "Hãy ở lại",
+                    "element": {"singer": "v2"}
+                }
+            ]
+        });
+        let got = from_lyricsplus(&word, "Ngủ Một Mình", "HIEUTHUHAI", 181_000);
+        assert_eq!(got.len(), 1);
+        let l = &got[0];
+        assert_eq!(l.provider, Provider::LyricsPlusRich);
+        assert_eq!(l.sync, Sync::Word);
+        assert_eq!(l.language.as_deref(), Some("vi"));
+        assert_eq!(l.songwriters, ["Trần Minh Hiếu", "Kewtiie"]);
+        let sung_lines: Vec<&Line> = l.lines.iter().filter(|x| !x.instrumental).collect();
+        assert_eq!(sung_lines.len(), 2);
+        assert_eq!(sung_lines[0].agent.as_deref(), Some("v1"));
+        assert_eq!(sung_lines[0].parts.len(), 3);
+        assert!(sung_lines[0].parts[2].bg);
+        assert_eq!(sung_lines[1].agent.as_deref(), Some("v2"));
+        // Accent-folded artist + non-breaking space matches cleanly.
+        let line_only = serde_json::json!({
+            "type": "Line",
+            "metadata": {"title": "Cắt Đôi Nỗi Sầu", "artist": "Tang Duy Tan,\u{a0}Drum7", "language": "vi", "totalDuration": "3:02.000"},
+            "lyrics": [{"time": 6156, "duration": 4433, "text": "Cắt đôi nỗi sầu"}]
+        });
+        assert_eq!(from_lyricsplus(&line_only, "Cắt Đôi Nỗi Sầu", "Tăng Duy Tân", 182_000)[0].provider, Provider::LyricsPlusSynced);
+        // Rejects wrong-song fuzzy hits (e.g., querying "Yêu" returning "Baby Anh Yêu Em").
+        let wrong_song = serde_json::json!({
+            "type": "Line",
+            "metadata": {"title": "Baby Anh Yêu Em", "artist": "Khắc Việt", "totalDuration": "4:23.470"},
+            "lyrics": [{"time": 1000, "duration": 2000, "text": "Baby anh yêu em"}]
+        });
+        assert!(from_lyricsplus(&wrong_song, "Yêu", "Khắc Việt", 270_000).is_empty());
+        // Rejects wrong duration (> 8 s) and substring artist false positives.
+        assert!(from_lyricsplus(&line_only, "Cắt Đôi Nỗi Sầu", "Tăng Duy Tân", 170_000).is_empty());
+        assert!(from_lyricsplus(&line_only, "Cắt Đôi Nỗi Sầu", "Tan", 182_000).is_empty());
+    }
+
+    #[test]
+    fn itunes_and_lrclib_reject_wrong_versions_substring_artists_and_mismatched_titles() {
+        let results = serde_json::json!([
+            {"trackId": 100, "trackName": "Bắc Bling (Remix)", "artistName": "Hòa Minzy", "trackTimeMillis": 245000},
+            {"trackId": 101, "trackName": "Bắc Bling (Slowed)", "artistName": "Hòa Minzy", "trackTimeMillis": 245000},
+            {"trackId": 102, "trackName": "Bắc Bling (Bắc Ninh) (Prod. by Masew)", "artistName": "Hòa Minzy, NSUT Xuân Hinh & Tuấn Cry", "trackTimeMillis": 245340},
+            {"trackId": 103, "trackName": "Bắc Bling", "artistName": "Hòa Minzy", "trackTimeMillis": 245100},
+            {"trackId": 104, "trackName": "YÊU", "artistName": "Hòa Minzy", "trackTimeMillis": 266000}
+        ]);
+        // Remix (100) never matches the studio query; exact (103) wins over metadata-embellished (102).
+        assert_eq!(itunes_match_ids(&results, "Bắc Bling", "Hòa Minzy", 245000), [103, 102]);
+        assert_eq!(itunes_match_ids(&serde_json::json!([results[2]]), "Bắc Bling", "Hòa Minzy", 245000), [102]);
+        assert_eq!(itunes_match_ids(&results, "Bắc Bling (Slowed)", "Hòa Minzy", 245000), [101]);
+        // Substring artist "MIN" does NOT match "Hòa Minzy".
+        assert!(itunes_match_ids(&results, "YÊU", "MIN", 266000).is_empty());
+        // Unknown duration requires exact title & exact artist.
+        assert_eq!(itunes_match_ids(&results, "Bắc Bling", "Hòa Minzy", 0), [103]);
+        // Out-of-range duration (> 6 s) is filtered out.
+        assert!(itunes_match_ids(&results, "Bắc Bling", "Hòa Minzy", 230000).is_empty());
+
+        // LRCLib matched query rejects "Vì Yêu Cứ Đâm Đầu" & "YÊU - Disco Version", while accepting "MIN - YÊU".
+        let lrc_hits: Vec<Value> = serde_json::from_value(serde_json::json!([
+            {"trackName": "Vì Yêu Cứ Đâm Đầu", "artistName": "Min", "duration": 266.0, "syncedLyrics": "[00:01.00]wrong song"},
+            {"trackName": "YÊU - Disco Version", "artistName": "MIN", "duration": 266.0, "syncedLyrics": "[00:01.00]wrong mix"},
+            {"trackName": "MIN - YÊU", "artistName": "MIN", "duration": 266.2, "syncedLyrics": "[00:01.00]right song"}
+        ])).unwrap();
+        let got = from_lrclib_matched(&lrc_hits, "Yêu", "MIN", 266_000);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].lines.iter().find(|l| !l.instrumental).unwrap().text, "right song");
+    }
+
+    #[test]
+    fn apple_ttml_and_lyrics_ovh_parse_cleanly() {
+        let ttml = serde_json::json!({
+            "content": "<tt xmlns=\"http://www.w3.org/ns/ttml\" xml:lang=\"vi\"><body><div begin=\"1.0s\" end=\"5.0s\"><p begin=\"1.0s\" end=\"3.0s\"><span begin=\"1.0s\" end=\"2.0s\">Xin </span><span begin=\"2.0s\" end=\"3.0s\">chào</span></p></div></body></tt>"
+        });
+        let apple = from_apple_ttml(&ttml, 10_000);
+        assert_eq!(apple.len(), 1);
+        assert_eq!(apple[0].provider, Provider::AppleMusicRich);
+        assert_eq!(apple[0].lines[0].parts.len(), 2);
+
+        let ovh = serde_json::json!({"lyrics": "Paroles de la chanson Test par Artist\r\nLine one\r\nLine two\r\n"});
+        let got = from_lyrics_ovh(&ovh);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].provider, Provider::LyricsOvhPlain);
+        assert_eq!(got[0].lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Line one", "Line two"]);
+        assert!(from_lyrics_ovh(&serde_json::json!({"lyrics": "   \n  "})).is_empty());
     }
 }

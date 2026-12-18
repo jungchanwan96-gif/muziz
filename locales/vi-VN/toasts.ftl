@@ -28,24 +28,24 @@ cast-lost = Đã mất kết nối loa Chromecast
 ## plays, and with what Shazam heard.
 
 # The card's window title. Experimental: it uses an unofficial Shazam service.
-recognize-overline = Nhận diện bài hát · Thử nghiệm
+recognize-overline = Shazam · Nhận diện âm thanh hệ thống
 # The command: in the tray menu, the shortcuts, the palette, and on the search box.
-recognize-song = Nhận diện bài hát
+recognize-song = Shazam
 recognize-experimental = Thử nghiệm
-recognize-waiting = Đang chờ tiếng…
-recognize-waiting-line = Phát bài trong ứng dụng khác
-recognize-listening = Đang nghe…
-recognize-listening-line = Nghe được rồi, cứ để phát
+recognize-waiting = Đang nghe...
+recognize-waiting-line = Phát âm thanh trên máy để nhận diện
+recognize-listening = Đang nghe...
+recognize-listening-line = Đang nhận âm thanh trên máy, tiếp tục phát
 recognize-identifying = Đang nhận diện…
-recognize-identifying-line = Đang hỏi Shazam
+recognize-identifying-line = Đang dò khớp với Shazam
 recognize-no-match = Không khớp
-recognize-no-match-line = Shazam không biết bài này
+recognize-no-match-line = Shazam không nhận ra bài này
 recognize-failed = Không nhận diện được
-recognize-unsupported = Máy tính này không ghi được những gì nó phát
-recognize-headset-output = Không nghe được tai nghe. Chuyển đầu ra âm thanh sang loa rồi thử lại.
-recognize-no-device = Không có đầu ra âm thanh để nghe
-recognize-nothing-playing = Không có gì đang phát
-recognize-device-changed = Đầu ra âm thanh đã đổi. Thử lại.
+recognize-unsupported = Không thể thu âm thanh phát trên máy hoặc chưa cấp quyền
+recognize-headset-output = Không thu được từ tai nghe. Hãy chuyển đầu ra âm thanh sang loa rồi thử lại.
+recognize-no-device = Không tìm thấy đầu ra âm thanh để nghe
+recognize-nothing-playing = Không có âm thanh nào đang phát trên máy
+recognize-device-changed = Đầu ra âm thanh đã thay đổi. Hãy thử lại.
 recognize-offline = Không liên lạc được với Shazam. Kiểm tra kết nối.
 recognize-no-answer = Shazam không trả lời. Thử lại sau giây lát.
 recognize-rate-limited = Shazam cần nghỉ. Thử lại sau { $secs } giây.

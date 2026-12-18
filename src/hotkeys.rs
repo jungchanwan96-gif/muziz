@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Configurable shortcuts, including system-wide media shortcuts that work while
 //! another app has the keyboard or the window is minimized or in the tray.
 //!

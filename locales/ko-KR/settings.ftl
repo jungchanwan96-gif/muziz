@@ -13,7 +13,6 @@ settings-appearance = 모양
 settings-connections = 연결
 settings-account = 계정
 settings-general = 일반
-settings-keyboard-shortcuts = 키보드 단축키
 settings-about = 정보
 settings-content-and-ratings = 콘텐츠 및 등급
 settings-advanced = 고급
@@ -103,8 +102,6 @@ settings-ratings-hold-to-remove = 좋아요를 삭제하려면 길게 누르세�
 
 settings-sound = 소리
 settings-volume-normalization = 볼륨 정규화
-settings-logarithmic-volume = 로그 볼륨
-settings-logarithmic-volume-desc = 귀가 큰 소리를 들을 수 있도록 볼륨 슬라이더의 간격을 조정하여 조용한 레벨이 처음 몇 픽셀에 압축되지 않도록 합니다.
 settings-fade-when-pausing = 일시중지 시 소리 서서히 줄이기
 settings-fade-when-pausing-desc = 일시중지할 때 0.2초 동안 소리를 서서히 줄이고, 다시 재생할 때 원래 음량으로 복원합니다. 끄면 즉시 멈추고 재생합니다.
 settings-high-quality-audio = 고품질 오디오
@@ -142,20 +139,8 @@ settings-centre = 센터
 
 settings-equalizer = 평형 장치
 settings-equalizer-desc = 깊은 저음부터 고음까지 사운드를 형성합니다. 내가 듣는 내용만 변경됩니다. 다운로드나 Jam에 참여한 다른 사람이 듣는 내용은 변경되지 않습니다.
-settings-preset = 프리셋
 settings-custom = 커스텀
-settings-equalizer-preset = 이퀄라이저 프리셋
 # The equalizer's presets.
-settings-eq-flat = 플랫
-settings-eq-bass-boost = 저음 강조
-settings-eq-treble-boost = 고음 강조
-settings-eq-vocal = 보컬
-settings-eq-rock = 록
-settings-eq-pop = 팝
-settings-eq-electronic = 일렉트로닉
-settings-eq-acoustic = 어쿠스틱
-settings-eq-classical = 클래식
-settings-eq-late-night = 심야
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = 이퀄라이저 밴드 베이스 중음 고음 주파수
 settings-prevent-clipping = 클리핑 방지
@@ -546,35 +531,12 @@ settings-esc = Esc
 
 ## Updates
 
-settings-updates = 업데이트
-settings-updates-dev-build = 업데이트는 설치된 앱이나 휴대용 앱(개발 빌드)에서만 작동합니다.
-settings-checking-for-updates = 업데이트 확인 중…
-settings-up-to-date = 최신 버전({ $version })을 사용하고 있습니다.
-settings-update-downloading = { $version } 다운로드 중… { $percent }%
-settings-update-ready = 버전 { $version }가 준비되었습니다. ytm-rs를 닫으면 설치됩니다.
-settings-update-available = 버전 { $version }가 나왔습니다. { $step }
-settings-update-failed = 업데이트를 확인할 수 없습니다: { $error }
-settings-update-rate-limited = GitHub이 이 네트워크의 업데이트 확인을 제한하고 있습니다. { $minutes }분 후에 다시 시도하세요.
-settings-version = 버전 { $version }.
-settings-automatic-updates-desc-packaged = 새 버전을 확인하고 버전이 나오면 알려주세요.
-settings-automatic-updates-desc = 백그라운드에서 새 버전을 다운로드하고 앱을 닫을 때 설치하세요.
-settings-automatic-updates = 자동 업데이트
-settings-update-channel = 채널 업데이트
-settings-nightly = 야간
-settings-stable = 안정적인
 settings-status = 상태
-settings-restart-to-update = 업데이트하려면 다시 시작하세요.
 settings-download = 다운로드
-settings-check-now = 지금 확인하세요
-settings-another-copy = 또 다른 사본
-settings-another-copy-desc = ytm-rs는 { $kind }에서도 설치됩니다. 해당 복사본을 제거하려면 { $cmd }를 실행하세요.
 # { $kind } above, for the copy from the .deb, the .rpm or the Arch package (install.sh stays as it is).
 settings-another-copy-deb = .deb 패키지
 settings-another-copy-arch = Arch 패키지
 settings-another-copy-rpm = .rpm 패키지
-settings-whats-new = 새로운 소식
-settings-whats-new-in = { $version }의 새로운 기능
-
 ## About
 
 settings-about-tagline = 빠른 기본 YouTube Music 클라이언트.
@@ -590,5 +552,3 @@ settings-about-background-credit = Kawarp 포트, MIT © Better Lyrics
 settings-fonts-and-icons = 글꼴 및 아이콘
 settings-about-fonts-credit = Inter, DM Sans, Google Sans Flex, Figtree, Instrument Sans(SIL OFL 1.1) • Lucide(ISC)
 # { $shown } is { $count } written with its thousands separators.
-settings-downloads-and-counting = 현재까지 다운로드 { $shown }회
-settings-counting-downloads = 다운로드 횟수를 계산하는 중…

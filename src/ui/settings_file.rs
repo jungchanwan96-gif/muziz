@@ -19,9 +19,9 @@ pub const MAX_BYTES: u64 = 1 << 20;
 pub const KEYS: &[&str] = &[
     // Playback
     "autoplay", "smart_shuffle", "shuffle_unplayed_albums", "normalize", "log_volume", "volume_step", "pause_fade", "skip_silence",
-    "pick_up_queue", "resume_on_open", "keep_screen_on", "high_quality", "backup_stream", "play_songs", "show_video", "video_quality",
+    "pick_up_queue", "resume_on_open", "keep_screen_on", "exclusive_audio", "high_quality", "backup_stream", "play_songs", "show_video", "video_quality",
     "video_fill", "ambient_light", "animated_covers", "sponsorblock", "gapless", "crossfade", "crossfade_secs", "crossfade_style",
-    "crossfade_skips", "eq", "eq_gains", "eq_no_clip", "crossfeed", "mono", "balance", "tempo", "keep_pitch", "reverb_room",
+    "crossfade_skips", "eq", "eq_gains", "eq_no_clip", "crossfeed", "mono", "balance", "spatial_audio", "spatial_mode", "tempo", "keep_pitch", "reverb_room",
     // Content
     "hide_search_videos", "hide_explicit", "podcasts", "comments", "restricted_mode", "content_language", "content_country",
     "hidden_home_sections", "start_page", "youtube_links",
@@ -33,16 +33,16 @@ pub const KEYS: &[&str] = &[
     // Look
     "language", "appearance", "custom_accent", "theme", "font", "accent_controls", "anim_bg", "bg_speed", "bg_brightness",
     "anim_speed", "flat_bg", "flat_color", "glass_on", "classic_titlebar", "reactive_bg", "visualizer", "dim_bright",
-    "smooth_scroll", "rubber_band", "seek_knob_always", "centered_search_bar", "time_left", "sidebar_collapsed", "np_art",
+    "smooth_scroll", "rubber_band", "seek_knob_always", "centered_search_bar", "mascot_enabled", "time_left", "sidebar_collapsed", "np_art",
     // Lyrics
     "show_roman", "show_trans", "quick_lyric_scroll", "lyrics_full_rate", "lyric_providers", "lyric_lang", "lyric_offset",
     "lyric_trim_word", "lyric_trim_line", "lyric_scale", "lyric_weight", "lyric_deco_scale", "lyric_look",
     // Window, mini player, tray
     "close_to_tray", "tray_click_plays", "song_notifications", "media_controls", "auto_mini_on_focus_loss", "mini_pinned",
-    "mini_all_spaces", "mini_lyrics", "mini_lyrics_autohide", "mini_swipe_to_corner", "mini_cover_bg", "mini_pill_extended", "mini_cover_blur",
+    "mini_all_spaces", "mini_card", "mini_lyrics", "mini_lyrics_autohide", "mini_swipe_to_corner", "mini_cover_bg", "mini_pill_extended", "mini_cover_blur",
     "mini_cover_opacity", "mini_pill_opacity",
-    // Updates and Discord
-    "auto_update", "update_channel", "discord_enabled", "discord",
+    // Discord
+    "discord_enabled", "discord",
 ];
 
 /// The preferences saved as a number. The rest are saved as 1 or 0, apart from
@@ -54,9 +54,9 @@ const NUMBERS: &[&str] = &[
 ];
 /// The preferences saved as a word or a short line of text.
 const TEXT: &[&str] = &[
-    "normalize", "crossfade_style", "crossfeed", "reverb_room", "content_language", "content_country", "start_page", "download_lyrics",
+    "normalize", "crossfade_style", "crossfeed", "spatial_mode", "reverb_room", "content_language", "content_country", "start_page", "download_lyrics",
     "download_format", "language", "appearance", "custom_accent", "theme", "font", "lyric_providers", "lyric_lang", "lyric_weight",
-    "lyric_look", "update_channel",
+    "lyric_look",
 ];
 /// No text preference comes close to this long.
 const MAX_TEXT: usize = 1000;
@@ -139,7 +139,7 @@ impl App {
     pub(super) fn pick_settings_export(&self, ctx: &egui::Context) {
         let (slot, ctx) = (self.settings_file.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let dialog = rfd::FileDialog::new().set_title(crate::tr!("settings-export-settings-title")).set_file_name("ytm-rs settings.json").add_filter("JSON", &["json"]);
+            let dialog = rfd::FileDialog::new().set_title(crate::tr!("settings-export-settings-title")).set_file_name("Muziz settings.json").add_filter("JSON", &["json"]);
             if let Some(path) = super::picking(|| dialog.save_file()) {
                 *slot.lock().unwrap() = Some(Picked::Export(path));
                 ctx.request_repaint();
@@ -198,7 +198,7 @@ impl App {
 /// have saved fails the whole file.
 pub fn parse(text: &str) -> Result<BTreeMap<String, String>, Bad> {
     let file: File = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| Bad::NotSettings)?;
-    if file.app != APP {
+    if file.app != APP && file.app != "Muziz settings" {
         return Err(Bad::NotSettings);
     }
     if file.version > VERSION {

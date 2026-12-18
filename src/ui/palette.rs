@@ -55,6 +55,7 @@ enum Act {
     Jam,
     NewPlaylist,
     Recognize,
+    Spatial,
 }
 
 /// Listed in this order when nothing ranks one above another.
@@ -93,26 +94,23 @@ struct Entry {
 /// Settings' categories and sections, by their titles. One named as its category opens
 /// that; any other is looked for with Settings' own search.
 /// As Settings titles them, in this run's language: a search for one finds it there.
-fn sections() -> [(&'static str, SettingsTab); 30] {
+fn sections() -> [(&'static str, SettingsTab); 23] {
     use SettingsTab::*;
-    let mut all = [("", Account); 30];
+    let mut all = [("", Account); 23];
     // Each category as itself, then the sections that aren't named as theirs.
     for (slot, tab) in all.iter_mut().zip(SettingsTab::ALL) {
         *slot = (tab.label(), tab);
     }
-    all[18..].copy_from_slice(&[
+    all[14..].copy_from_slice(&[
         (tr!("settings-playback-speed"), Playback),
         (tr!("settings-lyrics-timing"), Lyrics),
         (tr!("settings-lyrics-sources"), Lyrics),
         (tr!("settings-content"), Content),
         (tr!("settings-song-ratings"), Content),
-        (tr!("settings-colours"), Themes),
         (crate::tr!("transfer-import"), Connections),
         (tr!("settings-window"), General),
-        (crate::tr!("extra-system-shortcuts"), Shortcuts),
         (tr!("settings-network"), Advanced),
         (tr!("settings-storage"), Advanced),
-        (tr!("settings-updates"), About),
     ]);
     all
 }
@@ -214,7 +212,9 @@ fn entries(app: &App) -> Vec<Entry> {
         (true, false) => crate::tr!("jam-leave"),
     };
     add(Group::Actions, act(Act::Jam), jam, "", icon::USERS);
-    add(Group::Actions, act(Act::Recognize), crate::tr!("recognize-song"), crate::tr!("recognize-experimental"), icon::HEADPHONES);
+    add(Group::Actions, act(Act::Recognize), crate::tr!("recognize-song"), crate::tr!("recognize-experimental"), icon::MIC_VOCAL);
+    let spatial_label = if app.spatial.enabled && !app.stereo.mono { crate::tr!("player-spatial-on", mode = app.spatial.mode.label()) } else { crate::tr!("player-spatial-off").to_owned() };
+    add(Group::Actions, act(Act::Spatial), &spatial_label, "", icon::HEADPHONES);
     if app.logged_in {
         add(Group::Actions, act(Act::NewPlaylist), crate::tr!("ui-new-playlist"), "", icon::LIST_PLUS);
     }
@@ -501,6 +501,7 @@ fn run_command(app: &mut App, ctx: &egui::Context, cmd: Command) {
             }
             Act::NewPlaylist => app.actions.push(Action::NewPlaylist(Vec::new())),
             Act::Recognize => super::recognize::start(app),
+            Act::Spatial => app.toggle_spatial(),
         },
     }
 }

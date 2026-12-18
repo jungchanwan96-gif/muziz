@@ -6,7 +6,7 @@
 //! segments aren't. The segments are the buffer's blocks (`stream::Shared::segmented`),
 //! and this reads their frames in order and decodes them with Symphonia's AAC decoder.
 
-mod transport;
+pub(crate) mod transport;
 
 pub(crate) use transport::unpack_audio;
 

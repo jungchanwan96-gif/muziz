@@ -1,7 +1,5 @@
 ### App interface.
 
-window-update-ready = Update ready
-
 ui-off = Off
 ui-none = None
 ui-normal = Normal
@@ -29,25 +27,7 @@ window-tray-show = Show YT Music
 window-quit = Quit
 window-startup-error-title = YT Music couldn't open
 window-startup-error-log = Details were written to { $path }.
-window-update-available = Update available
-window-release-available = ytm-rs { $version } is out
-window-update-to = Restart to update to ytm-rs { $version }
-window-release-notes-github = Full release notes on GitHub
-window-current-version = The version you're running.
-window-loading-notes = Loading release notes…
-window-later = Later
-window-updated = Updated to { $version }
-window-what-changed = Here's what changed.
 # Last in the card shown after updating, for the changes it leaves out.
-window-more-changes = { $count ->
-    [one] + { $count } more change
-   *[other] + { $count } more changes
-}
-window-dismiss = Dismiss
-window-all-notes = See all notes
-window-got-it = Got it
-window-installed-when-closed = Version { $version } is ready. It installs when you close the app.
-window-notes-status = You’re on { $version }. { $step }
 window-package-instructions = Download the new package and install it with sudo pacman -U.
 window-package-download = Download the new .deb and open it to install it over this one.
 window-package-rpm = Download the new .rpm and install it over this one, with sudo dnf install on Fedora or sudo zypper install --oldpackage --allow-unsigned-rpm on openSUSE.

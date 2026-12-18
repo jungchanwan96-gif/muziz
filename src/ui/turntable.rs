@@ -1,0 +1,1077 @@
+//! Interactive Vinyl Turntable & Tilted Album Sleeve for the large Now Playing screen
+//! (Figma node `4134:3146`), reusing the random Figma vinyl disc collection (`vinyl-d1`..`d14`)
+//! and synchronized directly with Mini View's 4 random track-change animations (`app.track_switch_pose`)
+//! plus a 2-state animated metallic tonearm (playing <-> parked) with needle-drop micro-spark.
+
+use std::f32::consts::TAU;
+
+use egui::{Color32, Pos2, Rect, Sense, TextureOptions, Ui, Vec2, pos2, vec2};
+
+use crate::model::Thumb;
+use crate::theme::{self, icon};
+
+use super::vinyl::{self, VinylRenderFx};
+use super::{App, widgets};
+
+const CHASSIS_BYTES: &[u8] = include_bytes!("../../assets/turntable/chassis.png");
+const TONEARM_BYTES: &[u8] = include_bytes!("../../assets/turntable/tonearm.png");
+
+/// Aspect ratio of `chassis.png` (2x Retina export of Figma `4134:3161`, `1502 x 1230` = `751 x 615`).
+pub const CHASSIS_ASPECT: f32 = 751.0 / 615.0;
+
+/// Normalized coordinates inside the turntable chassis rectangle (measured directly from Figma).
+const PLATTER_CENTER_UV: (f32, f32) = (0.4032, 0.5128);
+const PLATTER_RADIUS_W: f32 = 0.3498;
+const GIMBAL_PIVOT_UV: (f32, f32) = (0.8538, 0.2393);
+const ARM_SIZE_REL: (f32, f32) = (0.1046, 0.8942);
+const ARM_PIVOT_UV: (f32, f32) = (0.5105, 0.2222);
+const PLAY_PAD_UV: (f32, f32) = (0.0814, 0.8964);
+const PREV_BTN_UV: (f32, f32) = (0.7450, 0.8964);
+const NEXT_BTN_UV: (f32, f32) = (0.9285, 0.8964);
+const MINI_BADGE_UV: (f32, f32) = (0.9361, 0.4284);
+const SLEEVE_REST_ROLL_DEG: f32 = 10.0;
+const ARM_PLAY_START_DEG: f32 = 27.0;
+const ARM_PLAY_END_DEG: f32 = 35.5;
+/// Steady vinyl platter angular velocity while playing (rad/s) — relaxed 50% slower spin.
+pub const VINYL_SPIN_RAD_PER_SEC: f32 = 0.725;
+
+#[derive(Clone, Debug, Default)]
+struct TurntableRuntime {
+    last_time: f64,
+    angle: f32,
+    angular_vel: f32,
+    arm_angle_deg: f32,
+    arm_lift: f32,
+    living_phase: f32,
+    living_level: f32,
+    shadow_col: Option<Color32>,
+    initialized: bool,
+}
+
+/// Center-crop any aspect ratio (e.g. Apple Music `3:4` tall Motion Artwork or `1:1` square)
+/// to a clean square UV rectangle without stretching.
+pub(super) fn clip_square_uv(tex: &egui::TextureHandle) -> Rect {
+    let [w, h] = tex.size();
+    if w == 0 || h == 0 {
+        return Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    }
+    let (wf, hf) = (w as f32, h as f32);
+    if wf > hf * 1.02 {
+        let side = hf / wf;
+        let m = (1.0 - side) * 0.5;
+        Rect::from_min_max(pos2(m, 0.0), pos2(1.0 - m, 1.0))
+    } else if hf > wf * 1.02 {
+        let side = wf / hf;
+        let m = (1.0 - side) * 0.5;
+        Rect::from_min_max(pos2(0.0, m), pos2(1.0, 1.0 - m))
+    } else {
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))
+    }
+}
+
+/// Cinematic Ken Burns living-poster UV transform: gentle breathing zoom (`~1.03x..1.085x`)
+/// combined with a slow figure-8 Lissajous micro-pan strictly clamped inside `base_uv`.
+pub(super) fn living_cover_uv(base_uv: Rect, phase: f32, amount: f32) -> Rect {
+    let amt = amount.clamp(0.0, 1.0);
+    if amt <= 0.001 {
+        return base_uv;
+    }
+    let zoom = 1.0 + (0.056 + 0.028 * (phase * 0.27).sin()) * amt;
+    let span_x = base_uv.width() / zoom;
+    let span_y = base_uv.height() / zoom;
+    let max_dx = ((base_uv.width() - span_x) * 0.45).max(0.0);
+    let max_dy = ((base_uv.height() - span_y) * 0.45).max(0.0);
+    let cx = base_uv.center().x + (phase * 0.19).sin() * max_dx;
+    let cy = base_uv.center().y + (phase * 0.14 + 0.7).cos() * max_dy;
+    let min_x = (cx - span_x * 0.5).clamp(base_uv.left(), (base_uv.right() - span_x).max(base_uv.left()));
+    let min_y = (cy - span_y * 0.5).clamp(base_uv.top(), (base_uv.bottom() - span_y).max(base_uv.top()));
+    Rect::from_min_size(pos2(min_x, min_y), vec2(span_x, span_y))
+}
+
+/// Slow diagonal studio-foil sheen position (normalized `0..1`) and opacity (`0..0.24`)
+/// for the Living Cover fallback when no Apple Music Motion Artwork clip is active.
+pub(super) fn living_sheen_center(phase: f32, beat_energy: f32) -> (Vec2, f32) {
+    // Sweeps cleanly across the cover over ~5s, then rests ~6s before the next gentle sweep.
+    let cycle = (phase * 0.090).rem_euclid(1.0);
+    let u = (cycle / 0.46).clamp(0.0, 1.0);
+    let env = if cycle < 0.46 {
+        (u * std::f32::consts::PI).sin().powf(1.3)
+    } else {
+        0.0
+    };
+    let x = -0.15 + 1.30 * u;
+    let y = 0.22 + 0.56 * u + 0.08 * (phase * 0.35).sin();
+    let alpha = env * (0.16 + 0.10 * beat_energy.clamp(0.0, 1.0));
+    (vec2(x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)), alpha)
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+fn ease_in_out_cubic(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) * 0.5 }
+}
+
+/// Evaluate tonearm swing, lift, and needle-drop micro-spark synchronized to Mini View's
+/// normalized track-switch progress `u` (`0.0..=1.0`).
+pub fn tonearm_for_switch(u: f32, start_arm_deg: f32, target_arm_deg: f32, playing: bool) -> (f32, f32, f32) {
+    let u = u.clamp(0.0, 1.0);
+    if u < 0.68 {
+        let p_out = ease_out_cubic((u / 0.24).clamp(0.0, 1.0));
+        let lift = ease_out_cubic((u / 0.14).clamp(0.0, 1.0));
+        (start_arm_deg * (1.0 - p_out), lift, 0.0)
+    } else if playing {
+        let p_in = ease_in_out_cubic(((u - 0.68) / 0.24).clamp(0.0, 1.0));
+        let p_drop = ease_out_cubic(((u - 0.84) / 0.14).clamp(0.0, 1.0));
+        let spark = if (0.84..=1.0).contains(&u) {
+            (((u - 0.84) / 0.16) * std::f32::consts::PI).sin().powf(1.1)
+        } else {
+            0.0
+        };
+        (target_arm_deg * p_in, 1.0 - p_drop, spark)
+    } else {
+        let p_drop = ease_out_cubic(((u - 0.68) / 0.22).clamp(0.0, 1.0));
+        (0.0, 1.0 - p_drop, 0.0)
+    }
+}
+
+fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
+    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    Some(egui::ColorImage::from_rgba_unmultiplied([w, h], img.as_raw()))
+}
+
+fn cached_texture(ctx: &egui::Context, key: &'static str, bytes: &[u8]) -> Option<egui::TextureHandle> {
+    let id = egui::Id::unique(key);
+    if let Some(tex) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(tex);
+    }
+    let img = decode_png(bytes)?;
+    let tex = ctx.load_texture(key, img, TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    Some(tex)
+}
+
+/// Paint a textured rectangle rotated around `anchor` (which maps to `pivot_uv` inside the texture)
+/// with GPU-accelerated vertex transforms and optional uniform `scale`.
+#[allow(clippy::too_many_arguments)]
+fn paint_rotated_pivoted_image(
+    painter: &egui::Painter,
+    tex_id: egui::TextureId,
+    anchor: Pos2,
+    size: Vec2,
+    pivot_uv: (f32, f32),
+    angle_rad: f32,
+    scale: f32,
+    tint: Color32,
+) {
+    if tint.a() == 0 {
+        return;
+    }
+    let w = size.x * scale;
+    let h = size.y * scale;
+    let px = w * pivot_uv.0;
+    let py = h * pivot_uv.1;
+    let (sin_a, cos_a) = angle_rad.sin_cos();
+    let xform = |lx: f32, ly: f32| -> Pos2 {
+        pos2(anchor.x + lx * cos_a - ly * sin_a, anchor.y + lx * sin_a + ly * cos_a)
+    };
+    let corners = [
+        (xform(-px, -py), pos2(0.0, 0.0)),
+        (xform(w - px, -py), pos2(1.0, 0.0)),
+        (xform(w - px, h - py), pos2(1.0, 1.0)),
+        (xform(-px, h - py), pos2(0.0, 1.0)),
+    ];
+    let mut mesh = egui::Mesh::with_texture(tex_id);
+    for (pos, uv) in corners {
+        mesh.vertices.push(egui::epaint::Vertex { pos, uv, color: tint });
+    }
+    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Compute the screen-space position of the stylus tip for a given tonearm angle.
+fn stylus_tip_pos(chassis: Rect, angle_rad: f32, scale: f32) -> Pos2 {
+    let pivot = pos2(
+        chassis.left() + chassis.width() * GIMBAL_PIVOT_UV.0,
+        chassis.top() + chassis.height() * GIMBAL_PIVOT_UV.1,
+    );
+    let arm_w = chassis.width() * ARM_SIZE_REL.0 * scale;
+    let arm_h = chassis.height() * ARM_SIZE_REL.1 * scale;
+    let lx = arm_w * (0.18 - ARM_PIVOT_UV.0);
+    let ly = arm_h * (0.97 - ARM_PIVOT_UV.1);
+    let (sin_a, cos_a) = angle_rad.sin_cos();
+    pos2(pivot.x + lx * cos_a - ly * sin_a, pivot.y + lx * sin_a + ly * cos_a)
+}
+
+/// Paint a crisp radial white/cyan micro-spark glow at the stylus needle contact point.
+fn paint_needle_spark(painter: &egui::Painter, tip: Pos2, strength: f32, scale_k: f32) {
+    let s = strength.clamp(0.0, 1.0);
+    if s <= 0.01 {
+        return;
+    }
+    let cyan = Color32::from_rgb(130, 232, 255);
+    let outer_r = 22.0 * scale_k * (0.7 + 0.5 * s);
+    let inner_r = 7.0 * scale_k * (0.8 + 0.3 * s);
+    for (r, col, a) in [
+        (outer_r, cyan, 0.42 * s),
+        (inner_r * 1.6, cyan, 0.55 * s),
+        (inner_r, Color32::WHITE, 0.92 * s),
+    ] {
+        let mut m = egui::Mesh::default();
+        let steps = 28usize;
+        m.colored_vertex(tip, col.gamma_multiply(a));
+        for i in 0..=steps {
+            let th = TAU * i as f32 / steps as f32;
+            m.colored_vertex(tip + vec2(th.cos(), th.sin()) * r, Color32::TRANSPARENT);
+            if i > 0 {
+                m.add_triangle(0, i as u32, (i + 1) as u32);
+            }
+        }
+        painter.add(egui::Shape::mesh(m));
+    }
+    let ray = 14.0 * scale_k * s;
+    let stroke = egui::Stroke::new(1.35 * scale_k, Color32::WHITE.gamma_multiply(0.88 * s));
+    painter.line_segment([tip - vec2(ray, 0.0), tip + vec2(ray, 0.0)], stroke);
+    painter.line_segment([tip - vec2(0.0, ray), tip + vec2(0.0, ray)], stroke);
+}
+
+/// Derive a soft, atmospheric dominant shadow color from the poster's palette so the turntable's
+/// inner shadow melts gently into the dynamic background without creating a harsh dark border.
+pub fn chassis_inner_shadow_color(palette: crate::art::MiniBgPalette) -> Color32 {
+    let d = palette.deep_dark;
+    let p = palette.primary_vibrant;
+    let s = palette.secondary_soft;
+    // Blend `deep_dark` with softened slices of `primary_vibrant` and `secondary_soft` so the
+    // inner shadow carries the dominant dynamic backdrop tone smoothly rather than harsh black.
+    let mut r = d.r() as f32 * 0.42 + (p.r() as f32 * 0.50) * 0.36 + (s.r() as f32 * 0.42) * 0.22;
+    let mut g = d.g() as f32 * 0.42 + (p.g() as f32 * 0.50) * 0.36 + (s.g() as f32 * 0.42) * 0.22;
+    let mut b = d.b() as f32 * 0.42 + (p.b() as f32 * 0.50) * 0.36 + (s.b() as f32 * 0.42) * 0.22;
+    let lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+    if lum > 0.28 {
+        let k = 0.28 / lum;
+        r *= k;
+        g *= k;
+        b *= k;
+    }
+    Color32::from_rgb(r.round().clamp(0.0, 255.0) as u8, g.round().clamp(0.0, 255.0) as u8, b.round().clamp(0.0, 255.0) as u8)
+}
+
+/// Paint a smooth multi-ring rounded-rectangle inner shadow along the turntable chassis perimeter,
+/// tinted by the poster's dominant dynamic tone to blend softly with the background.
+fn paint_chassis_inner_shadow(painter: &egui::Painter, rect: Rect, radius: f32, depth: f32, color: Color32, peak_alpha: f32) {
+    let a = peak_alpha.clamp(0.0, 1.0);
+    if a <= 0.005 || depth <= 1.0 {
+        return;
+    }
+    use std::f32::consts::FRAC_PI_2;
+    const ARC: usize = 8;
+    const RINGS: usize = 18;
+
+    let half = (rect.size() * 0.5).max(vec2(1.0, 1.0));
+    let max_depth = depth.min(half.x.min(half.y) * 0.48);
+    let r_outer = radius.clamp(2.0, half.x.min(half.y));
+    let corners = [vec2(1.0, 1.0), vec2(-1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, -1.0)];
+
+    // Sample `N` points per rounded perimeter ring (same topology across all rings for clean quads).
+    let pts_per_ring = 4 * (ARC + 1);
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(RINGS * pts_per_ring);
+    mesh.indices.reserve((RINGS - 1) * pts_per_ring * 6);
+
+    for ring in 0..RINGS {
+        let t = ring as f32 / (RINGS - 1) as f32;
+        let inset = max_depth * t;
+        let rx = (half.x - inset).max(1.0);
+        let ry = (half.y - inset).max(1.0);
+        let rr = (r_outer - inset).clamp(2.0, rx.min(ry));
+        // Wide, feathery Gaussian-like falloff so the shadow dissolves gently without any harsh rim.
+        let fade = (1.0 - t).powf(2.65);
+        let col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (255.0 * a * fade).round() as u8);
+        for (i, corner) in corners.iter().enumerate() {
+            let c = rect.center() + vec2(corner.x * (rx - rr), corner.y * (ry - rr));
+            let start = i as f32 * FRAC_PI_2;
+            for step in 0..=ARC {
+                let n = Vec2::angled(start + FRAC_PI_2 * step as f32 / ARC as f32);
+                mesh.colored_vertex(c + n * rr, col);
+            }
+        }
+    }
+
+    for ring in 0..(RINGS - 1) {
+        let row0 = ring * pts_per_ring;
+        let row1 = (ring + 1) * pts_per_ring;
+        for i in 0..pts_per_ring {
+            let next = (i + 1) % pts_per_ring;
+            mesh.add_triangle((row0 + i) as u32, (row1 + i) as u32, (row0 + next) as u32);
+            mesh.add_triangle((row0 + next) as u32, (row1 + i) as u32, (row1 + next) as u32);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Paint a smooth, wide-feathered Gaussian drop shadow that matches the exact `roll` (Z rotation),
+/// 3D `tilt`, and `scale` of the tilted album sleeve — zero un-rotated protruding corners.
+#[allow(clippy::too_many_arguments)]
+fn paint_rotated_sleeve_shadow(
+    painter: &egui::Painter,
+    rect: Rect,
+    offset: Vec2,
+    roll: f32,
+    tilt: Vec2,
+    scale: f32,
+    persp: f32,
+    blur: f32,
+    peak_alpha: f32,
+) {
+    let a = peak_alpha.clamp(0.0, 0.65);
+    if a <= 0.005 || blur <= 1.0 {
+        return;
+    }
+    use std::f32::consts::FRAC_PI_2;
+    let (sin_x, cos_x) = tilt.y.sin_cos();
+    let (sin_y, cos_y) = tilt.x.sin_cos();
+    let (sin_z, cos_z) = roll.sin_cos();
+    let half = (rect.size() * 0.5).max(vec2(1.0, 1.0));
+    let draw_half = (half * scale).max(vec2(1.0, 1.0));
+    let project = |p: Vec2| {
+        let (x, y) = (p.x / half.x, p.y / half.y);
+        let depth = x * sin_y + y * sin_x * cos_y;
+        let px_3 = x * cos_y - y * sin_x * sin_y;
+        let py_3 = y * cos_x;
+        let rx = px_3 * cos_z - py_3 * sin_z;
+        let ry = px_3 * sin_z + py_3 * cos_z;
+        rect.center() + offset + vec2(rx * draw_half.x, ry * draw_half.y) / (1.0 - depth * persp)
+    };
+
+    // Build a smooth rounded-corner outline in local coordinates around (0, 0).
+    let rx = 8.0_f32.min(half.x.min(half.y) * 0.25);
+    let corners = [vec2(1.0, 1.0), vec2(-1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, -1.0)];
+    let mut outline: Vec<(Vec2, Vec2)> = Vec::with_capacity(48);
+    const ARC: usize = 6;
+    for (i, corner) in corners.iter().enumerate() {
+        let c = vec2(corner.x * (half.x - rx), corner.y * (half.y - rx));
+        let start = i as f32 * FRAC_PI_2;
+        for step in 0..=ARC {
+            let n = Vec2::angled(start + FRAC_PI_2 * step as f32 / ARC as f32);
+            let pt = c + n * rx;
+            if outline.last().is_none_or(|(p, _)| (*p - pt).length_sq() > 0.25) {
+                outline.push((pt, n));
+            }
+        }
+    }
+    if outline.len() > 2 && (outline[outline.len() - 1].0 - outline[0].0).length_sq() <= 0.25 {
+        outline.pop();
+    }
+    let n = outline.len();
+    if n < 4 {
+        return;
+    }
+
+    // Multi-ring soft Gaussian falloff fading cleanly into the background.
+    // For inward rings (`expand < 0`), scale radially toward `(0, 0)` instead of offsetting
+    // along corner normals — offsetting inward past the corner radius `rx` would invert the
+    // corner arcs and fold triangles into a dark X across the sleeve.
+    const RINGS: usize = 10;
+    let inset = (blur * 0.30).min(half.x.min(half.y) * 0.35);
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(1 + n * RINGS);
+    mesh.indices.reserve(n * (3 + (RINGS - 1) * 6));
+    mesh.colored_vertex(project(Vec2::ZERO), Color32::from_black_alpha((255.0 * a) as u8));
+    for ring in 0..RINGS {
+        let t = ring as f32 / (RINGS - 1) as f32;
+        let expand = egui::lerp(-inset..=blur, t);
+        let fade = if t <= 0.10 { 1.0 } else { (1.0 - (t - 0.10) / 0.90).powf(2.6) };
+        let col = Color32::from_black_alpha((255.0 * a * fade) as u8);
+        if expand >= 0.0 {
+            for &(p, normal) in &outline {
+                mesh.colored_vertex(project(p + normal * expand), col);
+            }
+        } else {
+            let sx = ((half.x + expand) / half.x).clamp(0.05, 1.0);
+            let sy = ((half.y + expand) / half.y).clamp(0.05, 1.0);
+            for &(p, _) in &outline {
+                mesh.colored_vertex(project(vec2(p.x * sx, p.y * sy)), col);
+            }
+        }
+    }
+    for i in 0..n {
+        let next = (i + 1) % n;
+        mesh.add_triangle(0, (1 + i) as u32, (1 + next) as u32);
+    }
+    for ring in 0..(RINGS - 1) {
+        let row0 = 1 + ring * n;
+        let row1 = 1 + (ring + 1) * n;
+        for i in 0..n {
+            let next = (i + 1) % n;
+            mesh.add_triangle((row0 + i) as u32, (row1 + i) as u32, (row0 + next) as u32);
+            mesh.add_triangle((row0 + next) as u32, (row1 + i) as u32, (row1 + next) as u32);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Paint a tilted square album sleeve with soft rotated Gaussian shadow, crisp thin white rim,
+/// 3D perspective tilt, Apple Music Motion Artwork (`clip`), and Cinematic Living Cover fallback.
+#[allow(clippy::too_many_arguments)]
+fn paint_sleeve(
+    ui: &Ui,
+    base_rect: Rect,
+    thumbs: &[Thumb],
+    clip: Option<&(egui::TextureHandle, f32)>,
+    living_phase: f32,
+    living_amount: f32,
+    beat_energy: f32,
+    offset: Vec2,
+    roll_deg: f32,
+    tilt: Vec2,
+    scale: f32,
+    persp: f32,
+    shade: f32,
+    alpha: f32,
+    px: u32,
+) {
+    if alpha <= 0.01 {
+        return;
+    }
+    let roll = roll_deg.to_radians();
+    let facing = tilt.x.cos().abs();
+    // Soft, wide-blurred rotated shadow that matches the sleeve's exact tilt angle and blends into the backdrop.
+    paint_rotated_sleeve_shadow(
+        ui.painter(),
+        base_rect,
+        offset + vec2(10.0, 16.0),
+        roll,
+        tilt,
+        scale,
+        persp,
+        46.0,
+        0.30 * alpha * facing,
+    );
+    let ready = crate::model::pick_thumb(thumbs, px.min(720)).and_then(|t| {
+        let url = widgets::steady_url(ui.ctx(), &t.url, px.min(720));
+        let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url.as_str()).load_for_size(ui.ctx(), base_rect.size()) else {
+            return None;
+        };
+        Some((texture.id, t.square_uv()))
+    });
+    let gray = (255.0 * shade.clamp(0.2, 1.0)).round() as u8;
+    let tint = Color32::from_gray(gray).gamma_multiply(alpha);
+    let clip_alpha = clip.map_or(0.0, |(_, a)| *a).clamp(0.0, 1.0);
+    let fallback_amt = if theme::anim_off() { 0.0 } else { living_amount * (1.0 - clip_alpha) };
+
+    if clip_alpha < 0.99 {
+        match ready {
+            Some((tex_id, base_uv)) => {
+                let uv = living_cover_uv(base_uv, living_phase, fallback_amt);
+                widgets::paint_projected_texture(ui, base_rect, 4.0, tex_id, uv, offset, roll, tilt, scale, persp, tint);
+            }
+            None => {
+                widgets::paint_projected_tint(ui, base_rect, 4.0, offset, roll, tilt, scale, persp, theme::glass_panel(0.14 * alpha));
+            }
+        }
+    }
+    // Layer 1: Official Apple Music Motion Artwork looping video right on the tilted vinyl sleeve.
+    if let Some((clip_tex, ca)) = clip
+        && *ca > 0.01
+    {
+        let uv = clip_square_uv(clip_tex);
+        widgets::paint_projected_texture(
+            ui,
+            base_rect,
+            4.0,
+            clip_tex.id(),
+            uv,
+            offset,
+            roll,
+            tilt,
+            scale,
+            persp,
+            tint.gamma_multiply(*ca),
+        );
+    }
+    // Layer 2: Subtle diagonal studio-foil sheen while in Living Cover fallback mode.
+    if fallback_amt > 0.02 {
+        let (sheen_pos, sheen_a) = living_sheen_center(living_phase, beat_energy);
+        let eff_sheen = sheen_a * fallback_amt * alpha;
+        if eff_sheen > 0.008 {
+            widgets::paint_projected_radial_glare(
+                ui,
+                base_rect,
+                4.0,
+                offset,
+                roll,
+                tilt,
+                scale,
+                persp,
+                sheen_pos,
+                eff_sheen,
+            );
+        }
+    }
+    widgets::paint_projected_border(
+        ui,
+        base_rect,
+        4.0,
+        offset,
+        roll,
+        tilt,
+        scale,
+        persp,
+        Color32::WHITE.gamma_multiply(0.24 * alpha),
+    );
+}
+
+/// Whether the turntable track-change animation (synchronized with Mini View) is currently active.
+pub fn animating(ctx: &egui::Context, now: f64) -> bool {
+    let _ = (ctx, now);
+    // Driven by `app.track_switch_pose` / `app.cover_flip_pose`, already checked in `App::logic`.
+    false
+}
+
+/// Render the full Vinyl Turntable + Overflowing Tilted Album Sleeve + Metadata block in `col`.
+pub fn paint(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track, now: f64, center_t: f32) {
+    let ctx = ui.ctx().clone();
+    let playing = app.playing();
+    let progress = {
+        let total = app
+            .audio
+            .status
+            .duration()
+            .map(|d| d.as_secs_f32())
+            .or(track.duration.map(|d| d as f32))
+            .unwrap_or(0.0);
+        if total > 0.0 {
+            (app.audio.status.position_smooth().as_secs_f32() / total).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    };
+    let target_play_arm = egui::lerp(ARM_PLAY_START_DEG..=ARM_PLAY_END_DEG, progress);
+
+    let live_palette = app
+        .cover_colours()
+        .map(|a| a.mini_bg)
+        .or(app.cover_flip.cur_palette)
+        .unwrap_or_else(|| app.mini.ambient_palette());
+    let cur_variant = app.cover_flip.cur_vinyl_variant;
+    let motion_px = (col.width().min(col.height()) * 0.58 * ctx.pixels_per_point()).round().clamp(320.0, 720.0) as u32;
+    let motion_clip = super::nowplaying::cover_clip(app, &ctx, track, motion_px, now);
+    let anim = app.track_switch_pose(&ctx, now);
+    let switch_u = if anim.is_some() {
+        let dur = app.cover_flip.mode.duration_secs().max(0.1);
+        Some(((now - app.cover_flip.at) / dur).clamp(0.0, 1.0) as f32)
+    } else {
+        None
+    };
+
+    // Update synchronized vinyl rotation & 2-state tonearm angle.
+    let rt_id = egui::Id::unique("np-turntable-runtime");
+    let mut rt = ctx.data(|d| d.get_temp::<TurntableRuntime>(rt_id)).unwrap_or_default();
+    let dt = if rt.last_time > 0.0 { (now - rt.last_time).clamp(0.0, 0.08) as f32 } else { 0.016 };
+    rt.last_time = now;
+    if !rt.initialized {
+        rt.initialized = true;
+        rt.arm_angle_deg = if playing { target_play_arm } else { 0.0 };
+    }
+
+    let spin_speed = anim
+        .as_ref()
+        .and_then(|p| p.new_vinyl.as_ref().or(p.old_vinyl.as_ref()))
+        .map_or(1.0, |v| v.spin_speed.clamp(0.0, 2.4));
+
+    let mut needle_spark = 0.0_f32;
+    if let Some(u) = switch_u {
+        let (arm_deg, lift, spark) = tonearm_for_switch(u, target_play_arm, target_play_arm, playing);
+        rt.arm_angle_deg = arm_deg;
+        rt.arm_lift = lift;
+        needle_spark = spark;
+        let target_vel = if playing { VINYL_SPIN_RAD_PER_SEC * spin_speed } else { 0.0 };
+        rt.angular_vel += (target_vel - rt.angular_vel) * (1.0 - (-dt * 12.0).exp());
+        rt.angle = (rt.angle + rt.angular_vel * dt) % TAU;
+        if !app.window_hidden {
+            super::pace::repaint_smooth(&ctx);
+        }
+    } else {
+        let want_arm = if playing { target_play_arm } else { 0.0 };
+        let arm_diff = want_arm - rt.arm_angle_deg;
+        rt.arm_angle_deg += arm_diff * (1.0 - (-dt * 9.5).exp());
+        let moving_lift = (arm_diff.abs() / 16.0).clamp(0.0, 1.0);
+        rt.arm_lift += (moving_lift - rt.arm_lift) * (1.0 - (-dt * 14.0).exp());
+        let target_vel = if playing { VINYL_SPIN_RAD_PER_SEC } else { 0.0 };
+        rt.angular_vel += (target_vel - rt.angular_vel) * (1.0 - (-dt * 7.5).exp());
+        rt.angle = (rt.angle + rt.angular_vel * dt) % TAU;
+        if !app.window_hidden && (playing || rt.angular_vel > 0.01 || arm_diff.abs() > 0.05 || rt.arm_lift > 0.01) {
+            super::pace::repaint_smooth(&ctx);
+        }
+    }
+    if playing && !theme::anim_off() {
+        rt.living_phase = (rt.living_phase + dt) % 1000.0;
+    }
+    let raw_lvl = if playing { app.audio.status.level().clamp(0.0, 1.0) } else { 0.0 };
+    rt.living_level += (raw_lvl - rt.living_level) * (1.0 - (-dt * 8.0).exp());
+    let bg_base = super::shell::base_color(app);
+    let want_shadow = theme::lerp_color(chassis_inner_shadow_color(live_palette), bg_base, 0.42);
+    let inner_shadow_col = match rt.shadow_col {
+        Some(prev) => {
+            let k = 1.0 - (-dt * 4.5).exp();
+            let next = theme::lerp_color(prev, want_shadow, k);
+            if next != want_shadow && !app.window_hidden {
+                super::pace::repaint_smooth(&ctx);
+            }
+            next
+        }
+        None => want_shadow,
+    };
+    rt.shadow_col = Some(inner_shadow_col);
+    ctx.data_mut(|d| d.insert_temp(rt_id, rt.clone()));
+
+    // Compute turntable chassis layout in `col`; in split view shift slightly left so the large
+    // tilted album sleeve naturally overflows & bleeds off the left viewport border (Figma 4134:3146).
+    let screen = ui.ctx().content_rect();
+    let meta_h = 92.0;
+    let avail_h = (col.height() - meta_h - 24.0).max(180.0);
+    let max_w_from_col = (col.width() * 0.84).clamp(240.0, 560.0);
+    let max_w_from_h = (avail_h * CHASSIS_ASPECT).clamp(240.0, 560.0);
+    let chassis_w = max_w_from_col.min(max_w_from_h);
+    let chassis_h = chassis_w / CHASSIS_ASPECT;
+    let scale_k = (chassis_w / 520.0).clamp(0.55, 1.18);
+
+    let total_h = chassis_h + 22.0 + meta_h;
+    // Shift cluster slightly lower so the tilted album sleeve stays comfortably clear of the
+    // macOS traffic lights / close chevron while remaining well-balanced above the bottom dock.
+    let free_h = (col.height() - total_h).max(0.0);
+    let min_top = col.top() + (26.0 * scale_k).min(free_h);
+    let max_top = (col.bottom() - total_h - 6.0).max(col.top());
+    let top_y = (col.top() + free_h * 0.58 + 14.0 * scale_k).clamp(min_top, max_top);
+    let split_left = screen.left() + chassis_w * 0.22;
+    let centered_left = col.center().x - chassis_w * 0.5 + chassis_w * 0.07;
+    let chassis_left = egui::lerp(split_left..=centered_left, center_t);
+    let chassis = Rect::from_min_size(pos2(chassis_left, top_y), vec2(chassis_w, chassis_h));
+    let chassis_r = chassis_w * (73.85 / 751.0);
+    let platter_center = pos2(
+        chassis.left() + chassis_w * PLATTER_CENTER_UV.0,
+        chassis.top() + chassis_h * PLATTER_CENTER_UV.1,
+    );
+    let platter_r = chassis_w * PLATTER_RADIUS_W;
+
+    // Large tilted album sleeve bleeding cleanly past the left screen border (clipped cleanly by viewport).
+    let sleeve_side = chassis_w * 0.69;
+    let sleeve_center = pos2(
+        chassis.left() - sleeve_side * 0.05,
+        chassis.top() + chassis_h * 0.33,
+    );
+    let sleeve_rect = Rect::from_center_size(sleeve_center, Vec2::splat(sleeve_side));
+
+    let mut tui = ui.new_child(egui::UiBuilder::new().max_rect(col));
+    tui.set_clip_rect(screen);
+
+    // ------------------------------------------------------------------ Layer 1: Sculpted Translucent Turntable Chassis
+    // Updated from Figma 4134:3161 (opacity 0.90, shadowless outside) with dynamic inner shadow
+    // colored by the deepest dominant shade of the active poster to unify with the dynamic backdrop.
+    if let Some(chassis_tex) = cached_texture(&ctx, "np-turntable-chassis-4134-3161-v2", CHASSIS_BYTES) {
+        let body_tint = theme::lerp_color(Color32::WHITE, live_palette.primary_vibrant, 0.06).gamma_multiply(0.90);
+        tui.painter().image(
+            chassis_tex.id(),
+            chassis,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            body_tint,
+        );
+    } else {
+        tui.painter().rect_filled(chassis, chassis_r, Color32::from_rgba_unmultiplied(24, 25, 29, 230));
+    }
+    paint_chassis_inner_shadow(tui.painter(), chassis, chassis_r, 54.0 * scale_k, inner_shadow_col, 0.36);
+    // Feather-light edge hairline tinted by the dynamic backdrop so the chassis melts softly into the background.
+    let rim_col = theme::lerp_color(inner_shadow_col, live_palette.secondary_soft, 0.35).gamma_multiply(0.16);
+    tui.painter().rect_stroke(chassis, chassis_r, egui::Stroke::new(0.8, rim_col), egui::StrokeKind::Inside);
+
+    // Mini circular album art badge on right side of chassis (Figma 4137:3279)
+    let badge_c = pos2(chassis.left() + chassis_w * MINI_BADGE_UV.0, chassis.top() + chassis_h * MINI_BADGE_UV.1);
+    let badge_r = (chassis_w * 0.0205).max(8.0);
+    let badge_rect = Rect::from_center_size(badge_c, Vec2::splat(badge_r * 2.0));
+    widgets::paint_cover(&tui, badge_rect, &track.thumbs, badge_r, 1.0);
+    tui.painter().circle_stroke(badge_c, badge_r, egui::Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.35)));
+
+    let mut do_toggle = false;
+    let mut do_prev = false;
+    let mut do_next = false;
+
+    // On-chassis tactile buttons: Play/Pause (bottom-left), Prev & Next (bottom-right)
+    let play_c = pos2(chassis.left() + chassis_w * PLAY_PAD_UV.0, chassis.top() + chassis_h * PLAY_PAD_UV.1);
+    let play_r = (chassis_w * 0.0394).max(16.0);
+    let play_rect = Rect::from_center_size(play_c, Vec2::splat(play_r * 2.0));
+    let play_resp = widgets::named(
+        tui.interact(play_rect, tui.scope_id().with("tt-play"), Sense::click()),
+        if playing { crate::tr!("ui-pause") } else { crate::tr!("ui-play") },
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let play_h = theme::anim_bool(&ctx, play_resp.id.with("h"), play_resp.hovered(), 0.14);
+    tui.painter().circle_filled(play_c, play_r * (1.0 + 0.06 * play_h), Color32::from_rgba_unmultiplied(255, 255, 255, (28.0 + 38.0 * play_h) as u8));
+    tui.painter().circle_stroke(play_c, play_r, egui::Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.22 + 0.25 * play_h)));
+    widgets::play_pause_glyph(&tui, play_c, play_r * 0.42, Color32::WHITE.gamma_multiply(0.90 + 0.10 * play_h), playing);
+    if play_resp.clicked() {
+        do_toggle = true;
+    }
+
+    for (uv, glyph, label, key, is_next) in [
+        (PREV_BTN_UV, icon::SKIP_BACK, crate::tr!("ui-previous"), "tt-prev", false),
+        (NEXT_BTN_UV, icon::SKIP_FORWARD, crate::tr!("ui-next"), "tt-next", true),
+    ] {
+        let c = pos2(chassis.left() + chassis_w * uv.0, chassis.top() + chassis_h * uv.1);
+        let r = Rect::from_center_size(c, Vec2::splat(28.0 * scale_k.max(0.85)));
+        let resp = widgets::named(tui.interact(r, tui.scope_id().with(key), Sense::click()), label)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let h = theme::anim_bool(&ctx, resp.id.with("h"), resp.hovered(), 0.14);
+        if h > 0.01 {
+            tui.painter().circle_filled(c, 13.0 * scale_k, Color32::WHITE.gamma_multiply(0.14 * h));
+        }
+        widgets::icon_at(&tui, c, glyph, 15.0 * scale_k.max(0.82), Color32::WHITE.gamma_multiply(0.76 + 0.24 * h));
+        if resp.clicked() {
+            if is_next { do_next = true; } else { do_prev = true; }
+        }
+    }
+
+    // ------------------------------------------------------------------ Layer 2: Synchronized Spinning Vinyl Disc(s)
+    tui.painter().circle_stroke(platter_center, platter_r + 1.5, egui::Stroke::new(2.2, Color32::from_black_alpha(120)));
+    if let Some(pose) = &anim {
+        if let Some(old_v) = &pose.old_vinyl
+            && old_v.alpha > 0.01
+        {
+            let c = sleeve_center.lerp(platter_center, old_v.slide_t)
+                + vec2(old_v.offset_norm.x * sleeve_side, old_v.offset_norm.y * sleeve_side);
+            let pal = app.cover_flip.prev_palette.unwrap_or(live_palette);
+            vinyl::paint_vinyl_disc_fx(
+                &tui,
+                c,
+                platter_r * old_v.scale,
+                rt.angle + old_v.angle_offset,
+                app.cover_flip.prev_vinyl_variant,
+                pal,
+                &app.cover_flip.prev_thumbs,
+                0.96 * old_v.alpha,
+                VinylRenderFx {
+                    light_style: app.cover_flip.prev_vinyl_light,
+                    ..old_v.fx
+                },
+            );
+        }
+        if let Some(new_v) = &pose.new_vinyl
+            && new_v.alpha > 0.01
+        {
+            let c = sleeve_center.lerp(platter_center, new_v.slide_t)
+                + vec2(new_v.offset_norm.x * sleeve_side, new_v.offset_norm.y * sleeve_side);
+            let pal = app.cover_flip.cur_palette.unwrap_or(live_palette);
+            vinyl::paint_vinyl_disc_fx(
+                &tui,
+                c,
+                platter_r * new_v.scale,
+                rt.angle + new_v.angle_offset,
+                cur_variant,
+                pal,
+                &track.thumbs,
+                0.96 * new_v.alpha,
+                VinylRenderFx {
+                    light_style: app.cover_flip.cur_vinyl_light,
+                    ..new_v.fx
+                },
+            );
+        }
+    } else {
+        let shimmer = if playing {
+            Some(((now as f32 * 0.16) % 1.0 + 1.0) % 1.0)
+        } else {
+            None
+        };
+        vinyl::paint_vinyl_disc_fx(
+            &tui,
+            platter_center,
+            platter_r,
+            rt.angle,
+            cur_variant,
+            live_palette,
+            &track.thumbs,
+            0.96,
+            VinylRenderFx {
+                motion_blur: 0.0,
+                blur_dir: 1.0,
+                sheen_progress: shimmer.map(|u| if u < 0.35 { u / 0.35 } else { 0.0 }).filter(|&v| v > 0.01),
+                light_style: app.cover_flip.cur_vinyl_light,
+            },
+        );
+    }
+
+    // Center spindle pin
+    let spindle_r = (platter_r * 0.048).clamp(5.0, 9.5);
+    tui.painter().circle_filled(platter_center, spindle_r + 1.5, Color32::from_black_alpha(120));
+    tui.painter().circle_filled(platter_center, spindle_r, Color32::from_rgb(238, 240, 244));
+    tui.painter().circle_filled(platter_center - vec2(1.2, 1.2), spindle_r * 0.42, Color32::WHITE);
+
+    // ------------------------------------------------------------------ Layer 3: Synchronized Overflowing Tilted Album Sleeve (Left)
+    let px = (sleeve_side * ctx.pixels_per_point()).round().max(320.0) as u32;
+    let living_amt = theme::anim_bool(&ctx, tui.scope_id().with("living-cover-on"), playing && !theme::anim_off(), 0.55);
+    if let Some(pose) = &anim {
+        for layer in &pose.covers {
+            if layer.alpha <= 0.01 {
+                continue;
+            }
+            let off = vec2(layer.offset_norm.x * sleeve_side, layer.offset_norm.y * sleeve_side);
+            let layer_clip = layer.is_primary.then_some(motion_clip.as_ref()).flatten();
+            paint_sleeve(
+                &tui,
+                sleeve_rect,
+                layer.thumbs,
+                layer_clip,
+                rt.living_phase,
+                if layer.is_primary { living_amt } else { 0.0 },
+                rt.living_level,
+                off,
+                SLEEVE_REST_ROLL_DEG + layer.roll.to_degrees(),
+                vec2(layer.yaw, layer.pitch),
+                layer.scale,
+                layer.persp.max(0.28),
+                layer.shade,
+                layer.alpha,
+                px,
+            );
+        }
+    } else {
+        let sleeve_hit = sleeve_rect.intersect(screen);
+        let sleeve_resp = tui
+            .interact(sleeve_hit, tui.scope_id().with("tt-sleeve"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let hover_pose = widgets::interactive_poster_state(&tui, sleeve_resp.id, sleeve_rect, sleeve_resp.hovered());
+        let tilt = vec2(hover_pose.yaw * 0.60, hover_pose.pitch * 0.60);
+        paint_sleeve(
+            &tui,
+            sleeve_rect,
+            &track.thumbs,
+            motion_clip.as_ref(),
+            rt.living_phase,
+            living_amt,
+            rt.living_level,
+            Vec2::ZERO,
+            SLEEVE_REST_ROLL_DEG,
+            tilt,
+            hover_pose.scale,
+            0.34,
+            1.0,
+            1.0,
+            px,
+        );
+        if hover_pose.hover > 0.01 {
+            widgets::paint_projected_radial_glare(
+                &tui,
+                sleeve_rect,
+                4.0,
+                Vec2::ZERO,
+                SLEEVE_REST_ROLL_DEG.to_radians(),
+                tilt,
+                hover_pose.scale,
+                0.34,
+                hover_pose.glare_center,
+                hover_pose.hover * 0.50,
+            );
+        }
+        if sleeve_resp.clicked() {
+            do_toggle = true;
+        }
+    }
+
+    // ------------------------------------------------------------------ Layer 4: Metallic Tonearm (Right)
+    let pivot = pos2(
+        chassis.left() + chassis_w * GIMBAL_PIVOT_UV.0,
+        chassis.top() + chassis_h * GIMBAL_PIVOT_UV.1,
+    );
+    let arm_size = vec2(chassis_w * ARM_SIZE_REL.0, chassis_h * ARM_SIZE_REL.1);
+    let arm_rad = rt.arm_angle_deg.to_radians();
+    let arm_scale = 1.0 + 0.045 * rt.arm_lift;
+
+    if needle_spark > 0.01 {
+        let tip = stylus_tip_pos(chassis, arm_rad, arm_scale);
+        paint_needle_spark(tui.painter(), tip, needle_spark, scale_k);
+    }
+
+    if let Some(arm_tex) = cached_texture(&ctx, "np-turntable-tonearm", TONEARM_BYTES) {
+        let shadow_off = vec2(7.0 + 8.0 * rt.arm_lift, 9.0 + 9.0 * rt.arm_lift) * scale_k;
+        paint_rotated_pivoted_image(
+            tui.painter(),
+            arm_tex.id(),
+            pivot + shadow_off,
+            arm_size,
+            ARM_PIVOT_UV,
+            arm_rad,
+            arm_scale * (1.0 + 0.02 * rt.arm_lift),
+            Color32::from_black_alpha((110.0 - 22.0 * rt.arm_lift) as u8),
+        );
+        paint_rotated_pivoted_image(
+            tui.painter(),
+            arm_tex.id(),
+            pivot,
+            arm_size,
+            ARM_PIVOT_UV,
+            arm_rad,
+            arm_scale,
+            Color32::WHITE,
+        );
+    }
+
+    // ------------------------------------------------------------------ Track Metadata below chassis
+    let meta_top = chassis.bottom() + 20.0 * scale_k;
+    let meta_left = chassis.left() + chassis_w * 0.04;
+    let meta_w = chassis_w * 0.92;
+    let now_label = crate::tr!("ui-now-playing");
+    let now_font = theme::semibold(14.5 * scale_k.clamp(0.85, 1.15));
+    let title_font = theme::bold(24.0 * scale_k.clamp(0.82, 1.15));
+    let artist_font = theme::regular(15.0 * scale_k.clamp(0.85, 1.15));
+    let dim_col = Color32::WHITE.gamma_multiply(0.55);
+
+    let paint_meta_line = |ui: &Ui, text: &str, explicit: bool, font: egui::FontId, color: Color32, y: f32, salt: &str| -> f32 {
+        let natural = if crate::bidi::has_rtl(text) {
+            ui.fonts_mut(|f| f.layout_job(crate::bidi::job_based(text, font.clone(), color, None)))
+        } else {
+            ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color)
+        };
+        let ppp = ui.ctx().pixels_per_point();
+        let badge_side = (font.size * 0.78 * ppp).round().max(9.0) / ppp;
+        let badge_gap = ((badge_side * ppp * 0.4).round() / ppp).max(3.0);
+        let total_w = natural.size().x + if explicit { badge_gap + badge_side } else { 0.0 };
+        let x = if total_w <= meta_w {
+            egui::lerp(meta_left..=(chassis.center().x - total_w * 0.5), center_t)
+        } else {
+            meta_left
+        };
+        let (rect, _) = widgets::marquee_text(ui, pos2(x, y), text, explicit, font, color, meta_w, salt, now);
+        rect.height().max(natural.size().y)
+    };
+    let h1 = paint_meta_line(&tui, now_label, false, now_font, dim_col, meta_top, "np-tt-label");
+    let h2 = paint_meta_line(&tui, &track.title, track.explicit, title_font, Color32::WHITE, meta_top + h1 + 6.0, "np-tt-title");
+    let artist_line = track.artist_line();
+    if !artist_line.is_empty() {
+        paint_meta_line(&tui, &artist_line, false, artist_font, dim_col, meta_top + h1 + h2 + 12.0, "np-tt-artist");
+    }
+
+    drop(anim);
+    if do_toggle {
+        app.toggle();
+    } else if do_prev {
+        app.prev();
+    } else if do_next {
+        app.next();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tonearm_lifts_during_mini_synced_switch_and_sparks_on_drop() {
+        // Early in switch: lifts and swings out to dock (0 deg).
+        let (arm_out, lift_out, spark_out) = tonearm_for_switch(0.30, 27.0, 27.0, true);
+        assert!(arm_out.abs() < 0.01);
+        assert!(lift_out > 0.99);
+        assert_eq!(spark_out, 0.0);
+
+        // Late in switch while playing: swings back to 27 deg and triggers micro-spark on drop.
+        let (arm_spark, _, spark) = tonearm_for_switch(0.92, 27.0, 27.0, true);
+        assert!(arm_spark > 25.0);
+        assert!(spark > 0.8);
+
+        // End of switch: settled cleanly at target angle with zero lift.
+        let (arm_end, lift_end, _) = tonearm_for_switch(1.0, 27.0, 27.0, true);
+        assert!((arm_end - 27.0).abs() < 0.01);
+        assert!(lift_end < 0.01);
+
+        // Paused switch keeps tonearm parked at 0 deg with zero spark.
+        let (arm_paused, _, spark_paused) = tonearm_for_switch(1.0, 27.0, 27.0, false);
+        assert_eq!(arm_paused, 0.0);
+        assert_eq!(spark_paused, 0.0);
+    }
+
+    #[test]
+    fn rotated_sleeve_shadow_has_zero_folded_triangles_for_small_corner_radius() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let rect = Rect::from_center_size(pos2(240.0, 240.0), vec2(280.0, 280.0));
+            paint_rotated_sleeve_shadow(
+                ui.painter(),
+                rect,
+                vec2(10.0, 16.0),
+                10.0_f32.to_radians(),
+                Vec2::ZERO,
+                1.0,
+                0.34,
+                46.0,
+                0.30,
+            );
+        });
+        out.textures_delta.clear();
+        let mut saw_mesh = false;
+        for clipped in out.shapes {
+            if let egui::Shape::Mesh(mesh) = clipped.shape {
+                saw_mesh = true;
+                assert!(!mesh.indices.is_empty());
+                let mut sign = 0.0_f32;
+                for tri in mesh.indices.chunks_exact(3) {
+                    let a = mesh.vertices[tri[0] as usize].pos;
+                    let b = mesh.vertices[tri[1] as usize].pos;
+                    let c = mesh.vertices[tri[2] as usize].pos;
+                    let cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                    if cross.abs() > 1e-3 {
+                        if sign == 0.0 {
+                            sign = cross.signum();
+                        } else {
+                            assert_eq!(
+                                cross.signum(),
+                                sign,
+                                "shadow mesh contains an inverted/folded triangle (X artifact)"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        assert!(saw_mesh, "expected shadow mesh to be emitted");
+    }
+
+    #[test]
+    fn chassis_inner_shadow_adopts_deepest_poster_hue_and_stays_dark() {
+        let teal_pal = crate::art::MiniBgPalette {
+            deep_dark: Color32::from_rgb(10, 28, 36),
+            primary_vibrant: Color32::from_rgb(38, 148, 186),
+            secondary_soft: Color32::from_rgb(90, 175, 200),
+        };
+        let col = chassis_inner_shadow_color(teal_pal);
+        assert!(col.b() > col.r() + 18, "inner shadow should inherit poster teal/blue hue, got {col:?}");
+        let lum = (0.299 * col.r() as f32 + 0.587 * col.g() as f32 + 0.114 * col.b() as f32) / 255.0;
+        assert!(lum <= 0.30, "inner shadow must stay softly dark, got lum={lum:.3} ({col:?})");
+        assert!((VINYL_SPIN_RAD_PER_SEC - 0.725).abs() < 1e-4);
+
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let r = Rect::from_min_size(pos2(40.0, 40.0), vec2(520.0, 426.0));
+            paint_chassis_inner_shadow(ui.painter(), r, 51.0, 54.0, col, 0.36);
+        });
+        out.textures_delta.clear();
+        assert!(out.shapes.iter().any(|s| matches!(s.shape, egui::Shape::Mesh(ref m) if !m.indices.is_empty())));
+    }
+
+    #[test]
+    fn living_cover_uv_stays_strictly_inside_base_uv_and_breathes_smoothly() {
+        let base = Rect::from_min_max(pos2(0.1, 0.05), pos2(0.9, 0.95));
+        assert_eq!(living_cover_uv(base, 12.0, 0.0), base);
+        for step in 0..40 {
+            let phase = step as f32 * 0.7;
+            let uv = living_cover_uv(base, phase, 1.0);
+            assert!(uv.left() >= base.left() - 1e-5 && uv.right() <= base.right() + 1e-5);
+            assert!(uv.top() >= base.top() - 1e-5 && uv.bottom() <= base.bottom() + 1e-5);
+            assert!(uv.width() < base.width() && uv.height() < base.height());
+            let (pos, a) = living_sheen_center(phase, 0.6);
+            assert!((0.0..=1.0).contains(&pos.x) && (0.0..=1.0).contains(&pos.y));
+            assert!((0.0..=0.30).contains(&a));
+        }
+    }
+}

@@ -176,18 +176,32 @@ mod either {
 
     /// Tests leave the desktop's keyring alone unless asked (`YTM_TEST_KEYRING=1`): a
     /// locked one doesn't refuse, it waits on its unlock prompt, and the test run with it.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    /// On macOS without an Apple-trusted Developer ID anchor, `login.keychain-db` re-prompts
+    /// on every rebuilt binary (`CDHash` change), so store secrets in the owner-only (`0600`)
+    /// data-dir file after a single migration read from Keychain.
+    #[cfg(target_os = "linux")]
     pub fn use_store() -> bool {
         !cfg!(test) || std::env::var_os("YTM_TEST_KEYRING").is_some()
     }
+    #[cfg(target_os = "macos")]
+    pub fn use_store() -> bool {
+        cfg!(test) && std::env::var_os("YTM_TEST_KEYRING").is_some()
+    }
 
     pub fn get(key: &str, dir: &Path) -> anyhow::Result<Option<Vec<u8>>> {
-        // The file first: `set` removes it whenever the store takes a save, so one that's
-        // there holds a save the store refused, newer than what the store kept (Google's
-        // rotated cookies, while the keyring had a hiccup). The next save that reaches the
-        // store moves it back there; doing that here could race a save and undo it.
+        // The file first: once saved in `dir`, subsequent launches and app updates read
+        // directly from the owner-only (0600) file without hitting macOS Keychain again.
         let in_file = super::file::get(key, dir);
         if let Ok(Some(s)) = in_file {
+            return Ok(Some(s));
+        }
+        #[cfg(target_os = "macos")]
+        if !cfg!(test)
+            && let Ok(Some(s)) = super::store::get(key)
+        {
+            // Migrate any pre-existing Keychain session into `dir` after this single read
+            // (without calling `store::delete` here, which could trigger a second prompt).
+            let _ = super::file::set(key, dir, &s);
             return Ok(Some(s));
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]

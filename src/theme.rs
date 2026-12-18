@@ -9,13 +9,13 @@ use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId};
 /// Base surface under the animated background (seen while it fades in).
 const BG: Color32 = Color32::from_rgb(12, 10, 14);
 pub const TEXT: Color32 = Color32::from_rgb(242, 240, 245);
-const TEXT_DIM: Color32 = Color32::from_rgb(178, 172, 186);
-const TEXT_FAINT: Color32 = Color32::from_rgb(130, 124, 140);
+const TEXT_DIM: Color32 = Color32::from_rgba_premultiplied(153, 153, 153, 153);
+const TEXT_FAINT: Color32 = Color32::from_rgba_premultiplied(115, 115, 115, 115);
 /// Light mode's counterparts.
 const BG_LIGHT: Color32 = Color32::from_rgb(246, 244, 248);
 const TEXT_LIGHT: Color32 = Color32::from_rgb(22, 20, 26);
-const TEXT_DIM_LIGHT: Color32 = Color32::from_rgb(86, 82, 94);
-const TEXT_FAINT_LIGHT: Color32 = Color32::from_rgb(124, 118, 132);
+const TEXT_DIM_LIGHT: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 153);
+const TEXT_FAINT_LIGHT: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 115);
 /// Default accent until a cover provides one (YouTube Music red, slightly warm).
 pub const RED: Color32 = Color32::from_rgb(255, 48, 72);
 
@@ -223,9 +223,16 @@ impl FileTheme {
 /// the background left for whoever wants flat pages. Nothing looks different until it's
 /// edited.
 pub fn theme_template(accent: Color32) -> String {
-    let hex = |c: Color32| egui::ecolor::HexColor::Hex6(c).to_string();
+    let hex = |c: Color32| {
+        if c.a() == 255 {
+            egui::ecolor::HexColor::Hex6(c).to_string()
+        } else {
+            let [r, g, b, a] = c.to_srgba_unmultiplied();
+            format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+        }
+    };
     format!(
-        "# ytm-rs colours. One \"name = #rrggbb\" on each line.\n\
+        "# ytm-rs colours. One \"name = #rrggbb\" (or \"#rrggbbaa\") on each line.\n\
          # Save the file and the app follows within a couple of seconds: no restart.\n\
          # Lines starting with # are ignored. Remove the # to use one.\n\
          \n\
@@ -297,8 +304,8 @@ fn filed(slot: usize) -> Option<Color32> {
     if mode != 0 && (mode == 2) != light() {
         return None;
     }
-    let [r, g, b, _] = v.to_le_bytes();
-    Some(Color32::from_rgb(r, g, b))
+    let [r, g, b, a] = v.to_le_bytes();
+    Some(Color32::from_rgba_premultiplied(r, g, b, a))
 }
 
 /// Use these theme file colours from now on (`FileTheme::default()`: none).
@@ -313,8 +320,8 @@ pub fn set_file_theme(ctx: &egui::Context, t: FileTheme) {
     };
     let mut changed = FILED_MODE.swap(mode, Relaxed) != mode;
     for (slot, c) in FILED.iter().zip(slots) {
-        // Opaque, so never 0.
-        let v = c.map_or(0, |c| u32::from_le_bytes([c.r(), c.g(), c.b(), 255]));
+        // 0 means unset; every parsed non-transparent theme colour has a > 0.
+        let v = c.map_or(0, |c| u32::from_le_bytes(c.to_array()));
         changed |= slot.swap(v, Relaxed) != v;
     }
     if changed {
@@ -730,6 +737,11 @@ pub fn menu_item_radius() -> f32 {
     (menu_radius() as f32 - MENU_INSET as f32).max(0.0)
 }
 
+/// Optical roundness ("perfect corner"): `Outer Radius = Inner Radius + Padding`.
+pub fn concentric_radius(inner_radius: f32, padding: f32) -> f32 {
+    (inner_radius + padding).max(0.0)
+}
+
 /// A hovered menu row's corner radius: the theme's own, else [`menu_item_radius`].
 pub fn menu_row_radius() -> f32 {
     crate::preset::active().app.menu_look.row_radius.map_or_else(menu_item_radius, |r| r.clamp(0.0, 32.0))
@@ -812,14 +824,23 @@ pub fn deepen(c: Color32, bg: Color32, ratio: f32) -> Color32 {
 
 // ------------------------------------------------------------------ motion
 
+/// Apple-style quartic deceleration: instantaneous launch and silky long settle.
 pub fn ease_out(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    1.0 - (1.0 - t).powi(3)
+    1.0 - (1.0 - t).powi(4)
 }
 
+/// C2-continuous symmetric S-curve (`6t^5 - 15t^4 + 10t^3`) with zero velocity and
+/// zero acceleration discontinuities at endpoints.
 pub fn ease_in_out(t: f32) -> f32 {
+    smootherstep(t)
+}
+
+/// C2-continuous quintic S-curve (`6t^5 - 15t^4 + 10t^3`) for ultra-smooth, gentle
+/// background colour crossfades with zero acceleration jump at start or finish.
+pub fn smootherstep(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
-    if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 }
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
 }
 
 /// Every UI transition runs at this fraction of the time it's written with, at the
@@ -888,10 +909,76 @@ pub fn secs(written: f64) -> f64 {
 /// egui's own transitions (collapsing headers, scroll bars and the like), and its scrolls
 /// to a spot (jumping to the playing song, a search hit).
 fn egui_timings(s: &mut egui::Style) {
-    s.animation_time = 0.18 * speed() * fade();
+    s.animation_time = 0.16 * speed() * fade();
     let d = egui::style::ScrollAnimation::default();
     let k = anim_speed();
     s.scroll_animation = egui::style::ScrollAnimation { points_per_second: d.points_per_second * k, duration: egui::Rangef::new(d.duration.min / k, d.duration.max / k) };
+}
+
+#[derive(Clone, Copy)]
+struct SpringState {
+    pos: f32,
+    vel: f32,
+    pass: u64,
+}
+
+static SPRING_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Returns true if any spring animation moved this frame and clears the flag.
+pub fn take_spring_active() -> bool {
+    SPRING_ACTIVE.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Critically-damped physical spring (`response` in seconds, `damping` in ~0.85..=1.0).
+/// Preserves momentum seamlessly across mid-flight reversals and is pass-idempotent.
+pub fn anim_spring(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug, target: f32, response: f32, damping: f32) -> f32 {
+    let id = egui::Id::unique(id);
+    let pass = ctx.cumulative_pass_nr();
+    let eff = (response / anim_speed()).max(0.001);
+    if anim_off() || eff <= 0.005 {
+        ctx.data_mut(|d| d.insert_temp(id, SpringState { pos: target, vel: 0.0, pass }));
+        return target;
+    }
+    let dt = ctx.input(|i| i.stable_dt).clamp(1.0 / 240.0, 0.05);
+    let (pos, active) = ctx.data_mut(|d| {
+        let s = d.get_temp_mut_or_insert_with(id, || SpringState { pos: target, vel: 0.0, pass });
+        if s.pass == pass && (s.pos - target).abs() < 0.0005 && s.vel.abs() < 0.002 {
+            s.pos = target;
+            s.vel = 0.0;
+            return (target, false);
+        }
+        if s.pass == pass {
+            let moving = (s.pos - target).abs() >= 0.0005 || s.vel.abs() >= 0.002;
+            return (s.pos, moving);
+        }
+        s.pass = pass;
+        if (s.pos - target).abs() < 0.0005 && s.vel.abs() < 0.002 {
+            s.pos = target;
+            s.vel = 0.0;
+            return (target, false);
+        }
+        let omega = std::f32::consts::TAU / eff;
+        let c = 2.0 * damping.clamp(0.6, 1.2) * omega;
+        let k = omega * omega;
+        let sub = dt * 0.25;
+        for _ in 0..4 {
+            let acc = k * (target - s.pos) - c * s.vel;
+            s.vel += acc * sub;
+            s.pos += s.vel * sub;
+        }
+        if (s.pos - target).abs() < 0.0005 && s.vel.abs() < 0.002 {
+            s.pos = target;
+            s.vel = 0.0;
+            (target, false)
+        } else {
+            (s.pos, true)
+        }
+    });
+    if active {
+        SPRING_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+        ctx.request_repaint();
+    }
+    pos
 }
 
 /// Animate toward `target` (eased), keyed by `id`. Requests repaints while moving.
@@ -934,9 +1021,9 @@ fn eased(t: f32) -> f32 {
     if crate::preset::active().app.controls.spring { ease_back(t) } else { ease_out(t) }
 }
 
-/// Past the end and back: `ease-out-back`.
+/// Refined subtle Apple-like micro-spring settle (~2.5% overshoot instead of harsh bounce).
 fn ease_back(t: f32) -> f32 {
-    const C: f32 = 1.70158;
+    const C: f32 = 0.52;
     let u = t.clamp(0.0, 1.0) - 1.0;
     1.0 + (C + 1.0) * u * u * u + C * u * u
 }
@@ -956,6 +1043,7 @@ static BOLD: std::sync::LazyLock<FontFamily> = std::sync::LazyLock::new(|| FontF
 static MEDIUM: std::sync::LazyLock<FontFamily> = std::sync::LazyLock::new(|| FontFamily::Name("medium".into()));
 static LIGHT_FACE: std::sync::LazyLock<FontFamily> = std::sync::LazyLock::new(|| FontFamily::Name("light".into()));
 static EXTRA_BOLD: std::sync::LazyLock<FontFamily> = std::sync::LazyLock::new(|| FontFamily::Name("extrabold".into()));
+static DISPLAY: std::sync::LazyLock<FontFamily> = std::sync::LazyLock::new(|| FontFamily::Name("display".into()));
 static ICONS: std::sync::LazyLock<FontFamily> = std::sync::LazyLock::new(|| FontFamily::Name("icons".into()));
 
 pub fn semibold(size: f32) -> FontId {
@@ -979,6 +1067,11 @@ pub fn weighted(w: crate::preset::Weight, size: f32) -> FontId {
 }
 pub fn bold(size: f32) -> FontId {
     FontId::new(size, BOLD.clone())
+}
+/// Expanded display typeface (`1FTV Akira Expanded`) for block titles and hero headings,
+/// falling back cleanly to the bold UI chain for any scripts it does not cover.
+pub fn display(size: f32) -> FontId {
+    FontId::new(size, DISPLAY.clone())
 }
 pub fn icon_font(size: f32) -> FontId {
     FontId::new(size, ICONS.clone())
@@ -1042,6 +1135,8 @@ pub mod icon {
     pub const PIN_OFF: char = '\u{e2b6}';
     pub const PICTURE_IN_PICTURE: char = '\u{e3af}';
     pub const MAXIMIZE_2: char = '\u{e113}';
+    pub const SAVE_LIBRARY: char = '\u{e901}';
+    pub const SORT_TUNE: char = '\u{e902}';
 }
 
 /// Inter (SIL OFL 1.1), the default face: regular / semibold / extra bold, subset to
@@ -1055,6 +1150,7 @@ const INTER: [&[u8]; 5] = [
     include_bytes!("../assets/fonts/Inter-Light.ttf"),
 ];
 const LUCIDE: &[u8] = include_bytes!("../assets/fonts/lucide.ttf");
+const AKIRA_EXPANDED: &[u8] = include_bytes!("../assets/fonts/AkiraExpanded.otf");
 
 /// Lyric typefaces used by theme presets (all SIL OFL 1.1), as static
 /// regular / semibold / bold instances. They cover Latin only (their upstream has no
@@ -1666,6 +1762,23 @@ pub fn install_fonts(ctx: &egui::Context, ui_font: &str, others: &[&str]) {
             defs.families.insert(FontFamily::Name(format!("{slot}-{w}").into()), inter);
         }
     }
+    // Display family (`1FTV Akira Expanded`) for all block & section titles, falling back
+    // to the active bold chain so non-Latin scripts and emojis still render cleanly.
+    // Hinting is explicitly disabled so CFF geometric stems & Vietnamese diacritics stay
+    // crisp and true to Figma/macOS CoreText instead of distorting or fusing at UI sizes.
+    defs.font_data.insert(
+        "akira-expanded".into(),
+        Arc::new(FontData::from_static(AKIRA_EXPANDED).tweak(egui::FontTweak {
+            y_offset_factor: 0.0,
+            hinting: Some(false),
+            ..Default::default()
+        })),
+    );
+    let mut display_chain = vec!["akira-expanded".to_owned()];
+    if let Some(bold_chain) = defs.families.get(&FontFamily::Name("bold".into())) {
+        display_chain.extend(bold_chain.iter().cloned());
+    }
+    defs.families.insert(FontFamily::Name("display".into()), display_chain);
     // The same bytes get the same `Arc` on every install, so comparing these definitions
     // with the installed ones is a pointer check per font instead of reading every file.
     for data in defs.font_data.values_mut() {
@@ -2011,5 +2124,23 @@ mod tests {
         .textures_delta
         .clear();
         assert_eq!(ctx.fonts(|f| f.font_image_size())[0], 4096);
+    }
+
+    #[test]
+    fn akira_expanded_display_font_parses_and_supports_vietnamese() {
+        use skrifa::MetadataProvider;
+        let font = skrifa::FontRef::from_index(AKIRA_EXPANDED, 0).expect("AkiraExpanded.otf parses");
+        let cmap = font.charmap();
+        for ch in ['M', 'Y', 'D', 'R', 'E', 'A', 'Â', 'Ạ', 'Đ', 'Ĩ', 'Ư', 'Ơ'] {
+            assert!(cmap.map(ch).is_some(), "missing glyph for {ch:?} in AkiraExpanded.otf");
+        }
+        let ctx = egui::Context::default();
+        install_fonts(&ctx, "", &[]);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let g = ui.painter().layout_no_wrap("ÂM NHẠC YOUTUBE".to_owned(), display(22.0), Color32::WHITE);
+            assert!(g.size().x > 100.0 && g.size().y > 10.0);
+        })
+        .textures_delta
+        .clear();
     }
 }

@@ -13,7 +13,6 @@ settings-appearance = Giao diện
 settings-connections = Kết nối
 settings-account = Tài khoản
 settings-general = Chung
-settings-keyboard-shortcuts = Phím tắt
 settings-about = Giới thiệu
 settings-content-and-ratings = Nội dung & xếp hạng
 settings-advanced = Nâng cao
@@ -65,12 +64,20 @@ settings-gapless-playback-desc = Phát các bài liên tiếp không ngắt quã
 settings-crossfade-songs = Bài hát xen kẽ
 settings-crossfade-songs-desc = Trộn phần cuối của mỗi bài hát vào phần đầu của bài tiếp theo.
 settings-crossfade-length = Độ dài chéo
+settings-crossfade-style = Kiểu chuyển bài
+settings-crossfade-style-desc = Trộn đều, chuyển mượt theo đường cong, đảo âm trầm ở giữa, hoặc bật DJ Automix để khớp nhịp và nối đoạn nhạc tự động.
+settings-crossfade-linear = Tuyến tính
+settings-crossfade-smooth = Mượt mà
+settings-crossfade-bass-swap = Đảo âm trầm
+settings-crossfade-automix = Automix
 settings-crossfade-when-skipping = Crossfade khi bỏ qua
 settings-crossfade-when-skipping-desc = Cũng mờ dần sang bài hát tiếp theo khi bạn bỏ qua bài hát tiếp theo. Quay lại hoặc chọn bài vẫn chuyển ngay.
 settings-skip-silence = Bỏ qua khoảng lặng cuối bài
 settings-skip-silence-desc = Khi bài hát im lặng vài giây ở nửa sau, chuyển sang bài tiếp theo. Bỏ qua đoạn kết im lặng dài và các track ẩn phía sau.
 settings-keep-screen-on = Giữ màn hình bật khi phát nhạc
 settings-keep-screen-on-desc = Khi đang phát bài hát, ứng dụng sẽ yêu cầu hệ thống giữ màn hình bật như khi xem video nhạc. Dù thế nào, nhạc vẫn yêu cầu máy tính không chuyển sang chế độ ngủ.
+settings-exclusive-audio = Tự động dừng nguồn âm thanh khác
+settings-exclusive-audio-desc = Khi mở nhạc trên Muziz sẽ tự động dừng các nguồn nhạc ngoài ứng dụng đang phát trên máy tính, và ngược lại sẽ tạm dừng Muziz khi một ứng dụng khác phát âm thanh.
 settings-hide-explicit-songs = Ẩn bài hát tục tĩu
 settings-hide-explicit-songs-desc = Loại bỏ các bài hát được đánh dấu E khỏi danh sách, tìm kiếm, hàng đợi và tự động phát. Những người đã chơi xong.
 settings-show-podcasts = Hiển thị podcast
@@ -103,8 +110,6 @@ settings-ratings-hold-to-remove = Giữ để xóa lượt thích
 
 settings-sound = Âm thanh
 settings-volume-normalization = Chuẩn hóa âm lượng
-settings-logarithmic-volume = Khối lượng logarit
-settings-logarithmic-volume-desc = Đặt thanh trượt âm lượng ra xa sao cho tai nghe được âm lượng lớn, sao cho mức độ yên tĩnh không bị dồn nén vào vài pixel đầu tiên.
 settings-fade-when-pausing = Giảm dần âm lượng khi tạm dừng
 settings-fade-when-pausing-desc = Giảm dần âm lượng khi tạm dừng và khôi phục khi phát tiếp trong 0,2 giây. Khi tắt, nhạc dừng và phát lại ngay lập tức.
 settings-high-quality-audio = Âm thanh chất lượng cao
@@ -137,25 +142,20 @@ settings-mono-audio-desc = Phát cả hai kênh ở mỗi tai: cho một bên ta
 settings-balance = Số dư
 settings-balance-desc = Di chuyển âm thanh về phía tai trái hoặc tai phải. Nhìn chung, nó vẫn ồn ào: phía nó di chuyển tới sẽ to hơn trong khi phía bên kia yên tĩnh hơn.
 settings-centre = Trung tâm
+settings-spatial-audio = Âm thanh không gian (Spatial Audio)
+settings-spatial-audio-desc = Chuyển đổi nhạc Stereo thành không gian 3D thời gian thực bằng tách dải Mid/Side (giữ bass <150 Hz & giọng hát 0° ở trung tâm), hiệu ứng trễ pha Haas, bộ lọc HRTF binaural và phản xạ phòng sớm.
+settings-spatial-mode = Chế độ không gian 3D
+settings-spatial-mode-desc = Chọn không gian âm học và độ mở âm trường khi bật Spatial Audio.
+settings-spatial-stage = Sân khấu 3D (Binaural)
+settings-spatial-hall = Khán phòng rộng
+settings-spatial-studio = Phòng thu (Studio)
 
 ## Equalizer
 
 settings-equalizer = Bộ chỉnh âm
 settings-equalizer-desc = Định hình âm thanh từ âm trầm sâu đến âm bổng. Chỉ những gì bạn nghe thấy mới thay đổi: không phải nội dung tải xuống hoặc những gì người khác đang nghe.
-settings-preset = Đặt trước
 settings-custom = Tùy chỉnh
-settings-equalizer-preset = Cài đặt sẵn bộ chỉnh âm
 # The equalizer's presets.
-settings-eq-flat = Phẳng
-settings-eq-bass-boost = Tăng âm trầm
-settings-eq-treble-boost = Tăng âm bổng
-settings-eq-vocal = Giọng hát
-settings-eq-rock = Rock
-settings-eq-pop = Pop
-settings-eq-electronic = Điện tử
-settings-eq-acoustic = Acoustic
-settings-eq-classical = Cổ điển
-settings-eq-late-night = Đêm khuya
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = Bộ chỉnh âm dải âm trầm tần số âm bổng
 settings-prevent-clipping = Ngăn chặn việc cắt
@@ -415,6 +415,8 @@ settings-tray-no-appindicator = Biểu tượng khay hệ thống cần thư vi�
 settings-song-notifications-desc = Khi một bài hát mới bắt đầu trong khi cửa sổ được thu nhỏ, trong khay hoặc phía sau các cửa sổ khác, hãy hiển thị tiêu đề, nghệ sĩ và bìa của bài hát đó trong thông báo.
 settings-song-notifications-unavailable = Cần ứng dụng đã cài đặt: Windows chỉ hiển thị thông báo từ các ứng dụng trong menu Bắt đầu.
 settings-song-notifications = Thông báo bài hát
+settings-media-controls = Điều khiển trên Màn hình khóa & Hệ thống
+settings-media-controls-desc = Hiển thị trình phát mini (ảnh bìa, tên bài, tua tiến độ và nút phát/chuyển bài) trên Màn hình khóa macOS, Trung tâm điều khiển và phím media.
 settings-close-to-tray-restart-desc = Trên Wayland, cửa sổ chỉ có thể ẩn trong khay và quay lại sau khi khởi động lại. Cho đến lúc đó × giảm thiểu nó.
 settings-title-bar = Thanh tiêu đề
 settings-title-bar-desc = Ai vẽ thanh tiêu đề và các nút của cửa sổ. Tự động sử dụng ytm-rs trong đó máy tính để bàn không vẽ gì (GNOME trên Wayland).
@@ -546,49 +548,26 @@ settings-esc = Thoát
 
 ## Updates
 
-settings-updates = Cập nhật
-settings-updates-dev-build = Các bản cập nhật chỉ hoạt động trong ứng dụng đã cài đặt hoặc ứng dụng di động (đây là bản dựng phát triển).
-settings-checking-for-updates = Đang kiểm tra cập nhật…
-settings-up-to-date = Bạn đang sử dụng phiên bản mới nhất ({ $version }).
-settings-update-downloading = Đang tải xuống { $version }… { $percent }%
-settings-update-ready = Phiên bản { $version } đã sẵn sàng. Nó cài đặt khi bạn đóng ytm-rs.
-settings-update-available = Phiên bản { $version } đã ra mắt. { $step }
-settings-update-failed = Không thể kiểm tra các bản cập nhật: { $error }
-settings-update-rate-limited = GitHub đang giới hạn việc kiểm tra bản cập nhật từ mạng của bạn. Hãy thử lại sau { $minutes } phút.
-settings-version = Phiên bản { $version }.
-settings-automatic-updates-desc-packaged = Kiểm tra các phiên bản mới và cho bạn biết khi nào có phiên bản mới.
-settings-automatic-updates-desc = Tải xuống các phiên bản mới ở chế độ nền và cài đặt chúng khi bạn đóng ứng dụng.
-settings-automatic-updates = Cập nhật tự động
-settings-update-channel = Cập nhật kênh
-settings-nightly = Hàng đêm
-settings-stable = Ổn định
 settings-status = Trạng thái
-settings-restart-to-update = Khởi động lại để cập nhật
 settings-download = Tải xuống
-settings-check-now = Kiểm tra ngay
-settings-another-copy = Một bản khác
-settings-another-copy-desc = ytm-rs cũng được cài đặt từ { $kind }. Để xóa bản sao đó, hãy chạy { $cmd }
 # { $kind } above, for the copy from the .deb, the .rpm or the Arch package (install.sh stays as it is).
 settings-another-copy-deb = gói .deb
 settings-another-copy-arch = gói Arch
 settings-another-copy-rpm = gói .rpm
-settings-whats-new = Có gì mới
-settings-whats-new-in = { $version } có gì mới
-
 ## About
 
 settings-about-tagline = Máy khách YouTube Music gốc, nhanh chóng.
+settings-about-build = Bản dựng mới nhất
+settings-about-build-desc = Build { $build } • Cập nhật lúc { $date } ({ $platform })
 settings-copy = Sao chép
 settings-copy-version-tip = Nhấp đúp để sao chép phiên bản
 settings-version-copied = Đã sao chép phiên bản
 settings-log-files = Tệp nhật ký
 settings-log-files-desc = ytm-rs.log của lần chạy này và ytm-rs.prev.log của lần chạy trước, để đính kèm vào báo cáo lỗi.
-settings-about-lyrics-sources = Better Lyrics API: LRCLIB, QQ, KuGou và Better Lyrics TTML
+settings-about-lyrics-sources = Better Lyrics API, LyricsPlus, Apple Music (Paxsenix), Unison, LRCLib, QQ, KuGou, NetEase và Lyrics.ovh
 settings-about-themes-credit = Được chuyển thể từ kho chủ đề Better Lyrics; mỗi thẻ ghi công cho người tạo ra nó
 settings-background = Bối cảnh
 settings-about-background-credit = Một cổng của Kawarp, MIT © Better Lyrics
 settings-fonts-and-icons = Phông chữ và biểu tượng
 settings-about-fonts-credit = Inter, DM Sans, Google Sans Flex, Figtree, Instrument Sans (SIL OFL 1.1) • Lucide (ISC)
 # { $shown } is { $count } written with its thousands separators.
-settings-downloads-and-counting = { $shown } lượt tải xuống tính đến nay
-settings-counting-downloads = Đang đếm số lượt tải xuống…

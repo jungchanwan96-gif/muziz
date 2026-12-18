@@ -160,7 +160,7 @@ impl Default for Background {
             scrim_gradient: None,
             scrim_across: false,
             overlays: Vec::new(),
-            crossfade_secs: 1.4,
+            crossfade_secs: 3.0,
             crossfade_delay: 0.0,
             beat_threshold: 0.0,
             auto_dim: 0.0,
@@ -1922,7 +1922,7 @@ impl Default for AppStyle {
             menu_border: 0.0,
             menu_color: String::new(),
             hover: 1.0,
-            text_dim: "#aaaaaa".into(),
+            text_dim: "#ffffff99".into(),
             search_radius: 8.0,
             search_alpha: 0.09,
             search_border: 0.0,
@@ -2055,14 +2055,15 @@ pub fn paint(name: &str, accent: Color32) -> Color32 {
     }
 }
 
-/// "#rrggbb" as a colour.
+/// "#rrggbb" or "#rrggbbaa" as a colour.
 pub fn hex(s: &str) -> Option<Color32> {
     let s = s.strip_prefix('#')?;
-    if s.len() != 6 {
-        return None;
-    }
     let v = u32::from_str_radix(s, 16).ok()?;
-    Some(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+    match s.len() {
+        6 => Some(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)),
+        8 => Some(Color32::from_rgba_unmultiplied((v >> 24) as u8, (v >> 16) as u8, (v >> 8) as u8, v as u8)),
+        _ => None,
+    }
 }
 
 const FILES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/theme_presets.rs"));

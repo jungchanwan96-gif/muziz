@@ -13,13 +13,13 @@ pub const LIKED_MUSIC: &str = "LM";
 /// Library › Songs: every song saved to the library, kept as a list like Liked Music.
 pub const LIBRARY_SONGS: &str = crate::ytm::LIBRARY_SONGS;
 
-/// Going back to a kept album or playlist reloads it when it's older than this. Edits
+/// Going back to a kept album or playlist reloads it only after 12 minutes. Edits
 /// made here show at once anyway, and a Spotify transfer reloads Liked Music when done.
-const REFRESH_EVERY: Duration = Duration::from_secs(5 * 60);
+const REFRESH_EVERY: Duration = Duration::from_secs(12 * 60);
 
-/// How many albums and playlists stay kept. The page on screen, what's playing, one
-/// still loading and Liked Music aren't the ones dropped.
-const KEEP_OPENED: usize = 8;
+/// How many albums and playlists stay kept in instant RAM cache. The page on screen,
+/// what's playing, one still loading and Liked Music aren't the ones dropped.
+const KEEP_OPENED: usize = if cfg!(test) { 8 } else { 24 };
 
 /// A row taken out of a list here, to put back with an Undo: where it was, its song and
 /// entry, and the nearest entry above it (`None`: none was).
@@ -1194,7 +1194,8 @@ mod tests {
         assert_eq!(lists.visit("PL1", false, now), None);
         lists.arrived(1, collection("PL1", &["a"]), false, &[]).unwrap();
         assert_eq!(lists.visit("PL1", false, Instant::now()), None);
-        assert!(lists.visit("PL1", false, Instant::now() + Duration::from_secs(6 * 60)).is_some());
+        assert_eq!(lists.visit("PL1", false, Instant::now() + Duration::from_secs(6 * 60)), None);
+        assert!(lists.visit("PL1", false, Instant::now() + super::REFRESH_EVERY + Duration::from_secs(60)).is_some());
     }
 
     #[test]

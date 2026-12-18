@@ -45,7 +45,6 @@ recognize-no-match = Geen treffer
 recognize-no-match-line = Shazam kent deze niet
 recognize-failed = Herkennen lukt niet
 recognize-unsupported = Deze computer kan niet opnemen wat hij afspeelt
-recognize-headset-output = Een headset kan niet worden afgeluisterd. Zet de geluidsuitvoer op je speakers en probeer het opnieuw.
 recognize-no-device = Er is geen geluidsuitvoer om naar te luisteren
 recognize-nothing-playing = Er speelt niets
 recognize-device-changed = De geluidsuitvoer is veranderd. Probeer het opnieuw.

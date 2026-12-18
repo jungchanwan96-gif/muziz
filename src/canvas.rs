@@ -173,13 +173,24 @@ fn album_id(url: &str) -> Option<String> {
     (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| id.to_owned())
 }
 
+fn is_generic_source_album(album: &str) -> bool {
+    matches!(
+        album.trim().to_ascii_lowercase().as_str(),
+        "" | "apple music" | "spotify" | "soundcloud" | "deezer" | "zing mp3" | "youtube" | "youtube music"
+    )
+}
+
 async fn apple(http: &reqwest::Client, track: &Track) -> Option<String> {
     let token = apple_token(http).await?;
     let title = clean_title(&track.title);
     let artist = track.artists.first()?.name.clone();
     let wanted = split_artists(&artist);
-    let album = track.album.as_ref().map(|a| a.name.as_str()).filter(|a| !a.is_empty())?;
-    let in_term = (!title.to_lowercase().contains(&album.to_lowercase())).then_some(album);
+    let album = track
+        .album
+        .as_ref()
+        .map(|a| a.name.as_str())
+        .filter(|a| !is_generic_source_album(a));
+    let in_term = album.filter(|a| !title.to_lowercase().contains(&a.to_lowercase()));
     let term = [Some(artist.as_str()), Some(title.as_str()), in_term].into_iter().flatten().collect::<Vec<_>>().join(" ");
     let get = |url: String| {
         let token = token.clone();
@@ -188,25 +199,36 @@ async fn apple(http: &reqwest::Client, track: &Track) -> Option<String> {
             r.error_for_status().ok()?.json::<serde_json::Value>().await.ok()
         }
     };
-    let mut url = url::Url::parse("https://amp-api.music.apple.com/v1/catalog/us/search").ok()?;
-    url.query_pairs_mut().append_pair("term", &term).append_pair("types", "songs").append_pair("limit", "10").append_pair("extend", "editorialVideo").append_pair("include", "albums");
-    let found = get(url.into()).await?;
-    for hit in found["results"]["songs"]["data"].as_array()? {
-        let a = &hit["attributes"];
-        let hit_album = a["albumName"].as_str().unwrap_or("");
-        let hit_title = a["name"].as_str().unwrap_or("");
-        if compilation(hit_album) || !own_album(hit_album, hit_title, album, &track.title) || !same_artists(&wanted, a["artistName"].as_str().unwrap_or("")) || !same_title(hit_title, &title) {
+    // Try both Vietnam (`vn`) and US (`us`) Apple Music storefronts so both V-Pop/Asian
+    // and international releases find their official Motion Artwork.
+    for storefront in ["vn", "us"] {
+        let Ok(mut url) = url::Url::parse(&format!("https://amp-api.music.apple.com/v1/catalog/{storefront}/search")) else {
             continue;
-        }
-        if let Some(clip) = motion(&a["editorialVideo"]) {
-            return Some(clip);
-        }
-        // The song's album has the clip, more often than the song itself. Search results
-        // seldom carry the album's link: its id is also in the song's own web address.
-        let Some(id) = hit["relationships"]["albums"]["data"][0]["id"].as_str().map(str::to_owned).or_else(|| album_id(a["url"].as_str()?)) else { continue };
-        let Some(album) = get(format!("https://amp-api.music.apple.com/v1/catalog/us/albums/{id}?extend=editorialVideo")).await else { continue };
-        if let Some(clip) = motion(&album["data"][0]["attributes"]["editorialVideo"]) {
-            return Some(clip);
+        };
+        url.query_pairs_mut().append_pair("term", &term).append_pair("types", "songs").append_pair("limit", "10").append_pair("extend", "editorialVideo").append_pair("include", "albums");
+        let Some(found) = get(url.into()).await else { continue };
+        let Some(hits) = found["results"]["songs"]["data"].as_array() else { continue };
+        for hit in hits {
+            let a = &hit["attributes"];
+            let hit_album = a["albumName"].as_str().unwrap_or("");
+            let hit_title = a["name"].as_str().unwrap_or("");
+            let album_ok = match album {
+                Some(al) => own_album(hit_album, hit_title, al, &track.title),
+                None => !hit_album.is_empty(),
+            };
+            if compilation(hit_album) || !album_ok || !same_artists(&wanted, a["artistName"].as_str().unwrap_or("")) || !same_title(hit_title, &title) {
+                continue;
+            }
+            if let Some(clip) = motion(&a["editorialVideo"]) {
+                return Some(clip);
+            }
+            // The song's album has the clip, more often than the song itself. Search results
+            // seldom carry the album's link: its id is also in the song's own web address.
+            let Some(id) = hit["relationships"]["albums"]["data"][0]["id"].as_str().map(str::to_owned).or_else(|| album_id(a["url"].as_str()?)) else { continue };
+            let Some(album_json) = get(format!("https://amp-api.music.apple.com/v1/catalog/{storefront}/albums/{id}?extend=editorialVideo")).await else { continue };
+            if let Some(clip) = motion(&album_json["data"][0]["attributes"]["editorialVideo"]) {
+                return Some(clip);
+            }
         }
     }
     None
@@ -255,9 +277,7 @@ pub async fn find(http: &reqwest::Client, data_dir: &Path, track: &Track) -> Opt
     if let Ok(url) = std::env::var("YTM_CANVAS") {
         return Some(url);
     }
-    // Without the album, a clip can't be told from another album's: none, and nothing kept
-    // that would stand when the album is known.
-    if track.album.as_ref().is_none_or(|a| a.name.is_empty()) {
+    if track.title.trim().is_empty() || track.artists.is_empty() {
         return None;
     }
     let now = crate::unix_secs();

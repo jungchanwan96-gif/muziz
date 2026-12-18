@@ -192,16 +192,27 @@ fn hls_segments(media: &str) -> (Vec<(f64, String)>, f64) {
     (out, at)
 }
 
-/// A video's H.264 in fragmented MP4, the only video this app decodes.
+/// A video's H.264 stream: HLS MPEG-TS segments (`Hls`) or fragmented MP4 (`Mp4`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct VideoStream {
-    pub url: String,
     pub width: u32,
     pub height: u32,
-    /// Last byte of the header.
-    pub init_end: u64,
-    /// First and last byte of the fragment index.
-    pub index: (u64, u64),
+    pub source: VideoSource,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum VideoSource {
+    Hls {
+        /// Each segment's playlist start time (s) and URL.
+        segments: Vec<(f64, String)>,
+    },
+    Mp4 {
+        url: String,
+        /// Last byte of the header.
+        init_end: u64,
+        /// First and last byte of the fragment index.
+        index: (u64, u64),
+    },
 }
 
 /// The best of `formats` at most `max_height` tall. Of two as tall, the lower frame rate:
@@ -215,12 +226,101 @@ fn pick_video(formats: &[Value], max_height: u64) -> Option<VideoStream> {
         .max_by_key(|f| (f["height"].as_u64(), std::cmp::Reverse(f["fps"].as_u64())))
         .and_then(|f| {
             let (_, init_end) = range(&f["initRange"])?;
-            Some(VideoStream { url: f["url"].as_str()?.to_owned(), width: f["width"].as_u64()? as u32, height: f["height"].as_u64()? as u32, init_end, index: range(&f["indexRange"])? })
+            Some(VideoStream {
+                width: f["width"].as_u64()? as u32,
+                height: f["height"].as_u64()? as u32,
+                source: VideoSource::Mp4 { url: f["url"].as_str()?.to_owned(), init_end, index: range(&f["indexRange"])? },
+            })
         })
+}
+
+/// Extract `KEY=value` (with optional enclosing quotes) from an `#EXT-X-STREAM-INF:` attribute list.
+fn hls_attr<'a>(attrs: &'a str, key: &str) -> Option<&'a str> {
+    let mut rest = attrs.trim_start();
+    while !rest.is_empty() {
+        let eq = rest.find('=')?;
+        let name = rest[..eq].trim();
+        let after_eq = &rest[eq + 1..];
+        let (val, next) = if let Some(inner) = after_eq.strip_prefix('"') {
+            let end = inner.find('"')?;
+            let after_quote = &inner[end + 1..];
+            (&inner[..end], after_quote.strip_prefix(',').unwrap_or(after_quote))
+        } else if let Some(comma) = after_eq.find(',') {
+            (&after_eq[..comma], &after_eq[comma + 1..])
+        } else {
+            (after_eq, "")
+        };
+        if name == key {
+            return Some(val);
+        }
+        rest = next.trim_start();
+    }
+    None
+}
+
+#[derive(Debug, PartialEq)]
+struct HlsVideoVariant {
+    width: u32,
+    height: u32,
+    url: String,
+}
+
+/// Picks the tallest H.264 (`avc1`) variant within `max_height` from an HLS master manifest,
+/// preferring <= 30 fps just like `pick_video`.
+fn pick_hls_video(master_base: Option<&reqwest::Url>, master: &str, max_height: u64) -> Option<HlsVideoVariant> {
+    let mut lines = master.lines().map(str::trim);
+    let mut best: Option<((u64, std::cmp::Reverse<u64>, bool, u64), HlsVideoVariant)> = None;
+    while let Some(line) = lines.next() {
+        let Some(attrs) = line.strip_prefix("#EXT-X-STREAM-INF:") else { continue };
+        let uri = lines.find(|l| !l.is_empty() && !l.starts_with('#'))?;
+        let codecs = hls_attr(attrs, "CODECS")?;
+        if !codecs.split(',').any(|c| c.trim().starts_with("avc1.")) {
+            continue;
+        }
+        let res = hls_attr(attrs, "RESOLUTION")?;
+        let (w_str, h_str) = res.split_once('x')?;
+        let (width, height): (u64, u64) = (w_str.parse().ok()?, h_str.parse().ok()?);
+        if height == 0 || height > max_height {
+            continue;
+        }
+        let fps = hls_attr(attrs, "FRAME-RATE").and_then(|v| v.parse::<f64>().ok()).map_or(30, |f| f.round() as u64);
+        let bw = hls_attr(attrs, "BANDWIDTH").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let aac_lc = hls_attr(attrs, "AUDIO") == Some("234");
+        let url = match master_base.and_then(|b| b.join(uri).ok()) {
+            Some(resolved) => resolved.into(),
+            None => uri.to_owned(),
+        };
+        let key = (height, std::cmp::Reverse(fps), aac_lc, bw);
+        if best.as_ref().is_none_or(|(k, _)| key > *k) {
+            best = Some((key, HlsVideoVariant { width: width as u32, height: height as u32, url }));
+        }
+    }
+    best.map(|(_, v)| v)
+}
+
+async fn hls_video(http: &reqwest::Client, master_url: &str, max_height: u64) -> anyhow::Result<VideoStream> {
+    let master_resp = http.get(master_url).header("User-Agent", UA).timeout(std::time::Duration::from_secs(8)).send().await?.error_for_status()?;
+    let master_base = master_resp.url().clone();
+    let master = master_resp.text().await?;
+    let variant = pick_hls_video(Some(&master_base), &master, max_height).ok_or_else(|| anyhow::anyhow!("no H.264 stream within {max_height}p in HLS manifest"))?;
+    let media_resp = http.get(&variant.url).header("User-Agent", UA).timeout(std::time::Duration::from_secs(8)).send().await?.error_for_status()?;
+    let media_base = media_resp.url().clone();
+    let media = media_resp.text().await?;
+    let playlist = crate::hls::media_playlist(&media_base, &media)?;
+    Ok(VideoStream { width: variant.width, height: variant.height, source: VideoSource::Hls { segments: playlist.segments } })
 }
 
 pub async fn video_stream(http: &reqwest::Client, video_id: &str, visitor_data: &str, max_height: u64) -> anyhow::Result<VideoStream> {
     let resp = player(http, video_id, visitor_data).await?;
+    if let Some(master_url) = resp["streamingData"]["hlsManifestUrl"].as_str() {
+        match hls_video(http, master_url, max_height).await {
+            Ok(stream) => {
+                log::info!("visionOS: {video_id} HLS video {}x{}", stream.width, stream.height);
+                return Ok(stream);
+            }
+            Err(e) => log::debug!("visionOS: {video_id} HLS video unavailable ({e:#}), trying progressive MP4"),
+        }
+    }
     let formats = resp["streamingData"]["adaptiveFormats"].as_array().map(Vec::as_slice).unwrap_or_default();
     pick_video(formats, max_height).ok_or_else(|| anyhow::anyhow!("no H.264 video in visionOS player response"))
 }
@@ -336,8 +436,9 @@ mod tests {
         let format = |itag: u64, mime: &str, height: u64| json!({"itag": itag, "mimeType": mime, "height": height, "width": height * 16 / 9, "url": format!("u{itag}"), "initRange": {"start": "0", "end": "740"}, "indexRange": {"start": "741", "end": "2000"}});
         let formats = [format(137, "video/mp4; codecs=\"avc1.640028\"", 1080), format(136, "video/mp4; codecs=\"avc1.4D401F\"", 720), format(135, "video/mp4; codecs=\"avc1.4D401E\"", 480), format(247, "video/webm; codecs=\"vp9\"", 720), format(398, "video/mp4; codecs=\"av01.0.05M.08\"", 720)];
         let v = pick_video(&formats, 720).unwrap();
-        assert_eq!((v.url.as_str(), v.height, v.init_end, v.index), ("u136", 720, 740, (741, 2000)));
-        assert_eq!(pick_video(&formats, 480).unwrap().url, "u135");
+        assert_eq!(v.height, 720);
+        assert_eq!(v.source, VideoSource::Mp4 { url: "u136".into(), init_end: 740, index: (741, 2000) });
+        assert_eq!(pick_video(&formats, 480).unwrap().source, VideoSource::Mp4 { url: "u135".into(), init_end: 740, index: (741, 2000) });
         assert_eq!(pick_video(&formats, 100), None);
         assert_eq!(pick_video(&formats[3..], 1080), None);
         // The 30 fps one of the same height, whichever comes first.
@@ -346,8 +447,27 @@ mod tests {
             f["fps"] = json!(fps);
             f
         };
-        assert_eq!(pick_video(&[at(298, 60), at(136, 30)], 720).unwrap().url, "u136");
-        assert_eq!(pick_video(&[at(136, 30), at(298, 60)], 720).unwrap().url, "u136");
+        let u136 = VideoSource::Mp4 { url: "u136".into(), init_end: 740, index: (741, 2000) };
+        assert_eq!(pick_video(&[at(298, 60), at(136, 30)], 720).unwrap().source, u136);
+        assert_eq!(pick_video(&[at(136, 30), at(298, 60)], 720).unwrap().source, u136);
+    }
+
+    #[test]
+    fn hls_video_picks_tallest_h264_and_prefers_30fps() {
+        let master = "#EXTM3U\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=357555,CODECS=\"avc1.4D401F,mp4a.40.2\",RESOLUTION=1280x720,FRAME-RATE=30,AUDIO=\"234\"\n\
+            https://v/720-30.m3u8\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=600000,CODECS=\"avc1.4D4020,mp4a.40.2\",RESOLUTION=1280x720,FRAME-RATE=60,AUDIO=\"234\"\n\
+            https://v/720-60.m3u8\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=1007421,CODECS=\"avc1.640028,mp4a.40.2\",RESOLUTION=1920x1080,FRAME-RATE=30,AUDIO=\"234\"\n\
+            https://v/1080.m3u8\n\
+            #EXT-X-STREAM-INF:BANDWIDTH=9684700,CODECS=\"vp09.00.50.08,mp4a.40.2\",RESOLUTION=3840x2160,FRAME-RATE=30,AUDIO=\"234\"\n\
+            https://v/2160-vp9.m3u8\n";
+        let v1080 = pick_hls_video(None, master, 1080).unwrap();
+        assert_eq!((v1080.width, v1080.height, v1080.url.as_str()), (1920, 1080, "https://v/1080.m3u8"));
+        let v720 = pick_hls_video(None, master, 720).unwrap();
+        assert_eq!((v720.width, v720.height, v720.url.as_str()), (1280, 720, "https://v/720-30.m3u8"));
+        assert!(pick_hls_video(None, master, 240).is_none());
     }
 
     #[test]

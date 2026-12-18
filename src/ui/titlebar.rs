@@ -507,10 +507,80 @@ fn double_tapped(ui: &Ui, resp: &egui::Response) -> bool {
     double
 }
 
-/// [`drag_area`] without the double-click, with or without the system's frame (the mini
-/// player moves by its background everywhere): the response, for the caller's double-click.
+#[cfg(test)]
 pub fn drag_strip(ui: &Ui, rect: Rect, id: &str) -> egui::Response {
     drag_strip_with(ui, rect, id, false)
+}
+
+const MINI_DRAG_BLOCKED: &str = "mini-drag-blocked";
+const MINI_DRAG_EXCLUDE: &str = "mini-drag-exclude";
+
+/// Mark the active press as belonging to a mini-player control or seek bar so dragging on it
+/// never detaches into a window move.
+pub fn block_mini_drag(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(Id::unique(MINI_DRAG_BLOCKED), true));
+}
+
+/// Exclude `rect` (e.g. an embedded horizontal scroll strip) from `drag_mini`'s drag grab
+/// so dragging or scrolling inside it moves the list instead of the floating window.
+pub fn exclude_mini_drag(ctx: &egui::Context, rect: Option<Rect>) {
+    let key = Id::unique(MINI_DRAG_EXCLUDE);
+    match rect {
+        Some(r) => {
+            ctx.data_mut(|d| d.insert_temp(key, r));
+        }
+        None => {
+            ctx.data_mut(|d| d.remove::<Rect>(key));
+        }
+    }
+}
+
+/// Background drag area for the Mini / PiP player: grabs anywhere inside `rect` (including
+/// cover art and lyric lines) unless an interactive control or seek bar claimed the press, and
+/// uses unconstrained macOS dragging so the PiP window can be placed anywhere on screen.
+pub fn drag_mini(ui: &Ui, rect: Rect, id: &str) -> egui::Response {
+    let ctx = ui.ctx();
+    let exclude = ctx.data(|d| d.get_temp::<Rect>(Id::unique(MINI_DRAG_EXCLUDE)));
+    let (pressed, down, dragging, press, hover) = ui.input(|i| {
+        (
+            i.pointer.primary_pressed(),
+            i.pointer.primary_down(),
+            i.pointer.is_decidedly_dragging(),
+            i.pointer.press_origin(),
+            i.pointer.hover_pos(),
+        )
+    });
+    let in_exclude = exclude.is_some_and(|ex| press.or(hover).is_some_and(|p| ex.contains(p)));
+    let block_id = Id::unique(("titlebar-drag-block", id));
+    if !in_exclude {
+        ui.interact(rect, block_id, Sense::DRAG);
+    }
+    let resp = ui.interact(rect, Id::unique(("titlebar-drag", id)), Sense::CLICK);
+    let pressed_here = resp.id.with("mini-pressed");
+    let blocked_id = Id::unique(MINI_DRAG_BLOCKED);
+    if pressed {
+        let in_rect = !in_exclude && press.is_some_and(|p| rect.contains(p)) && !egui::Popup::is_any_open(ctx);
+        ctx.data_mut(|d| {
+            d.insert_temp(blocked_id, false);
+            d.insert_temp(pressed_here, in_rect);
+        });
+    } else if !down {
+        ctx.data_mut(|d| {
+            d.remove::<bool>(pressed_here);
+            d.remove::<bool>(blocked_id);
+        });
+    }
+    let other_dragged = ctx.dragged_id().is_some_and(|did| did != block_id);
+    let blocked = in_exclude || ctx.data(|d| d.get_temp::<bool>(blocked_id)).unwrap_or(false) || other_dragged || egui::Popup::is_any_open(ctx);
+    if !blocked && !resp.double_clicked() && down && dragging && ctx.data_mut(|d| d.remove_temp::<bool>(pressed_here)).unwrap_or(false) {
+        if !crate::fullscreen::start_unconstrained_drag() {
+            let from = press.map(|p| p * ui.input(|i| i.pixels_per_point())).map(|p| (p.x.round() as i32, p.y.round() as i32));
+            if !from.is_some_and(crate::fullscreen::start_drag) {
+                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            }
+        }
+    }
+    resp
 }
 
 fn drag_strip_with(ui: &Ui, rect: Rect, id: &str, avoid_search: bool) -> egui::Response {

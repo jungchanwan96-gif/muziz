@@ -13,7 +13,6 @@ settings-appearance = Зовнішній вигляд
 settings-connections = Підключення
 settings-account = Обліковий запис
 settings-general = Загальні
-settings-keyboard-shortcuts = Комбінації клавіш
 settings-about = Про застосунок
 settings-content-and-ratings = Вміст і рейтинги
 settings-advanced = Додатково
@@ -103,8 +102,6 @@ settings-ratings-hold-to-remove = Утримуйте, щоб зняти впод
 
 settings-sound = Звук
 settings-volume-normalization = Нормалізація гучності
-settings-logarithmic-volume = Логарифмічна шкала гучності
-settings-logarithmic-volume-desc = Налаштовує шкалу відповідно до сприйняття звуку, щоб було легше регулювати низьку гучність.
 settings-fade-when-pausing = Плавне затихання під час паузи
 settings-fade-when-pausing-desc = За п’яту частину секунди плавно зменшує гучність під час паузи та збільшує її після відновлення. Якщо вимкнути, відтворення зупиняється й відновлюється одразу.
 settings-high-quality-audio = Висока якість звуку
@@ -142,20 +139,8 @@ settings-centre = По центру
 
 settings-equalizer = Еквалайзер
 settings-equalizer-desc = Налаштовує звучання від глибоких басів до високих частот. Змінюється лише ваш звук. Завантаження та звук інших учасників не змінюються.
-settings-preset = Передустановка
 settings-custom = Власна
-settings-equalizer-preset = Передустановка еквалайзера
 # The equalizer's presets.
-settings-eq-flat = Рівний
-settings-eq-bass-boost = Підсилення басів
-settings-eq-treble-boost = Підсилення високих
-settings-eq-vocal = Вокал
-settings-eq-rock = Рок
-settings-eq-pop = Поп
-settings-eq-electronic = Електроніка
-settings-eq-acoustic = Акустика
-settings-eq-classical = Класика
-settings-eq-late-night = Нічний
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = еквалайзер смуги баси середні високі частота
 settings-prevent-clipping = Запобігати кліпінгу
@@ -546,40 +531,12 @@ settings-esc = Esc
 
 ## Updates
 
-settings-updates = Оновлення
-settings-updates-dev-build = Оновлення доступні у встановленій або портативній версії. Зараз запущено збірку для розробників.
-settings-checking-for-updates = Перевірка оновлень…
-settings-up-to-date = Установлено останню версію ({ $version }).
-settings-update-downloading = Завантаження { $version }… { $percent }%
-settings-update-ready = Версія { $version } готова. Вона встановиться після закриття ytm-rs.
-settings-update-available = Доступна версія { $version }. { $step }
-settings-update-failed = Не вдалося перевірити оновлення: { $error }
-settings-update-rate-limited = { $minutes ->
-    [one] GitHub обмежує перевірку оновлень із вашої мережі. Спробуйте знову за { $minutes } хвилину.
-    [few] GitHub обмежує перевірку оновлень із вашої мережі. Спробуйте знову за { $minutes } хвилини.
-    [many] GitHub обмежує перевірку оновлень із вашої мережі. Спробуйте знову за { $minutes } хвилин.
-   *[other] GitHub обмежує перевірку оновлень із вашої мережі. Спробуйте знову за { $minutes } хвилини.
-}
-settings-version = Версія { $version }.
-settings-automatic-updates-desc-packaged = Перевіряє наявність нових версій і повідомляє про їхній вихід.
-settings-automatic-updates-desc = Завантажує нові версії у фоновому режимі й установлює їх після закриття застосунку.
-settings-automatic-updates = Автоматичні оновлення
-settings-update-channel = Канал оновлень
-settings-nightly = Нічні збірки
-settings-stable = Стабільний
 settings-status = Стан
-settings-restart-to-update = Перезапустити для оновлення
 settings-download = Завантажити
-settings-check-now = Перевірити зараз
-settings-another-copy = Інша копія
-settings-another-copy-desc = ytm-rs також установлено через { $kind }. Команда видалення цієї копії: { $cmd }
 # { $kind } above, for the copy from the .deb, the .rpm or the Arch package (install.sh stays as it is).
 settings-another-copy-deb = пакет .deb
 settings-another-copy-arch = пакет Arch
 settings-another-copy-rpm = пакет .rpm
-settings-whats-new = Що нового
-settings-whats-new-in = Що нового у { $version }
-
 ## About
 
 settings-about-tagline = Швидкий нативний клієнт для YouTube Music.
@@ -595,10 +552,3 @@ settings-about-background-credit = Порт Kawarp, MIT © Better Lyrics
 settings-fonts-and-icons = Шрифти й піктограми
 settings-about-fonts-credit = Inter, DM Sans, Google Sans Flex, Figtree, Instrument Sans (SIL OFL 1.1) • Lucide (ISC)
 # { $shown } is { $count } written with its thousands separators.
-settings-downloads-and-counting = { $count ->
-    [one] Уже { $shown } завантаження
-    [few] Уже { $shown } завантаження
-    [many] Уже { $shown } завантажень
-   *[other] Уже { $shown } завантаження
-}
-settings-counting-downloads = Підрахунок завантажень…

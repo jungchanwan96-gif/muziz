@@ -13,7 +13,6 @@ settings-appearance = Appearance
 settings-connections = Connections
 settings-account = Account
 settings-general = General
-settings-keyboard-shortcuts = Keyboard shortcuts
 settings-about = About
 settings-content-and-ratings = Content & ratings
 settings-advanced = Advanced
@@ -75,16 +74,19 @@ settings-crossfade-songs = Crossfade songs
 settings-crossfade-songs-desc = Blend the end of each song into the start of the next.
 settings-crossfade-length = Crossfade length
 settings-crossfade-style = Crossfade style
-settings-crossfade-style-desc = Blend at a steady rate, ease into and out of the fade, or switch the bass near the middle.
+settings-crossfade-style-desc = Blend at a steady rate, ease into and out of the fade, switch the bass near the middle, or use DJ Automix to match tempo and blend phrases.
 settings-crossfade-linear = Linear
 settings-crossfade-smooth = Smooth
 settings-crossfade-bass-swap = Bass swap
+settings-crossfade-automix = Automix
 settings-crossfade-when-skipping = Crossfade when skipping
 settings-crossfade-when-skipping-desc = Also fade into the next song when you skip ahead. Going back or picking a song still switches right away.
 settings-skip-silence = Skip silence at the end
 settings-skip-silence-desc = When a song goes quiet for a few seconds in its second half, go on to the next one. Skips long silent endings and the hidden tracks after them.
 settings-keep-screen-on = Keep the screen on while music plays
 settings-keep-screen-on-desc = While a song plays, the app asks the system to keep the display on, as it does for a music video. Either way, music asks the computer not to go to sleep.
+settings-exclusive-audio = Exclusive audio focus
+settings-exclusive-audio-desc = Automatically pause external audio and media players when Muziz starts playing, and pause Muziz when another app starts playing audio.
 settings-hide-explicit-songs = Hide explicit songs
 settings-hide-explicit-songs-desc = Leave songs marked E out of lists, search, the queue and autoplay. Ones already playing finish.
 settings-show-podcasts = Show podcasts
@@ -117,10 +119,6 @@ settings-ratings-hold-to-remove = Hold to remove like
 
 settings-sound = Sound
 settings-volume-normalization = Volume normalization
-settings-logarithmic-volume = Logarithmic volume
-settings-logarithmic-volume-desc = Space the volume slider out the way ears hear loudness, so quiet levels aren't squeezed into its first few pixels.
-settings-volume-step = Volume step
-settings-volume-step-desc = How far a notch of the mouse wheel, or Volume up / down, moves the volume.
 settings-fade-when-pausing = Fade when pausing
 settings-fade-when-pausing-desc = Turn the music down when you pause, and back up when you play again, over a fifth of a second. Off, it stops and starts right away.
 settings-high-quality-audio = High quality audio
@@ -153,25 +151,20 @@ settings-mono-audio-desc = Play both channels in each ear: for one earbud, or he
 settings-balance = Balance
 settings-balance-desc = Move the sound toward the left or right ear. It stays as loud overall: the side it moves toward gets louder as the other gets quieter.
 settings-centre = Center
+settings-spatial-audio = Spatial Audio
+settings-spatial-audio-desc = Transform stereo music into a 3D soundstage in real time with Mid/Side separation (<150 Hz bass lock, centered 0° vocals), Haas micro-delay, binaural HRTF head-shadow cues, and early room reflections.
+settings-spatial-mode = Spatial Audio profile
+settings-spatial-mode-desc = Choose the acoustic space and width when Spatial Audio is enabled.
+settings-spatial-stage = 3D Binaural Stage
+settings-spatial-hall = Concert Hall
+settings-spatial-studio = Intimate Studio
 
 ## Equalizer
 
 settings-equalizer = Equalizer
 settings-equalizer-desc = Shape the sound from deep bass to treble. Only what you hear changes: not downloads, or what others in a jam hear.
-settings-preset = Preset
 settings-custom = Custom
-settings-equalizer-preset = Equalizer preset
 # The equalizer's presets.
-settings-eq-flat = Flat
-settings-eq-bass-boost = Bass boost
-settings-eq-treble-boost = Treble boost
-settings-eq-vocal = Vocal
-settings-eq-rock = Rock
-settings-eq-pop = Pop
-settings-eq-electronic = Electronic
-settings-eq-acoustic = Acoustic
-settings-eq-classical = Classical
-settings-eq-late-night = Late night
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = Equalizer bands bass mids treble frequency
 settings-prevent-clipping = Prevent clipping
@@ -451,7 +444,7 @@ settings-song-notifications-desc = When a new song starts while the window is mi
 settings-song-notifications-unavailable = Needs the installed app: Windows only shows notifications from apps in the Start menu.
 settings-song-notifications = Song notifications
 settings-media-controls = Media controls
-settings-media-controls-desc = Shows the song in the system's media controls, such as the overlay Windows shows for the media and volume keys. When off, the keyboard's media keys no longer reach the app.
+settings-media-controls-desc = Shows the song on the macOS Lock Screen, Control Center, and system media controls, and lets media keys control playback.
 settings-close-to-tray-restart-desc = On Wayland the window can only hide in the tray and come back after a restart. Until then × minimizes it.
 settings-title-bar = Title bar
 settings-title-bar-desc = Who draws the window's title bar and buttons. Automatic uses ytm-rs's where the desktop draws none (GNOME on Wayland).
@@ -597,55 +590,26 @@ settings-esc = Esc
 
 ## Updates
 
-settings-updates = Updates
-settings-updates-dev-build = Updates only work in the installed or portable app (this is a development build).
-settings-checking-for-updates = Checking for updates…
-settings-up-to-date = You're on the latest version ({ $version }).
-settings-update-downloading = Downloading { $version }… { $percent }%
-settings-update-ready = Version { $version } is ready. It installs when you close ytm-rs.
-settings-update-available = Version { $version } is out. { $step }
-settings-update-failed = Couldn't check for updates: { $error }
-settings-update-rate-limited = { $minutes ->
-    [one] GitHub is limiting update checks from your network. Try again in { $minutes } minute.
-   *[other] GitHub is limiting update checks from your network. Try again in { $minutes } minutes.
-}
-settings-version = Version { $version }.
-settings-automatic-updates-desc-packaged = Check for new versions and tell you when one is out.
-settings-automatic-updates-desc = Download new versions in the background and install them when you close the app.
-settings-automatic-updates = Automatic updates
-settings-update-channel = Update channel
-settings-nightly = Nightly
-settings-stable = Stable
 settings-status = Status
-settings-restart-to-update = Restart to update
 settings-download = Download
-settings-check-now = Check now
-settings-another-copy = Another copy
-settings-another-copy-desc = ytm-rs is also installed from { $kind }. To remove that copy, run { $cmd }
 # { $kind } above, for the copy from the .deb, the .rpm or the Arch package (install.sh stays as it is).
 settings-another-copy-deb = the .deb
 settings-another-copy-arch = the Arch package
 settings-another-copy-rpm = the .rpm
-settings-whats-new = What's new
-settings-whats-new-in = What's new in { $version }
-
 ## About
 
 settings-about-tagline = A fast, native YouTube Music client.
+settings-about-build = Latest build
+settings-about-build-desc = Build { $build } • Built { $date } ({ $platform })
 settings-copy = Copy
 settings-copy-version-tip = Double-click to copy the version
 settings-version-copied = Version copied
 settings-log-files = Log files
 settings-log-files-desc = This run's ytm-rs.log and the last run's ytm-rs.prev.log, to attach to a bug report.
-settings-about-lyrics-sources = Better Lyrics API: LRCLIB, QQ, KuGou and Better Lyrics TTML
+settings-about-lyrics-sources = Better Lyrics API, LyricsPlus, Apple Music (Paxsenix), Unison, LRCLib, QQ, KuGou, NetEase, and Lyrics.ovh
 settings-about-themes-credit = Adapted from the Better Lyrics theme store; each card credits its creators
 settings-background = Background
 settings-about-background-credit = A port of Kawarp, MIT © Better Lyrics
 settings-fonts-and-icons = Fonts and icons
 settings-about-fonts-credit = Inter, DM Sans, Google Sans Flex, Figtree, Instrument Sans (SIL OFL 1.1) • Lucide (ISC)
 # { $shown } is { $count } written with its thousands separators.
-settings-downloads-and-counting = { $count ->
-    [one] { $shown } download and counting
-   *[other] { $shown } downloads and counting
-}
-settings-counting-downloads = Counting downloads…

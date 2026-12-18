@@ -44,14 +44,21 @@ fn as_song_version(play_songs: bool, setting: bool, choice: Option<bool>, music_
     has_song_version(play_songs, music_video, jam) && !video_on(setting, choice)
 }
 
-/// Whether Now playing shows the Song/Video switch: a music video keeps its own; a song
-/// gets one while its music video plays or is known, or when this play chose a side;
-/// songs-only leaves a song without one unless that happened.
-pub(super) fn shows_video_switch(songs_only: bool, choice: Option<bool>, has_video: bool, playing_as: bool, song_video_found: bool, jam: bool) -> bool {
+/// Whether Now playing shows the Music/Video switch: shown ONLY when a real video exists
+/// (either the track itself has video, its resolved stand-in has video, or a paired official
+/// music video was found). Audio-only tracks (including external tracks resolved to an
+/// audio-only YouTube stream) hide both Music and Video tabs completely.
+pub(super) fn shows_video_switch(songs_only: bool, has_video: bool, playing_as_has_video: bool, song_video_found: bool, jam: bool) -> bool {
     if jam {
         return false;
     }
-    has_video || choice.is_some() || playing_as || (!songs_only && song_video_found)
+    has_video || playing_as_has_video || (!songs_only && song_video_found)
+}
+
+/// Default header tab choice: always start on Song (`false`), switching to Video (`true`)
+/// only when explicitly chosen by the user for the current play.
+pub(super) fn tab_video_picked(choice: Option<bool>) -> bool {
+    choice.unwrap_or(false)
 }
 
 impl App {
@@ -179,13 +186,13 @@ impl App {
     /// `t`, when it's a music video to play as its song version. Not in a jam: everyone
     /// there plays the host's exact upload at the host's position.
     pub(super) fn song_of(&self, t: &Track) -> Option<Track> {
-        self.wants_song_version(t).then(|| t.clone())
+        (self.wants_song_version(t) || crate::model::is_external_id(&t.id)).then(|| t.clone())
     }
 
     /// The current track as its song version, following the switch's choice for this play
     /// before the setting.
     fn song_of_current(&self, t: &Track) -> Option<Track> {
-        as_song_version(self.play_songs, self.show_video, self.video_choice(), t.music_video, self.jam.active()).then(|| t.clone())
+        (as_song_version(self.play_songs, self.show_video, self.video_choice(), t.music_video, self.jam.active()) || crate::model::is_external_id(&t.id)).then(|| t.clone())
     }
 
     /// The Song/Video switch's choice for the current track, if one was picked this play.
@@ -199,6 +206,7 @@ impl App {
 
     /// Whether the current play shows video rather than its song: the switch's choice for
     /// it, or the setting.
+    #[allow(dead_code)]
     fn video_on(&self) -> bool {
         video_on(self.show_video, self.video_choice())
     }
@@ -529,7 +537,7 @@ impl App {
         true
     }
 
-    fn hold_interrupted_track(&mut self, at: Duration) {
+    pub(super) fn hold_interrupted_track(&mut self, at: Duration) {
         // Stop would also reset the position to 0:00.
         self.audio.status.position_ms.store(at.as_millis() as u64, Ordering::Relaxed);
         self.resume_at = Some(at);
@@ -549,49 +557,105 @@ impl App {
         self.start_current(at, report, Start::Usual);
     }
 
-    /// The video on show, when one is: the music video playing, or the one picked on a
-    /// song's switch. Lyrics are timed to the song, so they don't go with it.
-    pub(super) fn shown_video(&self) -> Option<&Track> {
-        let t = self.playing_track().filter(|t| t.has_video() && !self.jam.active())?;
-        (self.video_on() || self.playing_as().is_some()).then_some(t)
+    /// Look up any cached paired music video for `current` (falling back to the resolved
+    /// YouTube track ID for external Apple Music / Spotify / Zing / Deezer / SoundCloud tracks).
+    fn cached_music_video(&self, current: &Track) -> Option<&crate::ytm::MusicVideo> {
+        let found = self
+            .music_videos
+            .get(&current.id)
+            .and_then(Option::as_ref)
+            .or_else(|| {
+                self.playing_as()
+                    .and_then(|p| self.music_videos.get(&p.id))
+                    .and_then(Option::as_ref)
+            })?;
+        (!(self.hide_explicit && found.video.explicit)).then_some(found)
     }
 
-    /// What the Song/Video switch shows picked: on a song, whether its music video plays
-    /// in its place; on a video, this play's Video choice (or the setting).
-    pub(super) fn video_picked(&self) -> bool {
-        match self.current() {
-            Some(t) if !t.has_video() => self.playing_as().is_some(),
-            Some(_) => self.video_choice().unwrap_or(self.show_video && self.playing_as().is_none()),
-            None => self.show_video,
+    /// The video on show, when one is: the music video itself, or the song's paired music
+    /// video when the Video tab is active (even while the Song audio plays seamlessly).
+    pub(super) fn shown_video(&self) -> Option<&Track> {
+        if self.jam.active() || !self.video_picked() {
+            return None;
         }
+        if let Some(t) = self.playing_track().filter(|t| t.has_video()) {
+            return Some(t);
+        }
+        let t = self.current()?;
+        if t.has_video() {
+            return Some(t);
+        }
+        self.cached_music_video(t).map(|m| &m.video)
+    }
+
+    /// Milliseconds the currently shown video leads the active audio clock.
+    pub(super) fn video_clock_offset_ms(&self) -> i64 {
+        let Some(video) = self.shown_video() else { return 0 };
+        let Some(audio) = self.playing_track() else { return 0 };
+        if audio.id == video.id {
+            return 0;
+        }
+        let Some(current) = self.current() else { return 0 };
+        self.cached_music_video(current)
+            .filter(|m| m.video.id == video.id)
+            .map_or(0, |m| m.offset_ms)
+    }
+
+    /// What the Song/Video switch shows picked: always defaults to Song (`false`) on every
+    /// play so video tracks never auto-switch to the Video tab unless explicitly chosen.
+    pub(super) fn video_picked(&self) -> bool {
+        tab_video_picked(self.video_choice())
+    }
+
+    /// Switch between the Song and Video tabs seamlessly without stopping, reloading, or
+    /// swapping the active audio stream so playback stays synchronized at the same volume.
+    pub(super) fn switch_song_video_tab(&mut self, video: bool) {
+        if self.jam.active() || self.current().is_none() {
+            return;
+        }
+        if video {
+            let has_real_video = self.current().is_some_and(Track::has_video)
+                || self.playing_as().is_some_and(Track::has_video)
+                || self.song_video().is_some();
+            if !has_real_video {
+                return;
+            }
+        }
+        self.choose_video(video);
     }
 
     /// The current song's music video, for its Song/Video switch. Asked for the first
-    /// time it's wanted, once per song.
+    /// time it's wanted, once per song. For external tracks (Apple Music, Spotify, etc.),
+    /// queries using the resolved YouTube Music song ID once available.
     pub(super) fn song_video(&mut self) -> Option<&crate::ytm::MusicVideo> {
-        let t = self.current().filter(|t| !t.has_video() && !self.jam.active())?;
-        if !self.music_videos.contains_key(&t.id) {
-            let t = t.clone();
+        let t = self.current().filter(|t| !t.has_video() && !self.jam.active())?.clone();
+        let lookup = if crate::model::is_external_id(&t.id) {
+            let resolved = self.playing_as().filter(|p| !p.has_video() && !crate::model::is_external_id(&p.id))?.clone();
+            resolved
+        } else {
+            t.clone()
+        };
+        if !self.music_videos.contains_key(&lookup.id) {
             if self.music_videos.len() >= 1000 {
                 self.music_videos.clear();
             }
-            if let Some(id) = &t.stands_for {
+            if let Some(id) = &lookup.stands_for {
                 // A video liked on YouTube, listed as its matched song: that video is its own.
-                let video = Track { id: id.clone(), video: true, stands_for: None, ..t.clone() };
-                self.music_videos.insert(t.id, Some(crate::ytm::MusicVideo { video, offset_ms: 0 }));
+                let video = Track { id: id.clone(), video: true, stands_for: None, ..lookup.clone() };
+                self.music_videos.insert(lookup.id.clone(), Some(crate::ytm::MusicVideo { video, offset_ms: 0 }));
             } else {
-                self.music_videos.insert(t.id.clone(), None);
-                self.backend.request(Req::MusicVideo(t));
+                self.music_videos.insert(lookup.id.clone(), None);
+                self.backend.request(Req::MusicVideo(lookup));
                 return None;
             }
         }
-        let found = self.current().and_then(|t| self.music_videos.get(&t.id))?.as_ref()?;
-        (!(self.hide_explicit && found.video.explicit)).then_some(found)
+        let current = self.current()?;
+        self.cached_music_video(current)
     }
 
     /// Where the current track is: where it's to start from when it's waiting to (a
     /// switch made while paused), or the player's position.
-    fn current_at(&self) -> Duration {
+    pub(super) fn current_at(&self) -> Duration {
         self.resume_at.unwrap_or_else(|| self.audio.status.position())
     }
 
@@ -620,6 +684,7 @@ impl App {
 
     /// From a song to its music video, at the same place in the song: the video stands
     /// in for it as a song version does for a video, so it's the same play.
+    #[allow(dead_code)]
     pub(super) fn play_music_video(&mut self) {
         if self.playing_as().is_some() {
             return;
@@ -658,6 +723,7 @@ impl App {
         // Noted again once it's playing: one that fails to start has got nowhere.
         self.left_from = None;
         let Some(track) = self.current().cloned() else { return };
+        self.last_played_track = Some(track.clone());
         self.note_list_place(&track.id);
         // A link's time goes before where it was left (#597).
         let linked = if at.is_zero() && !swap && !kept { self.link_start(&track.id, track.duration) } else { None };
@@ -690,15 +756,26 @@ impl App {
         self.audio.status.wanted_gen.store(self.generation, Ordering::Relaxed);
         let shown = carried.clone().unwrap_or_else(|| track.clone());
         self.audio.status.duration_ms.store(shown.duration.map_or(0, |d| d as u64 * 1000), Ordering::Relaxed);
-        // A song running into the next crossfades (so does Next, when that's switched
-        // on); going back or picking a song cuts over.
-        self.audio.send(if self.handoff && from.is_zero() { AudioCmd::Handoff } else { AudioCmd::Stop });
+        // Natural endings (`handoff`) always crossfade when enabled; any manual track switch
+        // (Next, Prev, Queue jump, or clicking a track in any list) crossfades too whenever
+        // `crossfade_skips` is on, while same-track swaps and stream recovery cut cleanly.
+        let do_handoff = should_handoff(self.handoff, self.crossfade_skips, swap, report);
+        if do_handoff && self.crossfade {
+            self.mascot.on_crossfade_transition();
+        }
+        self.audio.send(if do_handoff { AudioCmd::Handoff } else { AudioCmd::Stop });
         self.audio.send(AudioCmd::Warm);
         self.buffering = true;
         self.seek_drag = None;
         // A carried song version goes with its music video, which plays if the song won't.
         // A kept row uses the current preference even when its play starts partway in.
-        let song_of = if carried.is_none() && (at.is_zero() || swap || kept) { self.song_of_current(&track) } else { None };
+        let song_of = if crate::model::is_external_id(&track.id) {
+            Some(track.clone())
+        } else if carried.is_none() && (at.is_zero() || swap || kept) {
+            self.song_of_current(&track)
+        } else {
+            None
+        };
         self.playing_as = carried.clone().map(|song| PlayingAs { generation: self.generation, listed: track.id.clone(), song });
         self.backend.request(Req::Play { video_id: track.id.clone(), generation: self.generation, at: from, report, song_of, song: carried.map(Box::new) });
         self.show_in_media(&shown);
@@ -724,12 +801,22 @@ impl App {
         if self.buffering || duration == 0 || self.jam.guest() {
             return;
         }
+        if let Some(t) = self.last_played_track.take() {
+            self.backend.record_listen(t, at, duration, false);
+        }
         self.resume.note(&id, at, duration);
     }
 
     /// The track playing played to its end: it starts from the top next time.
     pub(super) fn left_at_end(&mut self) {
         if let Some(id) = self.left_from.take() {
+            let duration = (self.audio.status.duration_ms.load(Ordering::Relaxed) / 1000) as u32;
+            if !self.jam.guest()
+                && let Some(t) = self.last_played_track.take().or_else(|| self.current().cloned())
+            {
+                let d = duration.max(t.duration.unwrap_or(180));
+                self.backend.record_listen(t, d, d, true);
+            }
             self.resume.forget(&id);
         }
     }
@@ -754,6 +841,7 @@ impl App {
         self.lyrics_extras = None;
         self.extras_asked = None;
         self.lyric_view.reset();
+        self.video_lyric_view.reset();
         self.backend.request(Req::Lyrics(playing));
         self.segments = None;
         self.request_segments();
@@ -792,6 +880,30 @@ impl App {
     /// Speed, transpose or reverb moved off normal.
     pub(super) fn tempo_changed(&self) -> bool {
         (self.speed - 1.0).abs() > 0.001 || self.transpose != 0 || self.reverb > 0
+    }
+
+    /// Push Spatial Audio settings to the audio engine (automatically bypassed while Mono is on).
+    pub(super) fn sync_spatial(&self) {
+        let mut effective = self.spatial;
+        if self.stereo.mono {
+            effective.enabled = false;
+        }
+        self.audio.set_spatial(effective);
+    }
+
+    /// Push AI Sound settings to the audio engine (click-free 30 ms glide).
+    pub(super) fn sync_ai_sound(&self) {
+        self.audio.set_ai_sound(self.ai_sound);
+    }
+
+    /// Toggle Spatial Audio on/off from player controls or command palette.
+    pub(super) fn toggle_spatial(&mut self) {
+        self.spatial.enabled = !self.spatial.enabled;
+        if self.spatial.enabled && self.stereo.mono {
+            self.stereo.mono = false;
+            self.audio.set_stereo(self.stereo);
+        }
+        self.sync_spatial();
     }
 
     pub(crate) fn set_crossfade(&mut self) {
@@ -1093,10 +1205,9 @@ impl App {
         if !self.queue.advance() {
             return;
         }
-        let ending = self.handoff;
-        self.handoff = ending || self.crossfade_skips;
+        self.mascot.on_skip();
+        self.cover_flip.dir_hint = 1.0;
         self.play_current();
-        self.handoff = ending;
     }
 
     pub(super) fn skip_disliked(&mut self) {
@@ -1130,17 +1241,19 @@ impl App {
         if self.jam.guest() {
             return jam::request(self, crate::jam::Cmd::Prev);
         }
-        if self.audio.status.position() > Duration::from_secs(3) {
-            self.seek_to(Duration::ZERO);
-            return;
-        }
+        // Always step directly to the previous track instead of restarting the current song.
         if self.queue.back() {
+            self.mascot.on_skip();
+            self.cover_flip.dir_hint = -1.0;
             self.play_current();
         }
     }
 
     pub(super) fn seek_to(&mut self, at: Duration) {
         self.seek_wheel_seeked(at.as_secs_f32());
+        if let Some((_, Some(player))) = &self.video {
+            player.note_seek();
+        }
         if self.resume_at.is_some() {
             // Restored but not loaded yet (nothing for the player to seek): move the start point instead.
             self.resume_at = Some(at);
@@ -1213,15 +1326,15 @@ mod tests {
         assert!(as_song_version(true, true, Some(false), true, false));
         // A plain upload has no song version to switch to.
         assert!(!as_song_version(true, true, Some(false), false, false));
-        assert!(shows_video_switch(false, Some(false), true, true, false, false));
-        // A song whose music video was playing, then Song: the switch stays too.
-        assert!(shows_video_switch(false, Some(false), false, false, true, false));
+        assert!(shows_video_switch(false, true, true, false, false));
+        // A song whose paired official music video exists keeps the switch visible.
+        assert!(shows_video_switch(false, false, false, true, false));
 
         // Show music videos off, Video picked for this play: it plays its video, and a new
         // play goes back to its song.
         assert!(video_on(false, Some(true)));
         assert!(!as_song_version(true, false, Some(true), true, false));
-        assert!(shows_video_switch(songs_only(true, false, false), Some(true), true, false, false, false));
+        assert!(shows_video_switch(songs_only(true, false, false), true, false, false, false));
     }
 
     #[test]
@@ -1248,17 +1361,17 @@ mod tests {
         assert!(as_song_version(true, false, None, true, false));
         // Off: an ordinary song keeps no switch, but a music video keeps its own, and a
         // song standing in for a liked video is that video's too.
-        assert!(!shows_video_switch(songs_only(true, false, false), None, false, false, true, false));
-        assert!(shows_video_switch(songs_only(true, false, false), None, true, false, false, false));
-        assert!(shows_video_switch(songs_only(true, false, true), None, false, false, true, false));
-        // A video playing as a stand-in keeps the switch, and so does a side chosen this
-        // play after Song.
-        assert!(shows_video_switch(songs_only(true, false, false), None, false, true, false, false));
-        assert!(shows_video_switch(songs_only(true, false, false), Some(false), false, false, false, false));
+        assert!(!shows_video_switch(songs_only(true, false, false), false, false, true, false));
+        assert!(shows_video_switch(songs_only(true, false, false), true, false, false, false));
+        assert!(shows_video_switch(songs_only(true, false, true), false, false, true, false));
+        // A stand-in that actually has a video shows the switch; an audio-only stand-in
+        // (e.g. Apple Music / Spotify / Zing resolved to audio-only YTM with no MV) hides it.
+        assert!(shows_video_switch(songs_only(true, false, false), false, true, false, false));
+        assert!(!shows_video_switch(false, false, false, false, false));
         // "Songs not videos" off: no song version, though the switch can still show.
         assert!(!as_song_version(false, false, Some(false), true, false));
         // A jam has neither side.
-        assert!(!shows_video_switch(songs_only(true, true, false), Some(false), true, true, true, true));
+        assert!(!shows_video_switch(songs_only(true, true, false), true, true, true, true));
     }
 
     #[test]
@@ -1270,4 +1383,36 @@ mod tests {
         // Already playing the listed upload: nothing to restart.
         assert!(!has_stand_in(false, false));
     }
+
+    #[test]
+    fn manual_track_switches_crossfade_consistently_with_next() {
+        assert!(super::should_handoff(true, false, false, true));
+        assert!(super::should_handoff(false, true, false, true));
+        assert!(!super::should_handoff(false, false, false, true));
+        // Same-track audio/video swaps and stream recovery never overlap with themselves.
+        assert!(!super::should_handoff(false, true, true, false));
+        assert!(!super::should_handoff(false, true, false, false));
+        assert!(!super::should_handoff(true, true, true, true));
+    }
+
+    #[test]
+    fn switching_song_and_video_tabs_keeps_audio_choice_and_clock_offset() {
+        assert!(!video_on(false, Some(false)));
+        assert!(video_on(false, Some(true)));
+        assert!(!video_on(true, Some(false)));
+        assert!(video_on(true, Some(true)));
+    }
+
+    #[test]
+    fn default_tab_is_always_song_even_for_music_video() {
+        assert!(!super::tab_video_picked(None));
+        assert!(!super::tab_video_picked(Some(false)));
+        assert!(super::tab_video_picked(Some(true)));
+    }
+}
+
+/// True when transitioning to the next track should overlap via `AudioCmd::Handoff`
+/// instead of hard-cutting.
+fn should_handoff(handoff: bool, crossfade_skips: bool, swap: bool, report: bool) -> bool {
+    !swap && report && (handoff || crossfade_skips)
 }

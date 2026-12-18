@@ -1,7 +1,5 @@
 ### App interface.
 
-window-update-ready = Đã sẵn sàng cập nhật
-
 ui-off = Tắt
 ui-none = Không có
 ui-normal = Bình thường
@@ -23,22 +21,7 @@ window-restore = Khôi phục
 window-tray-hide = Ẩn nhạc YT
 window-tray-show = Hiện YT Music
 window-quit = Thoát
-window-update-available = Đã có bản cập nhật
-window-release-available = ytm-rs { $version } đã hết
-window-update-to = Khởi động lại để cập nhật lên ytm-rs { $version }
-window-release-notes-github = Ghi chú phát hành đầy đủ trên GitHub
-window-current-version = Phiên bản bạn đang chạy.
-window-loading-notes = Đang tải ghi chú phát hành…
-window-later = Sau này
-window-updated = Đã cập nhật lên { $version }
-window-what-changed = Đây là những gì đã thay đổi.
 # Last in the card shown after updating, for the changes it leaves out.
-window-more-changes = + { $count } thay đổi khác
-window-dismiss = Loại bỏ
-window-all-notes = Xem tất cả ghi chú
-window-got-it = Hiểu rồi
-window-installed-when-closed = Phiên bản { $version } đã sẵn sàng. Nó cài đặt khi bạn đóng ứng dụng.
-window-notes-status = Bạn đang sử dụng { $version }. { $step }
 window-package-instructions = Tải xuống gói mới và cài đặt nó với sudo pacman -U.
 window-package-download = Tải xuống .deb mới và mở nó để cài đặt nó qua cái này.
 window-package-rpm = Tải .rpm mới và cài đè lên bản này bằng sudo dnf install trên Fedora hoặc sudo zypper install --oldpackage --allow-unsigned-rpm trên openSUSE.

@@ -1,7 +1,5 @@
 ### App interface.
 
-window-update-ready = อัปเดตพร้อมแล้ว
-
 ui-off = ปิด
 ui-none = ไม่มี
 ui-normal = ปกติ
@@ -23,22 +21,7 @@ window-restore = คืนค่า
 window-tray-hide = ซ่อนเพลง YT
 window-tray-show = แสดง YT Music
 window-quit = ลาออก
-window-update-available = มีการอัปเดตแล้ว
-window-release-available = ytm-rs { $version } หมดแล้ว
-window-update-to = รีสตาร์ทเพื่ออัปเดตเป็น ytm-rs { $version }
-window-release-notes-github = บันทึกประจำรุ่นฉบับเต็มของ GitHub
-window-current-version = เวอร์ชันที่คุณใช้งานอยู่
-window-loading-notes = กำลังโหลดบันทึกประจำรุ่น...
-window-later = ต่อมา
-window-updated = อัปเดตเป็น { $version }
-window-what-changed = นี่คือสิ่งที่เปลี่ยนแปลงไป
 # Last in the card shown after updating, for the changes it leaves out.
-window-more-changes = + การเปลี่ยนแปลงเพิ่มเติม { $count } รายการ
-window-dismiss = ยกเลิก
-window-all-notes = ดูหมายเหตุทั้งหมด
-window-got-it = เข้าใจแล้ว
-window-installed-when-closed = เวอร์ชัน { $version } พร้อมใช้งานแล้ว จะติดตั้งเมื่อคุณปิดแอป
-window-notes-status = คุณอยู่ที่ { $version } { $step }
 window-package-instructions = ดาวน์โหลดแพ็คเกจใหม่และติดตั้งด้วย sudo pacman -U
 window-package-download = ดาวน์โหลด .deb ใหม่และเปิดขึ้นมาเพื่อติดตั้งทับอันนี้
 window-package-rpm = ดาวน์โหลด .rpm ใหม่แล้วติดตั้งทับอันนี้ โดยใช้ sudo dnf install บน Fedora หรือ sudo zypper install --oldpackage --allow-unsigned-rpm บน openSUSE

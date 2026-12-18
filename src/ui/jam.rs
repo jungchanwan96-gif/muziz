@@ -947,7 +947,7 @@ fn room(app: &mut App, ui: &mut Ui) {
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            if pill(ui, crate::tr!("ui-copy-link"), Some(icon::LINK), true).clicked() {
+            if pill(ui, crate::tr!("ui-copy-link"), Some(icon::COPY), true).clicked() {
                 app.share_pending = Some(crate::jam::share_link(&code));
                 app.toast(crate::tr!("status-link-copied"));
             }

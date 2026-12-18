@@ -46,7 +46,6 @@ recognize-no-match = לא נמצאה התאמה
 recognize-no-match-line = Shazam לא מכיר את השיר הזה
 recognize-failed = הזיהוי נכשל
 recognize-unsupported = המחשב הזה לא יכול להקליט את מה שהוא מנגן
-recognize-headset-output = אי אפשר להאזין לאוזניות. יש להעביר את פלט השמע לרמקולים ולנסות שוב.
 recognize-no-device = אין פלט שמע להאזנה
 recognize-nothing-playing = שום דבר לא מתנגן
 recognize-device-changed = פלט השמע השתנה. יש לנסות שוב.

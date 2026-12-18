@@ -14,6 +14,7 @@ mod airplay;
 mod chromecast;
 mod art;
 mod audio;
+mod audio_focus;
 mod awake;
 mod backdrop;
 mod backend;
@@ -21,6 +22,7 @@ mod bidi;
 mod cache;
 mod canvas;
 mod deeplink;
+mod defaults;
 mod destination;
 mod discord;
 #[cfg(target_os = "macos")]
@@ -51,9 +53,11 @@ mod notify;
 mod open;
 mod opus;
 mod preset;
+mod recommend;
 mod recognize;
 mod remote;
 mod shader;
+mod sources;
 mod sponsorblock;
 mod stream;
 mod theme;
@@ -65,6 +69,8 @@ mod turnstile;
 mod ui;
 mod update;
 mod video;
+#[cfg(target_os = "macos")]
+mod video_vt;
 mod webmusic;
 mod ytdlp;
 mod ytm;
@@ -137,6 +143,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     init_logging();
+    defaults::seed(&data_dir());
     settle_window_system();
     trim_heap_periodically();
     update::clean_portable();
@@ -149,8 +156,8 @@ fn main() -> eframe::Result {
     let background = std::env::var_os("YTM_BACKGROUND").is_some();
     ui::init_titlebar(&data_dir());
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("YT Music")
-        .with_app_id("ytm-rs")
+        .with_title("Muziz")
+        .with_app_id("Muziz")
         .with_inner_size(DEFAULT_SIZE)
         .with_min_inner_size(MIN_SIZE)
         // Windows, and Linux where the desktop draws none: the app draws its own title
@@ -203,7 +210,7 @@ fn main() -> eframe::Result {
     // `swap_buffers` an hour in) isn't one at start-up and shouldn't switch renderers.
     let started = std::cell::Cell::new(false);
     let run = eframe::run_native(
-        "ytm-rs",
+        "Muziz",
         options,
         Box::new(|cc| {
             started.set(true);
@@ -244,18 +251,9 @@ fn main() -> eframe::Result {
                 deeplink::register_protocol();
             }
 
-            let volume = cc
-                .storage
-                .and_then(|s| s.get_string("volume"))
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(0.8f32);
-            // The slider is logarithmic unless turned off. A volume saved before that
-            // existed was linear: move it to where it sounds the same.
-            let log_setting = cc.storage.and_then(|s| s.get_string("log_volume"));
-            let log_volume = log_setting.as_deref().is_none_or(|v| v == "1");
-            let volume = if log_setting.is_none() { volume.cbrt() } else { volume };
-            // Dev hook: YTM_MUTE starts silent and never persists the volume.
-            let volume = if std::env::var_os("YTM_MUTE").is_some() { 0.0 } else { volume };
+            // System volume controls playback loudness directly; keep in-app gain at unity (1.0).
+            let volume = if std::env::var_os("YTM_MUTE").is_some() { 0.0 } else { 1.0_f32 };
+            let log_volume = false;
 
             let device = destination::Destination::parse(&cc.storage.and_then(|s| s.get_string("output_device")).unwrap_or_default());
             // Before the audio engine, which looks for picked network speakers if it may.
@@ -302,7 +300,9 @@ fn main() -> eframe::Result {
             if let Ok(h) = raw_window_handle::HasWindowHandle::window_handle(cc)
                 && let raw_window_handle::RawWindowHandle::AppKit(h) = h.as_raw()
             {
-                ui::set_titlebar_view(h.ns_view.as_ptr());
+                let view = h.ns_view.as_ptr();
+                fullscreen::set_hwnd(view);
+                ui::set_titlebar_view(view);
             }
             // Settings… (⌘,), Close (⌘W), Quit and the Dock icon (see `macos`).
             #[cfg(target_os = "macos")]
@@ -318,6 +318,14 @@ fn main() -> eframe::Result {
             let shader = std::env::var_os("YTM_NO_SHADER").is_none();
             if let Some(gl) = &cc.gl {
                 shader::install_glass(gl);
+                if shader {
+                    shader::install_plus_lighter(gl);
+                }
+            }
+            if let Some(rs) = &cc.wgpu_render_state
+                && shader
+            {
+                shader::install_plus_lighter_wgpu(rs);
             }
             let bg = match (&cc.gl, &cc.wgpu_render_state) {
                 (Some(gl), _) if shader => shader::Background::new(gl).map_err(|e| log::warn!("background shader unavailable: {e:#}")).ok(),

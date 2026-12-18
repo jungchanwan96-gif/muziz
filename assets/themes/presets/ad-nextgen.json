@@ -149,7 +149,7 @@
     "panel_radius": 16,
     "menu_radius": 16,
     "menu_border": 0.08,
-    "text_dim": "#8c8c8c",
+    "text_dim": "#ffffff99",
     "search_radius": 100,
     "search_border": 0,
     "hide_scrollbars": true,

@@ -13,7 +13,6 @@ settings-appearance = Aparência
 settings-connections = Conexões
 settings-account = Conta
 settings-general = Geral
-settings-keyboard-shortcuts = Atalhos de teclado
 settings-about = Sobre
 settings-content-and-ratings = Conteúdo e classificações
 settings-advanced = Avançado
@@ -103,8 +102,6 @@ settings-ratings-hold-to-remove = Segure para remover a curtida
 
 settings-sound = Som
 settings-volume-normalization = Normalização de volume
-settings-logarithmic-volume = Volume logarítmico
-settings-logarithmic-volume-desc = Espaça o controle de volume como o ouvido percebe o volume, para que os níveis baixos não fiquem comprimidos nos primeiros pixels.
 settings-fade-when-pausing = Reduzir o som gradualmente ao pausar
 settings-fade-when-pausing-desc = Reduz o volume gradualmente ao pausar e o restaura ao retomar, em 0,2 segundo. Desativado, a música para e volta a tocar imediatamente.
 settings-high-quality-audio = Áudio de alta qualidade
@@ -142,20 +139,8 @@ settings-centre = Centro
 
 settings-equalizer = Equalizador
 settings-equalizer-desc = Molda o som do grave profundo ao agudo. Só o que você ouve muda: não downloads, nem o que outros em um jam ouvem.
-settings-preset = Predefinição
 settings-custom = Personalizado
-settings-equalizer-preset = Predefinição do equalizador
 # The equalizer's presets.
-settings-eq-flat = Plano
-settings-eq-bass-boost = Reforço de graves
-settings-eq-treble-boost = Reforço de agudos
-settings-eq-vocal = Vocal
-settings-eq-rock = Rock
-settings-eq-pop = Pop
-settings-eq-electronic = Eletrônica
-settings-eq-acoustic = Acústico
-settings-eq-classical = Clássica
-settings-eq-late-night = Noite
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = Equalizador bandas graves médios agudos frequência
 settings-prevent-clipping = Evitar clipping
@@ -546,38 +531,12 @@ settings-esc = Esc
 
 ## Updates
 
-settings-updates = Atualizações
-settings-updates-dev-build = Atualizações só funcionam no app instalado ou portátil (esta é uma build de desenvolvimento).
-settings-checking-for-updates = Verificando atualizações…
-settings-up-to-date = Você está na versão mais recente ({ $version }).
-settings-update-downloading = Baixando { $version }… { $percent }%
-settings-update-ready = A versão { $version } está pronta. Instala quando você fechar o ytm-rs.
-settings-update-available = A versão { $version } saiu. { $step }
-settings-update-failed = Não foi possível verificar atualizações: { $error }
-settings-update-rate-limited = { $minutes ->
-    [one] O GitHub está limitando as verificações de atualização da sua rede. Tente de novo em { $minutes } minuto.
-   *[other] O GitHub está limitando as verificações de atualização da sua rede. Tente de novo em { $minutes } minutos.
-}
-settings-version = Versão { $version }.
-settings-automatic-updates-desc-packaged = Verificar novas versões e avisar quando uma sair.
-settings-automatic-updates-desc = Baixar novas versões em segundo plano e instalá-las ao fechar o app.
-settings-automatic-updates = Atualizações automáticas
-settings-update-channel = Canal de atualização
-settings-nightly = Nightly
-settings-stable = Estável
 settings-status = Status
-settings-restart-to-update = Reiniciar para atualizar
 settings-download = Baixar
-settings-check-now = Verificar agora
-settings-another-copy = Outra cópia
-settings-another-copy-desc = O ytm-rs também está instalado de { $kind }. Para remover essa cópia, execute { $cmd }
 # { $kind } above, for the copy from the .deb, the .rpm or the Arch package (install.sh stays as it is).
 settings-another-copy-deb = o .deb
 settings-another-copy-arch = o pacote do Arch
 settings-another-copy-rpm = o .rpm
-settings-whats-new = Novidades
-settings-whats-new-in = Novidades em { $version }
-
 ## About
 
 settings-about-tagline = Um cliente nativo e rápido do YouTube Music.
@@ -593,8 +552,3 @@ settings-about-background-credit = Um port de Kawarp, MIT © Better Lyrics
 settings-fonts-and-icons = Fontes e ícones
 settings-about-fonts-credit = Inter, DM Sans, Google Sans Flex, Figtree, Instrument Sans (SIL OFL 1.1) • Lucide (ISC)
 # { $shown } is { $count } written with its thousands separators.
-settings-downloads-and-counting = { $count ->
-    [one] { $shown } download e contando
-   *[other] { $shown } downloads e contando
-}
-settings-counting-downloads = Contando downloads…

@@ -298,49 +298,19 @@ pub fn paint(ui: &Ui, name: &str, center: Pos2, size: f32, color: Color32) -> bo
     true
 }
 
-/// Lucide's thumbs-down (ISC, the licence of the icon font the app ships, whose glyph the
-/// song menu shows): the line across its cuff, and the hand.
-const DISLIKE_CUFF: &str = "M17 14V2";
+#[cfg(test)]
 const DISLIKE_HAND: &str = "M9 18.12 10 14H4.17a2 2 0 0 1-1.92-2.56l2.33-8A2 2 0 0 1 6.5 2H20a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-2.76a2 2 0 0 0-1.79 1.11L12 22a3.13 3.13 0 0 1-3-3.88Z";
 
-/// The thumbs-down, `filled` once the song is disliked, as the heart fills once it's liked.
-pub fn dislike(ui: &Ui, center: Pos2, size: f32, filled: bool, color: Color32) {
-    use std::sync::OnceLock;
-
-    static OUTLINE: OnceLock<crate::preset::VectorIcon> = OnceLock::new();
-    static FILL: OnceLock<crate::preset::VectorIcon> = OnceLock::new();
-    let icon = |d: String, stroke| crate::preset::VectorIcon { view: [24.0, 24.0], origin: [0.0, 0.0], d, flip: false, stroke };
-    if filled {
-        let fill = FILL.get_or_init(|| icon(DISLIKE_HAND.to_owned(), 0.0));
-        paint_icon(ui, "thumbs-down-fill", fill, center, size, color);
-    }
-    let outline = OUTLINE.get_or_init(|| icon(format!("{DISLIKE_CUFF}{DISLIKE_HAND}"), 2.0));
-    paint_icon(ui, "thumbs-down", outline, center, size, color);
-}
-
-/// The heart's curve, x = 16 sin³ t, y = 13 cos t − 5 cos 2t − 2 cos 3t − cos 4t, in a box
-/// 34 units wide with its middle at 0, y flipped for the screen.
-fn heart_curve() -> &'static [[f32; 2]] {
-    static CURVE: std::sync::OnceLock<Vec<[f32; 2]>> = std::sync::OnceLock::new();
-    CURVE.get_or_init(|| {
-        (0..64)
-            .map(|i| {
-                let t = i as f32 / 64.0 * std::f32::consts::TAU;
-                let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
-                [16.0 * t.sin().powi(3), -y - 2.5]
-            })
-            .collect()
-    })
-}
-
-/// How much bigger than the heart its texture is: the outline lies on the curve, and half
-/// of it would be cut off at the widest point.
-const HEART_ROOM: f32 = 1.25;
-
-/// The heart in a texture `px` wide, its inside or its outline `line` pixels wide.
+#[cfg(test)]
 fn heart_image(px: usize, filled: bool, line: f32) -> ColorImage {
-    let s = px as f32 / HEART_ROOM / 34.0;
-    let mut pts: Vec<[f32; 2]> = heart_curve().iter().map(|p| [p[0] * s + px as f32 / 2.0, p[1] * s + px as f32 / 2.0]).collect();
+    let s = px as f32 / 1.25 / 34.0;
+    let mut pts: Vec<[f32; 2]> = (0..64)
+        .map(|i| {
+            let t = i as f32 / 64.0 * std::f32::consts::TAU;
+            let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
+            [16.0 * t.sin().powi(3) * s + px as f32 / 2.0, (-y - 2.5) * s + px as f32 / 2.0]
+        })
+        .collect();
     let polys = if filled {
         vec![pts]
     } else {
@@ -351,37 +321,40 @@ fn heart_image(px: usize, filled: bool, line: f32) -> ColorImage {
     ColorImage { size: [px, px], source_size: Vec2::splat(px as f32), pixels }
 }
 
-/// The heart, its inside or its 1.7-point outline. Drawn into a texture like the icons above:
-/// as egui lines, each of its 64 pieces was smoothed on its own and the edge came out soft (#505).
-pub fn heart(ui: &Ui, center: Pos2, size: f32, filled: bool, color: Color32) {
-    let ppp = ui.ctx().pixels_per_point();
-    let side = size * HEART_ROOM;
-    // Sizes in steps of two pixels, so a growing heart doesn't make a texture every frame.
-    let px = (((side * ppp) as usize + 1) & !1).clamp(8, 320);
-    let key = egui::Id::unique(("vector-heart", filled, px, (ppp * 100.0) as u32));
-    let tex = ui.ctx().data_mut(|d| d.get_temp::<TextureHandle>(key)).unwrap_or_else(|| {
-        let tex = ui.ctx().load_texture(format!("icon-heart-{px}"), heart_image(px, filled, 1.7 * ppp), TextureOptions::LINEAR);
-        ui.ctx().data_mut(|d| d.insert_temp(key, tex.clone()));
-        tex
-    });
-    // One texel on one screen pixel: anywhere in between, the smoothing blurs the line again.
-    let min = ((center.to_vec2() * ppp - Vec2::splat(px as f32 / 2.0)).round() / ppp).to_pos2();
-    let rect = Rect::from_min_size(min, Vec2::splat(px as f32 / ppp));
-    ui.painter().image(tex.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), color);
-}
-
-/// Lucide's pencil (ISC, like the thumbs-down above): its body, and the line across it.
+#[cfg(test)]
 const PENCIL: &str = "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497zm-6.174-1.812 4 4";
 
-/// The pencil over a playlist's own cover, for editing it. The icon font's subset
-/// doesn't have it.
-pub fn pencil(ui: &Ui, center: Pos2, size: f32, color: Color32) {
-    lucide(ui, PENCIL, center, size, color);
+/// Solar Dislike (`Outline` when neutral, `Bold` when disliked), matching the Solar Heart beside it.
+pub fn dislike(ui: &Ui, center: Pos2, size: f32, filled: bool, color: Color32) {
+    super::svg_icon::solar::paint_dislike(ui, center, size, filled, color);
 }
 
-/// Lucide 0.460's sliders-horizontal (ISC): the player bar's speed and effects button,
-/// told apart from the equalizer's upright sliders.
-pub const SLIDERS_HORIZONTAL: &str = "M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4";
+/// Figma `kara` (`4100:158515`): hollow microphone outline with cord (Lyrics OFF state).
+const KARA_LINE: &str = "M18.294 4.41633C17.3724 3.45878 16.2445 2.89545 14.8982 2.85307C14.7357 2.84802 14.5731 2.84957 14.411 2.85813C12.0282 2.98603 10.0318 4.83271 9.79389 7.20579C9.77826 7.35857 9.77826 7.90441 9.74193 7.96351C9.49775 8.36083 8.98205 9.02641 8.71795 9.38914L6.082 12.9752L5.36861 13.9444C4.99746 14.4486 4.63842 14.846 4.68609 15.5069C4.71265 15.8766 4.80954 16.0885 4.99863 16.4007C3.90667 18.9942 6.23515 21.7634 9.04847 20.5606C9.40086 20.4078 9.74545 20.2383 10.0818 20.0536C10.6929 19.7243 11.3609 19.3021 12.0583 19.2193C12.5244 19.1637 13.1557 19.3095 13.5894 19.4809C13.7824 19.5575 13.9762 19.6364 14.1594 19.7336C14.5481 19.9319 14.9513 20.2892 15.4108 20.0987C15.6131 20.0124 15.7729 19.8499 15.855 19.6466C16.1644 18.8706 15.383 18.5218 14.8337 18.2322C14.736 18.1805 14.6341 18.1253 14.5333 18.0802C13.5343 17.6362 12.3685 17.3979 11.2969 17.6996C10.8011 17.8391 10.3576 18.0526 9.9068 18.2952C8.86211 18.857 7.12317 20.0373 6.48753 18.2994C6.40393 18.0705 6.36212 17.8283 6.36329 17.5849C7.32086 17.9359 7.76468 17.5654 8.48744 17.0142L9.29264 16.403L12.5943 13.8927L13.6621 13.079C13.8289 12.9523 14.0738 12.7536 14.2453 12.6416C15.7592 12.6957 16.852 12.4033 18.0092 11.3758C20.0333 9.57769 20.1689 6.36409 18.294 4.41633ZM10.7335 13.2438L7.78226 15.4902C7.52363 15.6916 7.25718 15.8906 6.9962 16.0893C6.77 15.8704 6.54731 15.648 6.32813 15.4221C6.76335 14.8001 7.25484 14.1543 7.70608 13.5405L10.2967 10.0193C10.3315 10.0508 10.5542 10.4396 10.6194 10.5298C11.0441 11.1169 11.6594 11.7055 12.3044 12.0433C11.8376 12.4305 11.2273 12.8679 10.7335 13.2438ZM14.8474 11.0181C13.0393 11.1052 11.5016 9.7196 11.4102 7.92074C11.3187 6.12188 12.7072 4.58856 14.5149 4.49331C16.3281 4.39767 17.8752 5.78521 17.967 7.58989C18.0588 9.39458 16.6609 10.9306 14.8474 11.0181Z";
+
+/// Figma `kara` (`4100:158515`): solid filled microphone with cord (Lyrics ON state).
+const KARA_FILL: &str = "M8.30946 9.68364C8.9136 11.6788 10.4626 13.2494 12.4266 13.8917L12.329 13.9659L9.04285 16.4766L8.24207 17.0879C7.52286 17.6392 7.08068 18.0093 6.12781 17.6583C6.12665 17.9016 6.16864 18.1441 6.25184 18.3731C6.88442 20.1106 8.61466 18.93 9.65418 18.3682C10.1026 18.1257 10.5439 17.913 11.037 17.7735C12.1032 17.4718 13.2637 17.7095 14.2577 18.1534C14.3579 18.1984 14.4594 18.2541 14.5565 18.3057C15.1031 18.5953 15.8809 18.9439 15.5731 19.7198C15.4915 19.9231 15.3321 20.0856 15.1307 20.1719C14.6737 20.3621 14.2724 20.0049 13.8856 19.8067C13.7036 19.7097 13.5109 19.6312 13.3192 19.5547C12.8877 19.3833 12.2586 19.2374 11.7948 19.293C11.101 19.3759 10.4359 19.7978 9.82801 20.127C9.49338 20.3116 9.15025 20.4811 8.79969 20.6338C6.00046 21.8363 3.68418 19.0679 4.77039 16.4747C4.58223 16.1625 4.48531 15.9498 4.45887 15.5801C4.41157 14.9194 4.76929 14.5218 5.13856 14.0176L5.84852 13.0489L8.30946 9.68364ZM14.4628 2.92485C15.3962 2.93302 16.2696 3.20207 17.0106 3.66509C17.3644 3.89252 17.6947 4.16955 18.0018 4.49028C18.0208 4.51004 18.0399 4.52972 18.0585 4.54985C18.0712 4.5634 18.0836 4.57733 18.0956 4.59087C18.1146 4.61145 18.133 4.63299 18.1513 4.65435C18.1726 4.67883 18.1941 4.70369 18.2147 4.72857L18.2196 4.73345C18.2273 4.74271 18.2347 4.75153 18.2421 4.76079C18.2592 4.7814 18.2761 4.8023 18.2929 4.82329C18.3045 4.83806 18.3158 4.85345 18.327 4.86821C18.4886 5.08153 18.6332 5.30895 18.7587 5.5479C18.7855 5.5992 18.8115 5.65169 18.8368 5.70415C18.9405 5.91981 19.029 6.14406 19.1005 6.37603C19.1273 6.46307 19.152 6.55169 19.1737 6.64068C19.1814 6.67044 19.1886 6.69977 19.1952 6.72954C19.1999 6.74937 19.2036 6.76987 19.2079 6.79009C19.2234 6.85995 19.2373 6.93098 19.2489 7.002C19.2536 7.02715 19.2577 7.05264 19.2616 7.07818C19.2643 7.09528 19.2675 7.11283 19.2694 7.12993C19.2733 7.15388 19.2761 7.17787 19.2792 7.2022C19.2827 7.22902 19.2858 7.25643 19.2889 7.28325C19.292 7.31309 19.295 7.34327 19.2977 7.3731C19.3008 7.40435 19.3032 7.43559 19.3055 7.46685C19.3063 7.47266 19.3071 7.47921 19.3075 7.4854C19.3094 7.51062 19.3102 7.53596 19.3114 7.56157C19.3118 7.56576 19.3124 7.57008 19.3124 7.57427C19.3124 7.57621 19.3134 7.57916 19.3134 7.5811C19.3138 7.59139 19.314 7.60207 19.3143 7.61235C19.3151 7.63127 19.3155 7.65009 19.3163 7.669C19.3171 7.69854 19.3179 7.7287 19.3182 7.75786C19.319 7.80364 19.319 7.84978 19.3182 7.89556C19.3105 8.41522 19.2222 8.93338 19.0536 9.42778C19.0415 9.46238 19.0293 9.49807 19.0165 9.53228C19.0076 9.55705 18.9978 9.58172 18.9882 9.6065C18.9769 9.63602 18.9651 9.66584 18.953 9.69536C18.9527 9.69672 18.9527 9.69819 18.952 9.69927C18.9388 9.73152 18.925 9.76369 18.911 9.79595C18.8589 9.91452 18.8019 10.0313 18.7401 10.1456C18.725 10.1742 18.7091 10.2023 18.6932 10.2305C18.6773 10.2589 18.6611 10.2875 18.6444 10.3155C18.6281 10.3434 18.6107 10.371 18.5936 10.3985C18.5765 10.4265 18.5588 10.4543 18.5409 10.4815C18.5234 10.509 18.5058 10.5364 18.4872 10.5635C18.4324 10.6448 18.3746 10.7252 18.3143 10.8038C18.3125 10.8067 18.3097 10.8096 18.3075 10.8126C18.2496 10.888 18.1898 10.9623 18.1268 11.0342C18.1237 11.0381 18.1206 11.0421 18.1171 11.0459C18.0988 11.0673 18.0795 11.0885 18.0604 11.1094C18.0574 11.1132 18.0531 11.1173 18.0497 11.1211C18.0435 11.1281 18.0377 11.1357 18.0311 11.1426C18.0133 11.162 17.9953 11.1812 17.9774 11.2002C17.9712 11.2069 17.9645 11.2141 17.9579 11.2208C17.8814 11.2992 17.8014 11.3754 17.7186 11.4493C17.5096 11.6358 17.3025 11.7982 17.0946 11.9385C16.6114 12.2553 16.0754 12.4835 15.5087 12.6114C15.0441 12.7066 14.5466 12.7345 13.993 12.7159C13.2887 12.6564 12.6259 12.448 12.037 12.1211C12.0385 12.1197 12.0404 12.1187 12.0419 12.1172C11.4296 11.795 10.8436 11.2444 10.4237 10.6846C10.3825 10.6275 10.3434 10.5683 10.3046 10.5088C10.3007 10.5027 10.2957 10.4968 10.2919 10.4903C10.2464 10.416 10.1905 10.3219 10.1434 10.2442L10.1425 10.2432C9.77858 9.59981 9.55516 8.86406 9.51551 8.0772C9.51318 8.0326 9.51179 7.988 9.51063 7.94341C9.5289 7.76574 9.53139 7.39986 9.54383 7.27935C9.5586 7.13127 9.5803 6.98467 9.60828 6.84087C9.61137 6.8258 9.6136 6.81063 9.61707 6.79595C9.62252 6.7699 9.62882 6.74387 9.63465 6.71782C9.81973 5.91707 10.2062 5.17237 10.7714 4.54497C10.9956 4.29584 11.2418 4.07271 11.5057 3.87798C11.5243 3.86446 11.5425 3.85009 11.5614 3.83696C11.5804 3.82305 11.5997 3.81045 11.619 3.79693C11.6395 3.7826 11.66 3.7679 11.6805 3.75396C11.7097 3.73413 11.7395 3.71441 11.7694 3.69536C11.7834 3.68643 11.7984 3.67793 11.8124 3.669C12.1012 3.48868 12.4093 3.33793 12.7323 3.21978L12.7333 3.2188C12.7865 3.19977 12.8404 3.18061 12.8944 3.16314C12.9492 3.14525 13.0048 3.12927 13.0604 3.11333C13.0887 3.1052 13.1177 3.09627 13.1464 3.08892C13.1548 3.08661 13.1633 3.08439 13.1718 3.08208C13.1931 3.07664 13.2154 3.0719 13.2372 3.06646C13.2585 3.06103 13.2799 3.05587 13.3016 3.05083C13.3109 3.04889 13.3197 3.04593 13.329 3.044C13.3612 3.03661 13.394 3.03009 13.4266 3.02349C13.43 3.02273 13.433 3.02227 13.4364 3.02153C13.4736 3.01417 13.5111 3.00664 13.5487 3.00005C13.5499 2.99966 13.5518 2.99907 13.5526 2.99907C13.5901 2.99251 13.628 2.98632 13.6659 2.98052C13.6678 2.97974 13.6704 2.97954 13.6727 2.97954C13.7116 2.97372 13.7513 2.96799 13.7909 2.96294C13.8171 2.95948 13.8434 2.95685 13.87 2.95415C13.8856 2.95221 13.9013 2.95082 13.9169 2.94927C13.9902 2.9419 14.0635 2.93558 14.1376 2.93169C14.2379 2.92625 14.339 2.92388 14.4393 2.92388C14.447 2.92388 14.4551 2.92448 14.4628 2.92485Z";
+
+/// Draw the Figma lyrics microphone icon: outlined (`Line`) when off, solid filled (`Fill`) when on.
+pub fn lyrics(ui: &Ui, center: Pos2, size: f32, filled: bool, color: Color32) {
+    use std::sync::OnceLock;
+
+    static LINE: OnceLock<crate::preset::VectorIcon> = OnceLock::new();
+    static FILL: OnceLock<crate::preset::VectorIcon> = OnceLock::new();
+    let make = |d: &str| crate::preset::VectorIcon { view: [24.0, 24.0], origin: [0.0, 0.0], d: d.to_owned(), flip: false, stroke: 0.0 };
+    if filled {
+        let icon = FILL.get_or_init(|| make(KARA_FILL));
+        paint_icon(ui, "kara-fill", icon, center, size, color);
+    } else {
+        let icon = LINE.get_or_init(|| make(KARA_LINE));
+        paint_icon(ui, "kara-line", icon, center, size, color);
+    }
+}
+
+/// The pencil over a playlist's own cover, for editing it (Figma Solar Bold Pen 2).
+pub fn pencil(ui: &Ui, center: Pos2, size: f32, color: Color32) {
+    super::svg_icon::solar::paint_pencil(ui, center, size, color);
+}
 
 /// Lucide's wifi-off (ISC): over a page that can't load while offline.
 pub const WIFI_OFF: &str = "M12 20h.01M8.5 16.429a5 5 0 0 1 7 0M5 12.859a10 10 0 0 1 5.17-2.69M19 12.859a10 10 0 0 0-2.007-1.523M2 8.82a15 15 0 0 1 4.177-2.643M22 8.82a15 15 0 0 0-11.288-3.764M2 2l20 20";
@@ -454,6 +427,18 @@ mod tests {
         assert_eq!(polys.len(), 2);
         assert_eq!(polys[0], vec![[1.0, -1.5], [0.5, 2.0]]);
         assert_eq!(polys[0].len(), 2);
+    }
+
+    #[test]
+    fn kara_line_is_hollow_and_fill_is_solid() {
+        let make = |d: &str| crate::preset::VectorIcon { view: [24.0, 24.0], origin: [0.0, 0.0], d: d.to_owned(), flip: false, stroke: 0.0 };
+        let px = 48usize;
+        let line_img = rasterize(&make(KARA_LINE), px);
+        let fill_img = rasterize(&make(KARA_FILL), px);
+        // Center of the microphone capsule in 24x24 space is (~14.7, ~7.7) -> pixel (29, 15).
+        let idx = 15 * px + 29;
+        assert_eq!(line_img.pixels[idx].a(), 0, "KARA_LINE head interior must stay hollow");
+        assert_eq!(fill_img.pixels[idx].a(), 255, "KARA_FILL head interior must be solidly filled");
     }
 
     #[test]

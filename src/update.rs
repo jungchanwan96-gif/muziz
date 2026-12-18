@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! Automatic updates from GitHub releases.
 //!
 //! The installed app (Inno Setup, per-user) checks the latest release at startup and
@@ -60,9 +61,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
-const ALL_RELEASES: &str = "https://api.github.com/repos/grapedjuice/ytm-rs/releases";
-const BY_TAG: &str = "https://api.github.com/repos/grapedjuice/ytm-rs/releases/tags/v";
-pub const RELEASES: &str = "https://github.com/grapedjuice/ytm-rs/releases";
+const ALL_RELEASES: &str = "https://api.github.com/repos/jungchanwan96-gif/muziz/releases";
+const BY_TAG: &str = "https://api.github.com/repos/jungchanwan96-gif/muziz/releases/tags/v";
+pub const RELEASES: &str = "https://github.com/jungchanwan96-gif/muziz/releases";
 
 /// The first argument of the staged helper (see [`apply_main`]).
 const APPLY_FLAG: &str = "--apply-update";
@@ -108,11 +109,31 @@ pub struct Updater {
 /// What a nightly's version has between the base version and its build number.
 const NIGHTLY: &str = "-nightly.";
 
+mod build_info {
+    include!(concat!(env!("OUT_DIR"), "/build_info.rs"));
+}
+
 /// The version this was built as: the release workflow's (`YTM_VERSION`), which for a
 /// nightly is the version it leads up to with its build number
 /// (`0.4.1-nightly.20261126` from Cargo.toml's 0.4.0), or Cargo.toml's.
 pub fn build_version() -> String {
     option_env!("YTM_VERSION").filter(|v| !v.is_empty()).unwrap_or(env!("CARGO_PKG_VERSION")).to_owned()
+}
+
+pub fn build_number() -> &'static str {
+    build_info::BUILD_NUMBER
+}
+
+pub fn build_time() -> &'static str {
+    build_info::BUILD_TIME
+}
+
+pub fn build_platform() -> &'static str {
+    build_info::BUILD_PLATFORM
+}
+
+pub fn display_version() -> String {
+    format!("{} (Build {})", build_version(), build_number())
 }
 
 pub fn current_version() -> String {
@@ -326,13 +347,16 @@ fn asset_name(version: &str) -> String {
         let kind = if portable { "portable-" } else { "" };
         return format!("ytm-rs-{kind}{version}-linux-{arch}.tar.gz");
     }
+    if cfg!(target_os = "macos") {
+        return if portable {
+            format!("Muziz-portable-{version}-macos-{arch}.zip")
+        } else {
+            format!("Muziz-{version}-macos-{arch}.dmg")
+        };
+    }
     // ARM64 Windows builds have their own assets; x64 keeps the original names.
-    let (suffix, setup) = if cfg!(target_os = "macos") {
-        (format!("-macos-{arch}"), "dmg")
-    } else {
-        (if cfg!(target_arch = "aarch64") { "-arm64" } else { "" }.to_owned(), "exe")
-    };
-    if portable { format!("ytm-rs-portable-{version}{suffix}.zip") } else { format!("ytm-rs-setup-{version}{suffix}.{setup}") }
+    let suffix = if cfg!(target_arch = "aarch64") { "-arm64" } else { "" };
+    if portable { format!("ytm-rs-portable-{version}{suffix}.zip") } else { format!("ytm-rs-setup-{version}{suffix}.exe") }
 }
 
 /// The portable build's folder: the download ships a `portable.txt` beside the exe
@@ -936,7 +960,7 @@ fn replace_binary(new: &Path, exe: &Path, relaunch: bool) -> bool {
 #[cfg(target_os = "macos")]
 fn replace_bundle(new: &Path, app: &Path, relaunch: bool) -> bool {
     let parent = app.parent().unwrap_or(Path::new("/"));
-    let (tmp, old) = (parent.join(".ytm-rs.app.new"), parent.join(".ytm-rs.app.old"));
+    let (tmp, old) = (parent.join(".Muziz.app.new"), parent.join(".Muziz.app.old"));
     if std::env::var_os("YTM_UPDATE_DRYRUN").is_some() {
         log::info!("update (dry run): {} in place of {}", new.display(), app.display());
         return true;
@@ -964,7 +988,7 @@ fn replace_bundle(new: &Path, app: &Path, relaunch: bool) -> bool {
     let _ = std::fs::remove_dir_all(&old);
     log::info!("update: replaced {}", app.display());
     if relaunch {
-        start_after_exit(&app.join("Contents/MacOS/ytm-rs"));
+        start_after_exit(&app.join("Contents/MacOS/Muziz"));
     }
     true
 }
@@ -976,9 +1000,10 @@ fn open_dmg(dmg: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(&mnt)?;
     let attached = std::process::Command::new("hdiutil").args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-quiet", "-mountpoint"]).arg(&mnt).arg(dmg).status()?;
     anyhow::ensure!(attached.success(), "couldn't open {}", dmg.display());
-    let copied = std::process::Command::new("ditto").arg(mnt.join("ytm-rs.app")).arg(dir.join("ytm-rs.app")).status();
+    let copied = std::process::Command::new("ditto").arg(mnt.join("Muziz.app")).arg(dir.join("Muziz.app")).status();
     let _ = std::process::Command::new("hdiutil").args(["detach", "-quiet"]).arg(&mnt).status();
-    let exe = dir.join("ytm-rs.app/Contents/MacOS/ytm-rs");
+    let _ = std::process::Command::new("xattr").args(["-cr"]).arg(dir.join("Muziz.app")).status();
+    let exe = dir.join("Muziz.app/Contents/MacOS/Muziz");
     anyhow::ensure!(copied.is_ok_and(|s| s.success()) && exe.exists(), "couldn't copy the app out of {}", dmg.display());
     Ok(exe)
 }
@@ -1009,7 +1034,7 @@ fn unzip_exe(zip: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
     #[cfg(not(windows))]
     let exe = std::fs::read_dir(dir)?
         .flatten()
-        .flat_map(|e| [e.path().join("ytm-rs"), e.path().join("ytm-rs.app/Contents/MacOS/ytm-rs")])
+        .flat_map(|e| [e.path().join("ytm-rs"), e.path().join("Muziz.app/Contents/MacOS/Muziz"), e.path().join("ytm-rs.app/Contents/MacOS/ytm-rs")])
         .find(|p| p.is_file())
         .unwrap_or_else(|| dir.join("ytm-rs"));
     anyhow::ensure!(status.success() && exe.exists(), "couldn't unpack {}", zip.display());
@@ -1174,6 +1199,13 @@ name=io.github.grapedjuice.ytm-rs
         assert_eq!(rpm_package("0.4.1", "x86_64"), "ytm-rs-0.4.1-1.x86_64.rpm");
         assert_eq!(rpm_package("0.4.1-nightly.20261126", "x86_64"), "ytm-rs-0.4.1.nightly.20261126-1.x86_64.rpm");
         assert_eq!(rpm_package("0.4.1-nightly.20261126.2", "x86_64"), "ytm-rs-0.4.1.nightly.20261126.2-1.x86_64.rpm");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_asset_name_matches_muziz_release_convention() {
+        let expected = format!("Muziz-0.4.3-macos-{}.dmg", std::env::consts::ARCH);
+        assert_eq!(super::asset_name("0.4.3"), expected);
     }
 
     #[test]

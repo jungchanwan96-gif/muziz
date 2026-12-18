@@ -13,7 +13,6 @@ settings-appearance = Aspetto
 settings-connections = Collegamenti
 settings-account = Account
 settings-general = Generali
-settings-keyboard-shortcuts = Scorciatoie da tastiera
 settings-about = Informazioni
 settings-content-and-ratings = Contenuti e classificazioni
 settings-advanced = Avanzate
@@ -105,8 +104,6 @@ settings-ratings-hold-to-remove = Tieni premuto per rimuovere il «Mi piace»
 
 settings-sound = Audio
 settings-volume-normalization = Normalizzazione del volume
-settings-logarithmic-volume = Volume logaritmico
-settings-logarithmic-volume-desc = Adatta il cursore alla percezione dell’orecchio, lasciando più spazio ai volumi bassi.
 settings-fade-when-pausing = Dissolvenza audio durante la pausa
 settings-fade-when-pausing-desc = Abbassa gradualmente il volume quando metti in pausa e lo ripristina quando riprendi, in 0,2 secondi. Se disattivato, la riproduzione si ferma e riparte subito.
 settings-high-quality-audio = Audio di alta qualità
@@ -144,20 +141,8 @@ settings-centre = Centro
 
 settings-equalizer = Equalizzatore
 settings-equalizer-desc = Regola il suono dai bassi profondi agli alti. Cambia solo ciò che ascolti tu. I download e l’audio degli altri partecipanti non cambiano.
-settings-preset = Preimpostazione
 settings-custom = Personalizzato
-settings-equalizer-preset = Preimpostazione dell’equalizzatore
 # The equalizer's presets.
-settings-eq-flat = Piatto
-settings-eq-bass-boost = Potenziamento bassi
-settings-eq-treble-boost = Potenziamento alti
-settings-eq-vocal = Voce
-settings-eq-rock = Rock
-settings-eq-pop = Pop
-settings-eq-electronic = Elettronica
-settings-eq-acoustic = Acustica
-settings-eq-classical = Classica
-settings-eq-late-night = Notturno
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = equalizzatore bande bassi medi alti frequenza
 settings-prevent-clipping = Evita il clipping
@@ -548,38 +533,12 @@ settings-esc = Esc
 
 ## Updates
 
-settings-updates = Aggiornamenti
-settings-updates-dev-build = Gli aggiornamenti funzionano con l’app installata o portatile. Questa è una build di sviluppo.
-settings-checking-for-updates = Ricerca di aggiornamenti…
-settings-up-to-date = Stai usando la versione più recente ({ $version }).
-settings-update-downloading = Download di { $version }… { $percent }%
-settings-update-ready = La versione { $version } è pronta. Verrà installata alla chiusura di ytm-rs.
-settings-update-available = È disponibile la versione { $version }. { $step }
-settings-update-failed = Impossibile verificare la disponibilità di aggiornamenti: { $error }
-settings-update-rate-limited = { $minutes ->
-    [one] GitHub sta limitando i controlli degli aggiornamenti dalla tua rete. Riprova tra { $minutes } minuto.
-   *[other] GitHub sta limitando i controlli degli aggiornamenti dalla tua rete. Riprova tra { $minutes } minuti.
-}
-settings-version = Versione { $version }.
-settings-automatic-updates-desc-packaged = Cerca nuove versioni e ti avvisa quando ne viene pubblicata una.
-settings-automatic-updates-desc = Scarica le nuove versioni in background e le installa alla chiusura dell’app.
-settings-automatic-updates = Aggiornamenti automatici
-settings-update-channel = Canale di aggiornamento
-settings-nightly = Build notturne
-settings-stable = Stabile
 settings-status = Stato
-settings-restart-to-update = Riavvia per aggiornare
 settings-download = Scarica
-settings-check-now = Verifica ora
-settings-another-copy = Altra installazione
-settings-another-copy-desc = ytm-rs è installato anche tramite { $kind }. Comando di disinstallazione: { $cmd }
 # { $kind } above, for the copy from the .deb, the .rpm or the Arch package (install.sh stays as it is).
 settings-another-copy-deb = il pacchetto .deb
 settings-another-copy-arch = il pacchetto Arch
 settings-another-copy-rpm = il pacchetto .rpm
-settings-whats-new = Novità
-settings-whats-new-in = Novità della versione { $version }
-
 ## About
 
 settings-about-tagline = Un client nativo e veloce per YouTube Music.
@@ -595,5 +554,3 @@ settings-about-background-credit = Versione adattata di Kawarp, MIT © Better Ly
 settings-fonts-and-icons = Caratteri e icone
 settings-about-fonts-credit = Inter, DM Sans, Google Sans Flex, Figtree, Instrument Sans (SIL OFL 1.1) • Lucide (ISC)
 # { $shown } is { $count } written with its thousands separators.
-settings-downloads-and-counting = Già { $shown } download
-settings-counting-downloads = Conteggio dei download…

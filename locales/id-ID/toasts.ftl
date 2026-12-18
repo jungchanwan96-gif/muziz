@@ -44,7 +44,6 @@ recognize-no-match = Tidak cocok
 recognize-no-match-line = Shazam tidak mengenali lagu ini
 recognize-failed = Tidak dapat dikenali
 recognize-unsupported = Komputer ini tidak dapat merekam audio yang sedang diputar
-recognize-headset-output = Headset tidak dapat didengarkan. Alihkan keluaran suara ke speaker, lalu coba lagi.
 recognize-no-device = Tidak ada keluaran suara untuk didengarkan
 recognize-nothing-playing = Tidak ada yang diputar
 recognize-device-changed = Keluaran suara berubah. Coba lagi.

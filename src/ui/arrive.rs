@@ -10,12 +10,11 @@ use egui::{Id, Rect, Shape, Ui, vec2};
 
 use crate::theme;
 
-/// One item's own fade, and how far apart two items of a group start, before
-/// [`theme::motion`] (written at the app's usual speed, these run 0.56 s and 45 ms).
-const FADE: f64 = 0.86;
-const STEP: f64 = 0.07;
+/// One item's own fade, and how far apart two items of a group start (crisp Apple-style entrance).
+const FADE: f64 = 0.34;
+const STEP: f64 = 0.028;
 /// Past this many, items come in with the last: a long list doesn't keep arriving.
-const MAX_SEQ: usize = 14;
+const MAX_SEQ: usize = 10;
 /// A theme's slow fades slow the cascade, up to this much: a shelf still settles in
 /// under two seconds.
 const SLOWEST: f64 = 1.5;
@@ -38,13 +37,16 @@ fn shown_id() -> Id {
     Id::unique("arrive-shown")
 }
 
-/// Once a frame, before the page: the time it was navigated to. A new one starts every
-/// group over.
+/// Keep already-seen shelves/groups cached across tab switches so returning to a cached page
+/// renders instantaneously at full opacity (Apple-style) without replaying a fake reload fade.
 pub fn page(ctx: &egui::Context, changed: f64) {
     ctx.data_mut(|d| {
         let s = d.get_temp_mut_or_default::<Shown>(shown_id());
         if s.page != changed {
-            *s = Shown { page: changed, groups: HashMap::new() };
+            s.page = changed;
+            if s.groups.len() > 512 {
+                s.groups.clear();
+            }
         }
     });
 }

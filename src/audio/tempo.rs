@@ -210,10 +210,37 @@ const DRAIN: usize = 8192;
 /// the next one's.
 const BLOCK: usize = 1024;
 
+/// Per-track temporary DJ beatmatch multiplier that holds `start_ratio` across the beat-locked
+/// crossfade core and smoothly glides back to `1.0` without shifting vocal pitch.
+#[derive(Clone, Copy)]
+struct AutomixRamp {
+    start_ratio: f32,
+    hold_ms: f64,
+    glide_ms: f64,
+    start_song_ms: f64,
+}
+
+impl AutomixRamp {
+    fn ratio(self, song_ms: f64) -> Option<f32> {
+        let elapsed = (song_ms - self.start_song_ms).max(0.0);
+        if elapsed <= self.hold_ms {
+            Some(self.start_ratio)
+        } else if elapsed < self.hold_ms + self.glide_ms && self.glide_ms > 0.0 {
+            let u = ((elapsed - self.hold_ms) / self.glide_ms).clamp(0.0, 1.0) as f32;
+            let s = u * u * (3.0 - 2.0 * u);
+            Some(self.start_ratio + (1.0 - self.start_ratio) * s)
+        } else {
+            None
+        }
+    }
+}
+
 /// A song at the listener's speed and pitch.
 pub struct Tempo<S> {
     inner: S,
     speed: Arc<Speed>,
+    /// Temporary per-track DJ Automix beatmatch curve, cleared automatically once settled at 1x.
+    automix: Option<AutomixRamp>,
     /// The song's format when it started: one for its whole length.
     channels: rodio::ChannelCount,
     rate: rodio::SampleRate,
@@ -255,6 +282,7 @@ impl<S: rodio::Source> Tempo<S> {
         let mut t = Self {
             inner,
             speed,
+            automix: None,
             channels,
             rate,
             pos,
@@ -277,6 +305,21 @@ impl<S: rodio::Source> Tempo<S> {
         };
         t.reset(at);
         t
+    }
+
+    /// Beatmatch this track by starting at `start_ratio` (preserving pitch) for `hold_ms`,
+    /// then gliding smoothly back to normal `1.0x` tempo over `glide_ms`.
+    pub fn with_automix_ramp(mut self, start_ratio: f32, hold_ms: u32, glide_ms: u32) -> Self {
+        if (start_ratio - 1.0).abs() >= 0.004 && (hold_ms > 0 || glide_ms > 0) {
+            let start_song_ms = (self.first as f64 + self.t) * 1000.0 / self.rate.get() as f64;
+            self.automix = Some(AutomixRamp {
+                start_ratio: start_ratio.clamp(0.92, 1.08),
+                hold_ms: hold_ms as f64,
+                glide_ms: glide_ms as f64,
+                start_song_ms,
+            });
+        }
+        self
     }
 
     fn ch(&self) -> usize {
@@ -330,7 +373,14 @@ impl<S: rodio::Source> Tempo<S> {
     /// The song's next frames, stretched as far as the resampler needs, onto `mid`.
     /// False once the song's over.
     fn stretched(&mut self) -> bool {
-        let (stretch, _) = self.speed.stages();
+        let (mut stretch, _) = self.speed.stages();
+        if let Some(ramp) = self.automix {
+            let song_ms = (self.first as f64 + self.t) * 1000.0 / self.rate.get() as f64;
+            match ramp.ratio(song_ms) {
+                Some(mult) => stretch = (stretch * mult).clamp(MIN_SPEED, MAX_SPEED),
+                None => self.automix = None,
+            }
+        }
         if stretch != 1.0 {
             return self.stretch_hop(stretch);
         }
@@ -557,6 +607,7 @@ impl<S: rodio::Source> rodio::Source for Tempo<S> {
     }
     fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
         self.inner.try_seek(pos)?;
+        self.automix = None;
         self.reset(pos);
         Ok(())
     }
@@ -877,5 +928,25 @@ mod tests {
         assert_eq!(pos.load(Ordering::Relaxed), 2000);
         let rest = t.count() as f32 / 2.0 / RATE as f32;
         assert!((rest - 0.8).abs() < 0.03, "{rest}");
+    }
+
+    #[test]
+    fn automix_ramp_matches_tempo_then_glides_to_normal_without_shifting_pitch() {
+        let speed = Arc::new(Speed::default());
+        let pos = Arc::new(AtomicU64::new(0));
+        // 3s at +6% beatmatch hold (1.0s) + 1.0s glide -> 1.0x for remaining second.
+        let t = Tempo::new(sine(440.0, 3.0), speed, Duration::ZERO, pos.clone()).with_automix_ramp(1.06, 1000, 1000);
+        let out: Vec<f32> = t.collect();
+        let left = left(&out);
+        let played_secs = left.len() as f32 / RATE as f32;
+        // Faster for ~1.5s average -> played slightly shorter than 3.0s (~2.90s).
+        assert!(played_secs < 2.96 && played_secs > 2.84, "played {played_secs}s");
+        // Pitch stays at 440 Hz throughout.
+        let mid = &left[left.len() / 4..left.len() * 3 / 4];
+        assert!((hz(mid) - 440.0).abs() < 4.5, "got {} Hz", hz(mid));
+        // No discontinuity clicks across the glide-to-bypass transition.
+        let step = std::f32::consts::TAU * 440.0 / RATE as f32 * 0.5;
+        let worst = left.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(worst < step * 1.5, "{worst} vs {step}");
     }
 }

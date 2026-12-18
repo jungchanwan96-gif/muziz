@@ -45,7 +45,6 @@ recognize-no-match = Aucune correspondance
 recognize-no-match-line = Shazam ne connaît pas celui-ci
 recognize-failed = Reconnaissance impossible
 recognize-unsupported = Cet ordinateur ne peut pas enregistrer ce qu’il lit
-recognize-headset-output = Impossible d’écouter un casque. Passez la sortie son sur les haut-parleurs et réessayez.
 recognize-no-device = Aucune sortie son à écouter
 recognize-nothing-playing = Rien ne joue
 recognize-device-changed = La sortie son a changé. Réessayez.

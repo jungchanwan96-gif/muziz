@@ -108,10 +108,14 @@ impl App {
             };
             match confirm(ctx, crate::tr!("dialog-clear-cache-title"), &body, crate::tr!("settings-clear"), crate::tr!("settings-clear-cache")) {
                 Some(true) => {
+                    super::dissolve::confirm_dialog(ctx);
                     self.clear_cache(ctx);
                     self.dialog = None;
                 }
-                Some(false) => self.dialog = None,
+                Some(false) => {
+                    super::dissolve::cancel_dialog(ctx);
+                    self.dialog = None;
+                }
                 None => {}
             }
             return;
@@ -121,10 +125,14 @@ impl App {
             let body = crate::tr!("dialog-delete-playlist-body", title = title.as_str());
             match confirm(ctx, crate::tr!("dialog-delete-playlist-title"), &body, crate::tr!("ui-delete"), crate::tr!("dialog-delete-playlist")) {
                 Some(true) => {
+                    super::dissolve::confirm_dialog(ctx);
                     self.dialog = None;
                     self.delete_soon(id);
                 }
-                Some(false) => self.dialog = None,
+                Some(false) => {
+                    super::dissolve::cancel_dialog(ctx);
+                    self.dialog = None;
+                }
                 None => {}
             }
             return;
@@ -134,10 +142,14 @@ impl App {
             let body = crate::tr!("dialog-delete-upload-body", title = title.as_str());
             match confirm(ctx, crate::tr!("dialog-delete-upload-title"), &body, crate::tr!("ui-delete"), crate::tr!("dialog-delete-upload")) {
                 Some(true) => {
+                    super::dissolve::confirm_dialog(ctx);
                     self.dialog = None;
                     self.backend.request(Req::DeleteUpload { entity, title });
                 }
-                Some(false) => self.dialog = None,
+                Some(false) => {
+                    super::dissolve::cancel_dialog(ctx);
+                    self.dialog = None;
+                }
                 None => {}
             }
             return;
@@ -451,7 +463,7 @@ impl App {
             if c.on {
                 ui.add_space(10.0);
                 if let Some(link) = c.invite_link.as_deref().filter(|_| c.allow_new) {
-                    if widgets::pill(ui, crate::tr!("dialog-copy-invite"), Some(theme::icon::LINK), true).clicked() {
+                    if widgets::pill(ui, crate::tr!("dialog-copy-invite"), Some(theme::icon::COPY), true).clicked() {
                         ui.ctx().copy_text(link.to_owned());
                         self.toast(crate::tr!("dialog-invite-copied"));
                     }
@@ -521,7 +533,8 @@ fn cover_picker(ui: &mut Ui, thumbs: &[crate::model::Thumb], change: Option<&New
     if widgets::pill(&mut child, crate::tr!("dialog-change-picture"), Some(theme::icon::UPLOAD), false).clicked() {
         pick = Some(CoverPick::Change);
     }
-    if !matches!(change, Some(NewCover::Removed)) && widgets::pill(&mut child, crate::tr!("dialog-remove-picture"), None, false).clicked() {
+    if !matches!(change, Some(NewCover::Removed)) && widgets::pill(&mut child, crate::tr!("dialog-remove-picture"), Some(theme::icon::TRASH_2), false).clicked() {
+        super::dissolve::trigger(ui.ctx(), super::dissolve::DissolveSpec::art_box(art, theme::corner(8.0), thumbs.to_vec()));
         pick = Some(CoverPick::Remove);
     }
     pick
@@ -842,13 +855,18 @@ fn confirm(ctx: &egui::Context, heading: &str, body: &str, label: &str, name: &s
             ui.add_space(22.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                // Destructive action in red, white text.
+                // Destructive action in red, white text and Figma trash icon.
                 let g = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(14.0), Color32::WHITE);
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(g.size().x + 40.0, 38.0), egui::Sense::click());
+                let icon_size = 16.0;
+                let gap = 7.0;
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(g.size().x + icon_size + gap + 36.0, 38.0), egui::Sense::click());
                 let resp = widgets::named(resp, name).on_hover_cursor(egui::CursorIcon::PointingHand);
                 let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
                 ui.painter().rect_filled(rect, 19.0, theme::lerp_color(Color32::from_rgb(214, 40, 57), Color32::from_rgb(236, 56, 72), h));
-                ui.painter().galley(rect.center() - g.size() / 2.0, g, Color32::WHITE);
+                let content_w = icon_size + gap + g.size().x;
+                let start_x = rect.center().x - content_w / 2.0;
+                super::delete_icon::paint(ui, egui::pos2(start_x + icon_size / 2.0, rect.center().y), icon_size, Color32::WHITE);
+                ui.painter().galley(egui::pos2(start_x + icon_size + gap, rect.center().y - g.size().y / 2.0), g, Color32::WHITE);
                 if resp.clicked() {
                     answer = Some(true);
                 }

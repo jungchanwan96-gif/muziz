@@ -13,7 +13,6 @@ settings-appearance = Tampilan
 settings-connections = Koneksi
 settings-account = Akun
 settings-general = Umum
-settings-keyboard-shortcuts = Pintasan keyboard
 settings-about = Tentang
 settings-content-and-ratings = Konten & rating
 settings-advanced = Lanjutan
@@ -103,8 +102,6 @@ settings-ratings-hold-to-remove = Tahan untuk menghapus suka
 
 settings-sound = Suara
 settings-volume-normalization = Normalisasi volume
-settings-logarithmic-volume = Volume logaritmik
-settings-logarithmic-volume-desc = Kurva penggeser volume disesuaikan dengan persepsi pendengaran manusia terhadap kenyaringan suara, sehingga tingkat volume rendah tidak menumpuk di beberapa piksel pertama.
 settings-fade-when-pausing = Memudar saat jeda
 settings-fade-when-pausing-desc = Volume musik diturunkan perlahan saat dijeda, dan dinaikkan kembali saat diputar, selama seperlima detik. Jika dinonaktifkan, musik langsung berhenti dan mulai seketika.
 settings-high-quality-audio = Audio kualitas tinggi
@@ -142,20 +139,8 @@ settings-centre = Tengah
 
 settings-equalizer = Equalizer
 settings-equalizer-desc = Atur suara dari bass rendah hingga treble. Hanya audio yang Anda dengar yang terpengaruh; tidak mengubah file unduhan atau audio yang didengar peserta lain di sesi Mendengarkan bersama.
-settings-preset = Preset
 settings-custom = Kustom
-settings-equalizer-preset = Preset equalizer
 # The equalizer's presets.
-settings-eq-flat = Datar
-settings-eq-bass-boost = Penguat bass
-settings-eq-treble-boost = Penguat treble
-settings-eq-vocal = Vokal
-settings-eq-rock = Rock
-settings-eq-pop = Pop
-settings-eq-electronic = Elektronik
-settings-eq-acoustic = Akustik
-settings-eq-classical = Klasik
-settings-eq-late-night = Larut malam
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = Equalizer pita bass mid treble frekuensi
 settings-prevent-clipping = Cegah clipping
@@ -546,35 +531,12 @@ settings-esc = Esc
 
 ## Updates
 
-settings-updates = Pembaruan
-settings-updates-dev-build = Pembaruan hanya berfungsi pada aplikasi yang terpasang atau versi portabel (ini merupakan build pengembangan).
-settings-checking-for-updates = Lagi ngecek pembaruan…
-settings-up-to-date = Anda sudah menggunakan versi terbaru ({ $version }).
-settings-update-downloading = Mengunduh { $version }… { $percent }%
-settings-update-ready = Versi { $version } sudah siap. Akan dipasang saat Anda menutup ytm-rs.
-settings-update-available = Versi { $version } telah dirilis. { $step }
-settings-update-failed = Gagal memeriksa pembaruan: { $error }
-settings-update-rate-limited = GitHub sedang membatasi pemeriksaan pembaruan dari jaringan Anda. Coba lagi dalam { $minutes } menit.
-settings-version = Versi { $version }.
-settings-automatic-updates-desc-packaged = Periksa versi baru dan beri tahu Anda saat versi tersebut telah dirilis.
-settings-automatic-updates-desc = Unduh versi baru di latar belakang dan pasang saat Anda menutup aplikasi.
-settings-automatic-updates = Pembaruan otomatis
-settings-update-channel = Jalur pembaruan
-settings-nightly = Nightly
-settings-stable = Stable
 settings-status = Status
-settings-restart-to-update = Mulai ulang untuk memperbarui
 settings-download = Unduh
-settings-check-now = Periksa sekarang
-settings-another-copy = Salinan lain
-settings-another-copy-desc = ytm-rs juga terpasang melalui { $kind }. Untuk menghapus salinan tersebut, jalankan { $cmd }
 # { $kind } above, for the copy from the .deb, the .rpm or the Arch package (install.sh stays as it is).
 settings-another-copy-deb = paket .deb
 settings-another-copy-arch = paket Arch
 settings-another-copy-rpm = paket .rpm
-settings-whats-new = Yang baru
-settings-whats-new-in = Yang baru di { $version }
-
 ## About
 
 settings-about-tagline = Klien YouTube Music native yang cepat dan ringan.
@@ -590,7 +552,3 @@ settings-about-background-credit = Port dari Kawarp, MIT © Better Lyrics
 settings-fonts-and-icons = Font dan ikon
 settings-about-fonts-credit = Inter, DM Sans, Google Sans Flex, Figtree, Instrument Sans (SIL OFL 1.1) • Lucide (ISC)
 # { $shown } is { $count } written with its thousands separators.
-settings-downloads-and-counting = { $count ->
-   *[other] { $shown } unduhan dan terus bertambah
-}
-settings-counting-downloads = Menghitung jumlah unduhan…

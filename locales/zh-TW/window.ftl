@@ -1,7 +1,5 @@
 ### App interface.
 
-window-update-ready = 更新已就緒
-
 ui-off = 關閉
 ui-none = 無
 ui-normal = 一般
@@ -23,22 +21,7 @@ window-restore = 還原
 window-tray-hide = 隱藏 YT Music
 window-tray-show = 顯示 YT Music
 window-quit = 結束
-window-update-available = 有可用更新
-window-release-available = ytm-rs { $version } 出了
-window-update-to = 重新啟動以更新到 ytm-rs { $version }
-window-release-notes-github = 在 GitHub 上看完整發行說明
-window-current-version = 你現在用的版本。
-window-loading-notes = 正在載入發行說明…
-window-later = 稍後
-window-updated = 已更新到 { $version }
-window-what-changed = 改了這些。
 # Last in the card shown after updating, for the changes it leaves out.
-window-more-changes = 還有 { $count } 項變更
-window-dismiss = 關閉
-window-all-notes = 查看全部說明
-window-got-it = 知道了
-window-installed-when-closed = { $version } 版已就緒。關掉應用程式時會裝好。
-window-notes-status = 你在用 { $version }。{ $step }
 window-package-instructions = 下載新套件，再用 sudo pacman -U 安裝。
 window-package-download = 下載新的 .deb 再開啟，會直接蓋掉這個版本。
 window-package-rpm = 下載新的 .rpm 再蓋掉這個版本，Fedora 用 sudo dnf install，openSUSE 用 sudo zypper install --oldpackage --allow-unsigned-rpm。

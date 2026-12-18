@@ -37,15 +37,23 @@ impl BandPass {
         Self { b0: alpha / a0, a1: -2.0 * w.cos() / a0, a2: (1.0 - alpha) / a0, ..Default::default() }
     }
 
-    /// b1 is 0 and b2 is -b0 for this filter.
+    /// b1 is 0 and b2 is -b0 for this filter. Branchless inner tick so LLVM auto-vectorizes
+    /// the 24-band filter bank with SIMD; denormals are flushed once per `WINDOW` frames.
+    #[inline(always)]
     fn run(&mut self, x: f32) -> f32 {
-        let mut y = self.b0 * (x - self.x2) - self.a1 * self.y1 - self.a2 * self.y2;
-        // Silence (pause) would otherwise ring it down into denormals, which are slow on x86.
-        if y.abs() < 1e-20 {
-            y = 0.0;
-        }
+        let y = self.b0 * (x - self.x2) - self.a1 * self.y1 - self.a2 * self.y2;
         (self.x2, self.x1, self.y2, self.y1) = (self.x1, x, self.y1, y);
         y
+    }
+
+    #[inline(always)]
+    fn flush_denormals(&mut self) {
+        if self.y1.abs() < 1e-20 {
+            self.y1 = 0.0;
+        }
+        if self.y2.abs() < 1e-20 {
+            self.y2 = 0.0;
+        }
     }
 }
 
@@ -90,7 +98,8 @@ impl Spectrum {
             return;
         }
         self.frames = 0;
-        for ((p, shown), out) in self.power.iter_mut().zip(&mut self.shown).zip(out) {
+        for ((band, p), (shown, out)) in self.bands.iter_mut().zip(&mut self.power).zip(self.shown.iter_mut().zip(out)) {
+            band.flush_denormals();
             // RMS in dB, over the floor, to 0..1; a sine at full scale reads about 1.
             let db = 10.0 * (*p / WINDOW as f32 * 2.0).max(1e-12).log10();
             let v = ((db + FLOOR_DB) / FLOOR_DB).clamp(0.0, 1.0);

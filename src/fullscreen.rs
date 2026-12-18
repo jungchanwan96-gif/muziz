@@ -8,10 +8,12 @@
 //! whole screen for a frame each time they switch in or out of that mode.
 
 /// The main window, from `main`.
-#[cfg_attr(not(windows), allow(unused_variables))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_variables))]
 pub fn set_hwnd(hwnd: *mut std::ffi::c_void) {
     #[cfg(windows)]
     imp::init(hwnd as usize);
+    #[cfg(target_os = "macos")]
+    mac::init(hwnd);
 }
 
 /// Enter or leave full screen. False when this platform (or a missing window handle)
@@ -27,11 +29,13 @@ pub fn set(on: bool) -> bool {
 }
 
 /// The work area (the monitor less the taskbar) of the monitor the window is on, in
-/// physical pixels. None where the app can't ask (not Windows, no window handle yet).
+/// physical pixels. None where the app can't ask (not Windows/macOS, no window handle yet).
 pub fn work_area() -> Option<egui::Rect> {
     #[cfg(windows)]
     return imp::work_area();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    return mac::work_area();
+    #[cfg(not(any(windows, target_os = "macos")))]
     None
 }
 
@@ -39,7 +43,9 @@ pub fn work_area() -> Option<egui::Rect> {
 pub fn refresh_rate() -> Option<f64> {
     #[cfg(windows)]
     return imp::refresh_rate();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    return mac::refresh_rate();
+    #[cfg(not(any(windows, target_os = "macos")))]
     None
 }
 
@@ -51,7 +57,9 @@ pub fn refresh_rate() -> Option<f64> {
 pub fn set_window_shape(shape: Option<(i32, i32, i32, i32, i32)>) -> bool {
     #[cfg(windows)]
     return imp::set_window_shape(shape);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    return mac::set_window_shape(shape);
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = shape;
         true
@@ -80,8 +88,22 @@ pub fn window_shaped() -> bool {
 pub fn move_window(x: i32, y: i32) {
     #[cfg(windows)]
     imp::move_window(x, y);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    mac::move_window(x, y);
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = (x, y);
+}
+
+/// Atomically resize the borderless mini window and update its size constraints while keeping
+/// either the bottom edge (`anchor_bottom = true`) or top edge fixed on macOS.
+pub fn resize_mini_anchored(w: f32, h: f32, min_w: f32, max_w: f32, ppp: f32, anchor_bottom: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::resize_mini_anchored(w, h, min_w, max_w, ppp, anchor_bottom);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (w, h, min_w, max_w, ppp, anchor_bottom);
+        false
+    }
 }
 
 /// How the window starts the system's move (winit's, which also lets go of the button
@@ -107,15 +129,584 @@ pub fn start_drag(from: (i32, i32)) -> bool {
     }
 }
 
+/// Start a frame-driven, unconstrained drag on platforms where system drag clamps to the menu bar
+/// or screen edges (macOS PiP / Mini Player). Returns false on platforms that don't need it.
+pub fn start_unconstrained_drag() -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::start_unconstrained_drag();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Advance an active unconstrained drag, returning true while dragging continues.
+pub fn tick_unconstrained_drag() -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::tick_unconstrained_drag();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Cancel any in-progress unconstrained drag (e.g. when leaving Mini / PiP mode).
+pub fn stop_unconstrained_drag() {
+    #[cfg(target_os = "macos")]
+    mac::stop_unconstrained_drag();
+}
+
+/// Clamp the window's outer position to the current display's full bounds (including menu bar
+/// and dock) while hugging outer screen edges so the PiP player never slips off-screen.
+pub fn clamp_to_screen_edges() {
+    #[cfg(target_os = "macos")]
+    mac::clamp_to_screen_edges();
+}
+
+/// Compute the target `(x, y, width, height)` Cocoa rect when resizing from `(x, y, cur_w, cur_h)`
+/// to `ch` while preserving width within `[min_cw, max_cw]` and anchoring either bottom (`origin.y`)
+/// or top (`origin.y + cur_h`).
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn anchored_cocoa_rect(
+    x: f64,
+    y: f64,
+    cur_w: f64,
+    cur_h: f64,
+    cw: f64,
+    ch: f64,
+    min_cw: f64,
+    max_cw: f64,
+    anchor_bottom: bool,
+) -> (f64, f64, f64, f64) {
+    let new_w = if cur_w >= min_cw - 0.5 && cur_w <= max_cw + 0.5 {
+        cur_w
+    } else {
+        cw.clamp(min_cw, max_cw)
+    };
+    let new_y = if anchor_bottom { y } else { y + cur_h - ch };
+    (x, new_y, new_w, ch)
+}
+
+/// Pure edge-hugging clamp across one or more monitors in bottom-up Cocoa screen coordinates.
+/// Outer display edges clamp `(x, y)` so `[x, x + w]` and `[y, y + h]` never leave the display,
+/// while shared seams between adjacent monitors remain open for dragging across screens.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn clamp_box_to_bounds(x: f64, y: f64, w: f64, h: f64, bounds: &[(f64, f64, f64, f64)], mouse: (f64, f64)) -> (f64, f64) {
+    if bounds.is_empty() {
+        return (x, y);
+    }
+    let contains = |b: &(f64, f64, f64, f64), px: f64, py: f64| px >= b.0 && px <= b.0 + b.2 && py >= b.1 && py <= b.1 + b.3;
+    let &(sx, sy, sw, sh) = bounds
+        .iter()
+        .find(|b| contains(b, mouse.0, mouse.1))
+        .or_else(|| {
+            let (cx, cy) = (x + w * 0.5, y + h * 0.5);
+            bounds.iter().min_by(|a, b| {
+                let da = (a.0 + a.2 * 0.5 - cx).powi(2) + (a.1 + a.3 * 0.5 - cy).powi(2);
+                let db = (b.0 + b.2 * 0.5 - cx).powi(2) + (b.1 + b.3 * 0.5 - cy).powi(2);
+                da.total_cmp(&db)
+            })
+        })
+        .unwrap();
+
+    let overlaps = |a0: f64, a1: f64, b0: f64, b1: f64| a1.min(b1) > a0.max(b0);
+    let has_left = bounds.iter().any(|&(ox, oy, ow, oh)| ox < sx && ox + ow >= sx - 2.0 && overlaps(sy, sy + sh, oy, oy + oh));
+    let has_right = bounds.iter().any(|&(ox, oy, ow, oh)| ox + ow > sx + sw && ox <= sx + sw + 2.0 && overlaps(sy, sy + sh, oy, oy + oh));
+    let has_bottom = bounds.iter().any(|&(ox, oy, ow, oh)| oy < sy && oy + oh >= sy - 2.0 && overlaps(sx, sx + sw, ox, ox + ow));
+    let has_top = bounds.iter().any(|&(ox, oy, ow, oh)| oy + oh > sy + sh && oy <= sy + sh + 2.0 && overlaps(sx, sx + sw, ox, ox + ow));
+
+    let min_x = if has_left { f64::NEG_INFINITY } else { sx };
+    let max_x = if has_right { f64::INFINITY } else { (sx + sw - w).max(sx) };
+    let min_y = if has_bottom { f64::NEG_INFINITY } else { sy };
+    let max_y = if has_top { f64::INFINITY } else { (sy + sh - h).max(sy) };
+
+    (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
+}
+
+/// True while an unconstrained PiP drag is actively moving the window.
+pub fn dragging_unconstrained() -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::dragging_unconstrained();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// System power & thermal snapshot used to throttle background animations and protect battery.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PowerState {
+    /// True when the machine is running on internal battery power (not plugged into AC).
+    pub on_battery: bool,
+    /// True when OS Low Power / Battery Saver mode is active.
+    pub low_power_mode: bool,
+    /// True when OS thermal pressure is Serious or Critical.
+    pub thermal_high: bool,
+}
+
+/// True when the OS reports the main window is completely occluded (covered by other windows,
+/// on an inactive Space, hidden via Cmd+H, or miniaturized) so zero pixels are visible.
+pub fn window_occluded() -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::window_occluded();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Called as soon as app shutdown begins so macOS dispatch callbacks never touch a closing window.
+pub fn shutdown() {
+    #[cfg(target_os = "macos")]
+    mac::shutdown();
+}
+
+/// Cached power/thermal state (refreshed at most once every 5 seconds; zero per-frame overhead).
+pub fn power_state() -> PowerState {
+    #[cfg(target_os = "macos")]
+    return mac::power_state();
+    #[cfg(not(target_os = "macos"))]
+    PowerState::default()
+}
+
 /// Whether some of `rect` (physical pixels) is on a connected monitor. True where the
 /// app can't ask.
 pub fn on_a_monitor(rect: egui::Rect) -> bool {
     #[cfg(windows)]
     return imp::on_a_monitor(rect);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    return mac::on_a_monitor(rect);
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = rect;
         true
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+
+    use objc2::{MainThreadMarker, msg_send, sel};
+    use objc2::rc::Retained;
+    use objc2_app_kit::{NSEvent, NSScreen, NSWindow};
+    use objc2_foundation::{NSPoint, NSRect, NSSize};
+
+    #[derive(Clone, Copy)]
+    struct PendingResize {
+        w: f32,
+        h: f32,
+        min_w: f32,
+        max_w: f32,
+        ppp: f32,
+        anchor_bottom: bool,
+    }
+
+    #[repr(C)]
+    struct DispatchQueueOpaque {
+        _opaque: [u8; 0],
+    }
+
+    const DISPATCH_TIME_NOW: u64 = 0;
+
+    unsafe extern "C" {
+        static _dispatch_main_q: DispatchQueueOpaque;
+        fn dispatch_async_f(
+            queue: *const DispatchQueueOpaque,
+            context: *mut std::ffi::c_void,
+            work: unsafe extern "C" fn(*mut std::ffi::c_void),
+        );
+        fn dispatch_time(when: u64, delta: i64) -> u64;
+        fn dispatch_after_f(
+            when: u64,
+            queue: *const DispatchQueueOpaque,
+            context: *mut std::ffi::c_void,
+            work: unsafe extern "C" fn(*mut std::ffi::c_void),
+        );
+    }
+
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IOPSCopyPowerSourcesInfo() -> *const std::ffi::c_void;
+        fn IOPSGetProvidingPowerSourceType(snapshot: *const std::ffi::c_void) -> *const std::ffi::c_void;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(cf: *const std::ffi::c_void);
+        fn CFStringGetCString(
+            the_string: *const std::ffi::c_void,
+            buffer: *mut std::ffi::c_char,
+            buffer_size: isize,
+            encoding: u32,
+        ) -> u8;
+    }
+
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    const NS_WINDOW_OCCLUSION_STATE_VISIBLE: usize = 1 << 1;
+
+    static POWER_CACHE: Mutex<Option<(std::time::Instant, super::PowerState)>> = Mutex::new(None);
+
+    static VIEW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
+    static SHUTDOWN: AtomicBool = AtomicBool::new(false);
+    static LAST_SHAPE: Mutex<Option<(i32, i32, i32, i32, i32)>> = Mutex::new(None);
+    /// Cocoa screen-point offset `(mouse.x - top_left.x, mouse.y - top_left.y)` during active PiP drag.
+    static DRAG_OFFSET: Mutex<Option<(f64, f64)>> = Mutex::new(None);
+    static PENDING_RESIZE: Mutex<Option<PendingResize>> = Mutex::new(None);
+    static RESIZE_SCHEDULED: AtomicBool = AtomicBool::new(false);
+    static HIT_TEST_RUNNING: AtomicBool = AtomicBool::new(false);
+
+    pub fn init(ns_view: *mut std::ffi::c_void) {
+        SHUTDOWN.store(false, Ordering::SeqCst);
+        VIEW.store(ns_view, Ordering::SeqCst);
+    }
+
+    pub fn shutdown() {
+        SHUTDOWN.store(true, Ordering::SeqCst);
+        VIEW.store(std::ptr::null_mut(), Ordering::SeqCst);
+        *LAST_SHAPE.lock().unwrap() = None;
+        *PENDING_RESIZE.lock().unwrap() = None;
+        *DRAG_OFFSET.lock().unwrap() = None;
+    }
+
+    fn main_window() -> Option<(MainThreadMarker, Retained<NSWindow>)> {
+        if SHUTDOWN.load(Ordering::SeqCst) {
+            return None;
+        }
+        let mtm = MainThreadMarker::new()?;
+        let ptr = VIEW.load(Ordering::SeqCst);
+        if ptr.is_null() {
+            return None;
+        }
+        // Look up the live NSWindow via NSApplication.windows() and match by contentView pointer
+        // address so we NEVER dereference a freed NSView during window teardown.
+        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+        for w in app.windows().iter() {
+            if let Some(cv) = w.contentView()
+                && std::ptr::eq(Retained::as_ptr(&cv).cast(), ptr)
+            {
+                return Some((mtm, w));
+            }
+        }
+        None
+    }
+
+    fn primary_height(mtm: MainThreadMarker) -> Option<f64> {
+        let screens = NSScreen::screens(mtm);
+        screens.firstObject().map(|s| s.frame().size.height)
+    }
+
+    pub fn refresh_rate() -> Option<f64> {
+        let mtm = MainThreadMarker::new()?;
+        let screen = main_window().and_then(|(_, w)| w.screen()).or_else(|| NSScreen::mainScreen(mtm))?;
+        // `maximumFramesPerSecond` arrived in macOS 12; fall back cleanly on macOS 11.
+        // SAFETY: standard Objective-C selector check on the main thread's `NSScreen`.
+        let supported: bool = unsafe { msg_send![&*screen, respondsToSelector: sel!(maximumFramesPerSecond)] };
+        if !supported {
+            return None;
+        }
+        let fps = screen.maximumFramesPerSecond();
+        (fps > 1).then_some(fps as f64)
+    }
+
+    pub fn work_area() -> Option<egui::Rect> {
+        let (mtm, window) = main_window()?;
+        let screen = window.screen().or_else(|| NSScreen::mainScreen(mtm))?;
+        let primary_h = primary_height(mtm)?;
+        let vis = screen.visibleFrame();
+        let scale = window.backingScaleFactor() as f32;
+        let left = vis.origin.x as f32 * scale;
+        let top = (primary_h - (vis.origin.y + vis.size.height)) as f32 * scale;
+        let w = vis.size.width as f32 * scale;
+        let h = vis.size.height as f32 * scale;
+        Some(egui::Rect::from_min_size(egui::pos2(left, top), egui::vec2(w, h)))
+    }
+
+    pub fn move_window(x: i32, y: i32) {
+        let Some((mtm, window)) = main_window() else { return };
+        let Some(primary_h) = primary_height(mtm) else { return };
+        let scale = window.backingScaleFactor().max(1.0);
+        let pt = NSPoint::new(x as f64 / scale, primary_h - y as f64 / scale);
+        window.setFrameTopLeftPoint(pt);
+    }
+
+    /// Apply a Mini View window height/constraint change outside the active `eframe::update`
+    /// pass so `gl_surface` / `wgpu` drawable sizes never desync from `window.inner_size()`
+    /// mid-frame, and read `window.frame()` before tightening Cocoa min/max bounds.
+    unsafe extern "C" fn apply_pending_resize(_ctx: *mut std::ffi::c_void) {
+        RESIZE_SCHEDULED.store(false, Ordering::SeqCst);
+        let Some(req) = PENDING_RESIZE.lock().unwrap().take() else { return };
+        let Some((_, window)) = main_window() else { return };
+        let backing = window.backingScaleFactor().max(1.0);
+        let pt_factor = f64::from(req.ppp) / backing;
+        let min_cw = (f64::from(req.min_w) * pt_factor).round();
+        let max_cw = (f64::from(req.max_w) * pt_factor).round();
+        let cw = (f64::from(req.w) * pt_factor).round().clamp(min_cw, max_cw);
+        let ch = (f64::from(req.h) * pt_factor).round();
+        let frame = window.frame();
+        let (tx, new_y, new_w, new_h) = super::anchored_cocoa_rect(
+            frame.origin.x,
+            frame.origin.y,
+            frame.size.width,
+            frame.size.height,
+            cw,
+            ch,
+            min_cw,
+            max_cw,
+            req.anchor_bottom,
+        );
+        let target = NSRect::new(NSPoint::new(tx, new_y), NSSize::new(new_w, new_h));
+        let same_frame = (frame.size.width - target.size.width).abs() < 0.5
+            && (frame.size.height - target.size.height).abs() < 0.5
+            && (frame.origin.y - target.origin.y).abs() < 0.5;
+        let loose_min = NSSize::new(min_cw.min(frame.size.width), ch.min(frame.size.height));
+        let loose_max = NSSize::new(max_cw.max(frame.size.width), ch.max(frame.size.height));
+        window.setContentMinSize(loose_min);
+        window.setContentMaxSize(loose_max);
+        if !same_frame {
+            window.setFrame_display(target, false);
+        }
+        window.setContentMinSize(NSSize::new(min_cw, ch));
+        window.setContentMaxSize(NSSize::new(max_cw, ch));
+    }
+
+    pub fn resize_mini_anchored(w: f32, h: f32, min_w: f32, max_w: f32, ppp: f32, anchor_bottom: bool) -> bool {
+        if main_window().is_none() {
+            return false;
+        }
+        *PENDING_RESIZE.lock().unwrap() = Some(PendingResize { w, h, min_w, max_w, ppp, anchor_bottom });
+        if !RESIZE_SCHEDULED.swap(true, Ordering::SeqCst) {
+            // SAFETY: `_dispatch_main_q` is the process main queue and `apply_pending_resize`
+            // runs on the main thread on the next runloop pass after `swap_buffers`.
+            unsafe {
+                dispatch_async_f(&raw const _dispatch_main_q, std::ptr::null_mut(), apply_pending_resize);
+            }
+        }
+        true
+    }
+
+    pub fn start_unconstrained_drag() -> bool {
+        if (NSEvent::pressedMouseButtons() & 1) == 0 {
+            return false;
+        }
+        let Some((_, window)) = main_window() else { return false };
+        let mouse = NSEvent::mouseLocation();
+        let frame = window.frame();
+        let top_left_y = frame.origin.y + frame.size.height;
+        *DRAG_OFFSET.lock().unwrap() = Some((mouse.x - frame.origin.x, mouse.y - top_left_y));
+        true
+    }
+
+    pub fn tick_unconstrained_drag() -> bool {
+        let offset = *DRAG_OFFSET.lock().unwrap();
+        let Some((mut dx, mut dy)) = offset else { return false };
+        if (NSEvent::pressedMouseButtons() & 1) == 0 {
+            *DRAG_OFFSET.lock().unwrap() = None;
+            return false;
+        }
+        let Some((mtm, window)) = main_window() else {
+            *DRAG_OFFSET.lock().unwrap() = None;
+            return false;
+        };
+        let mouse = NSEvent::mouseLocation();
+        let frame = window.frame();
+        let w = frame.size.width;
+        let h = frame.size.height;
+        let desired_x = mouse.x - dx;
+        let desired_top_left_y = mouse.y - dy;
+        let desired_y = desired_top_left_y - h;
+        let bounds: Vec<(f64, f64, f64, f64)> = NSScreen::screens(mtm).iter().map(|s| {
+            let f = s.frame();
+            (f.origin.x, f.origin.y, f.size.width, f.size.height)
+        }).collect();
+        let (cx, cy) = super::clamp_box_to_bounds(desired_x, desired_y, w, h, &bounds, (mouse.x, mouse.y));
+        if (cx - desired_x).abs() > 0.01 {
+            dx = mouse.x - cx;
+        }
+        let top_left_y = cy + h;
+        if (cy - desired_y).abs() > 0.01 {
+            dy = mouse.y - top_left_y;
+        }
+        *DRAG_OFFSET.lock().unwrap() = Some((dx, dy));
+        window.setFrameTopLeftPoint(NSPoint::new(cx, top_left_y));
+        true
+    }
+
+    pub fn clamp_to_screen_edges() {
+        let Some((mtm, window)) = main_window() else { return };
+        let frame = window.frame();
+        let mouse = NSEvent::mouseLocation();
+        let bounds: Vec<(f64, f64, f64, f64)> = NSScreen::screens(mtm).iter().map(|s| {
+            let f = s.frame();
+            (f.origin.x, f.origin.y, f.size.width, f.size.height)
+        }).collect();
+        let (cx, cy) = super::clamp_box_to_bounds(frame.origin.x, frame.origin.y, frame.size.width, frame.size.height, &bounds, (mouse.x, mouse.y));
+        if (cx - frame.origin.x).abs() > 0.5 || (cy - frame.origin.y).abs() > 0.5 {
+            window.setFrameTopLeftPoint(NSPoint::new(cx, cy + frame.size.height));
+        }
+    }
+
+    pub fn stop_unconstrained_drag() {
+        *DRAG_OFFSET.lock().unwrap() = None;
+    }
+
+    pub fn dragging_unconstrained() -> bool {
+        DRAG_OFFSET.lock().unwrap().is_some()
+    }
+
+    /// Toggle `NSWindow::setIgnoresMouseEvents` based on whether the live cursor is inside the
+    /// visible shaped region (`LAST_SHAPE`), so transparent dead space beside a collapsed Mini
+    /// View pill passes hover and clicks straight through to apps underneath (e.g. window close
+    /// buttons right next to the pill).
+    fn sync_mouse_passthrough() {
+        let Some((_, window)) = main_window() else { return };
+        let shape = *LAST_SHAPE.lock().unwrap();
+        let Some(shape) = shape else {
+            if window.ignoresMouseEvents() {
+                window.setIgnoresMouseEvents(false);
+            }
+            return;
+        };
+        if dragging_unconstrained() {
+            if window.ignoresMouseEvents() {
+                window.setIgnoresMouseEvents(false);
+            }
+            return;
+        }
+        // Keep receiving events while a mouse button is already pressed on our window (e.g. seek drag).
+        let currently_ignoring = window.ignoresMouseEvents();
+        if !currently_ignoring && NSEvent::pressedMouseButtons() != 0 {
+            return;
+        }
+        let mouse = NSEvent::mouseLocation();
+        let frame = window.frame();
+        let scale = window.backingScaleFactor().max(1.0);
+        let mx_px = (mouse.x - frame.origin.x) * scale;
+        let my_px = ((frame.origin.y + frame.size.height) - mouse.y) * scale;
+        let inside = super::point_in_rounded_region(mx_px, my_px, shape);
+        let want_ignore = !inside;
+        if want_ignore != currently_ignoring {
+            window.setIgnoresMouseEvents(want_ignore);
+        }
+    }
+
+    unsafe extern "C" fn hit_test_tick(_ctx: *mut std::ffi::c_void) {
+        if SHUTDOWN.load(Ordering::SeqCst) || LAST_SHAPE.lock().unwrap().is_none() {
+            HIT_TEST_RUNNING.store(false, Ordering::SeqCst);
+            if let Some((_, window)) = main_window()
+                && window.ignoresMouseEvents()
+            {
+                window.setIgnoresMouseEvents(false);
+            }
+            return;
+        }
+        sync_mouse_passthrough();
+        // Poll at ~83Hz (12ms) while visible in Mini View; drop to 4Hz (250ms) when occluded.
+        let delay_ns = if window_occluded() { 250_000_000 } else { 12_000_000 };
+        unsafe {
+            let when = dispatch_time(DISPATCH_TIME_NOW, delay_ns);
+            dispatch_after_f(when, &raw const _dispatch_main_q, std::ptr::null_mut(), hit_test_tick);
+        }
+    }
+
+    pub fn set_window_shape(shape: Option<(i32, i32, i32, i32, i32)>) -> bool {
+        if shape.is_none() {
+            *PENDING_RESIZE.lock().unwrap() = None;
+        }
+        let mut last = LAST_SHAPE.lock().unwrap();
+        let changed = last.is_some() != shape.is_some();
+        *last = shape;
+        drop(last);
+        if changed && let Some((_, window)) = main_window() {
+            // Avoid WindowServer shadow recomputation on every animation frame.
+            window.setHasShadow(shape.is_none());
+        }
+        sync_mouse_passthrough();
+        if shape.is_some() && !HIT_TEST_RUNNING.swap(true, Ordering::SeqCst) {
+            unsafe {
+                let when = dispatch_time(DISPATCH_TIME_NOW, 12_000_000);
+                dispatch_after_f(when, &raw const _dispatch_main_q, std::ptr::null_mut(), hit_test_tick);
+            }
+        }
+        true
+    }
+
+    pub fn window_occluded() -> bool {
+        let Some((mtm, window)) = main_window() else { return false };
+        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+        if app.isHidden() || window.isMiniaturized() {
+            return true;
+        }
+        if !window.isVisible() {
+            return false;
+        }
+        // SAFETY: standard AppKit `NSWindow.occlusionState` getter on the main thread.
+        let state: usize = unsafe { msg_send![&*window, occlusionState] };
+        (state & NS_WINDOW_OCCLUSION_STATE_VISIBLE) == 0
+    }
+
+    fn query_on_battery() -> bool {
+        // SAFETY: `IOPSCopyPowerSourcesInfo` returns a retained CFTypeRef (or NULL);
+        // `IOPSGetProvidingPowerSourceType` returns a borrowed CFStringRef valid until `CFRelease(info)`.
+        unsafe {
+            let info = IOPSCopyPowerSourcesInfo();
+            if info.is_null() {
+                return false;
+            }
+            let src = IOPSGetProvidingPowerSourceType(info);
+            let mut on_battery = false;
+            if !src.is_null() {
+                let mut buf = [0u8; 64];
+                if CFStringGetCString(src, buf.as_mut_ptr().cast(), buf.len() as isize, K_CF_STRING_ENCODING_UTF8) != 0 {
+                    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+                    if let Ok(s) = std::str::from_utf8(&buf[..len]) {
+                        on_battery = s == "Battery Power";
+                    }
+                }
+            }
+            CFRelease(info);
+            on_battery
+        }
+    }
+
+    pub fn power_state() -> super::PowerState {
+        let now = std::time::Instant::now();
+        {
+            let guard = POWER_CACHE.lock().unwrap();
+            if let Some((at, st)) = *guard
+                && now.duration_since(at) < std::time::Duration::from_secs(5)
+            {
+                return st;
+            }
+        }
+        let info = objc2_foundation::NSProcessInfo::processInfo();
+        let low_power_mode: bool = unsafe {
+            let has: bool = msg_send![&*info, respondsToSelector: sel!(isLowPowerModeEnabled)];
+            if has { msg_send![&*info, isLowPowerModeEnabled] } else { false }
+        };
+        let thermal_state: isize = unsafe {
+            let has: bool = msg_send![&*info, respondsToSelector: sel!(thermalState)];
+            if has { msg_send![&*info, thermalState] } else { 0 }
+        };
+        // NSProcessInfoThermalStateSerious = 2, Critical = 3.
+        let st = super::PowerState {
+            on_battery: query_on_battery(),
+            low_power_mode,
+            thermal_high: thermal_state >= 2,
+        };
+        *POWER_CACHE.lock().unwrap() = Some((now, st));
+        st
+    }
+
+    pub fn on_a_monitor(rect: egui::Rect) -> bool {
+        let Some(mtm) = MainThreadMarker::new() else { return true };
+        let Some(primary_h) = primary_height(mtm) else { return true };
+        let screens = NSScreen::screens(mtm);
+        for screen in screens.iter() {
+            let f = screen.frame();
+            let scale = screen.backingScaleFactor() as f32;
+            let srect = egui::Rect::from_min_size(
+                egui::pos2(f.origin.x as f32 * scale, (primary_h - (f.origin.y + f.size.height)) as f32 * scale),
+                egui::vec2(f.size.width as f32 * scale, f.size.height as f32 * scale),
+            );
+            if rect.intersects(srect) {
+                return true;
+            }
+        }
+        false
     }
 }
 
@@ -261,6 +852,73 @@ mod imp {
         (mode.dmDisplayFrequency > 1).then_some(mode.dmDisplayFrequency as f64)
     }
 
+    pub fn window_occluded() -> bool {
+        let Some((mtm, window)) = main_window() else { return false };
+        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+        if app.isHidden() || window.isMiniaturized() {
+            return true;
+        }
+        if !window.isVisible() {
+            return false;
+        }
+        // SAFETY: standard AppKit `NSWindow.occlusionState` getter on the main thread.
+        let state: usize = unsafe { msg_send![&*window, occlusionState] };
+        (state & NS_WINDOW_OCCLUSION_STATE_VISIBLE) == 0
+    }
+
+    fn query_on_battery() -> bool {
+        // SAFETY: `IOPSCopyPowerSourcesInfo` returns a retained CFTypeRef (or NULL);
+        // `IOPSGetProvidingPowerSourceType` returns a borrowed CFStringRef valid until `CFRelease(info)`.
+        unsafe {
+            let info = IOPSCopyPowerSourcesInfo();
+            if info.is_null() {
+                return false;
+            }
+            let src = IOPSGetProvidingPowerSourceType(info);
+            let mut on_battery = false;
+            if !src.is_null() {
+                let mut buf = [0u8; 64];
+                if CFStringGetCString(src, buf.as_mut_ptr().cast(), buf.len() as isize, K_CF_STRING_ENCODING_UTF8) != 0 {
+                    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+                    if let Ok(s) = std::str::from_utf8(&buf[..len]) {
+                        on_battery = s == "Battery Power";
+                    }
+                }
+            }
+            CFRelease(info);
+            on_battery
+        }
+    }
+
+    pub fn power_state() -> super::PowerState {
+        let now = std::time::Instant::now();
+        {
+            let guard = POWER_CACHE.lock().unwrap();
+            if let Some((at, st)) = *guard
+                && now.duration_since(at) < std::time::Duration::from_secs(5)
+            {
+                return st;
+            }
+        }
+        let info = objc2_foundation::NSProcessInfo::processInfo();
+        let low_power_mode: bool = unsafe {
+            let has: bool = msg_send![&*info, respondsToSelector: sel!(isLowPowerModeEnabled)];
+            if has { msg_send![&*info, isLowPowerModeEnabled] } else { false }
+        };
+        let thermal_state: isize = unsafe {
+            let has: bool = msg_send![&*info, respondsToSelector: sel!(thermalState)];
+            if has { msg_send![&*info, thermalState] } else { 0 }
+        };
+        // NSProcessInfoThermalStateSerious = 2, Critical = 3.
+        let st = super::PowerState {
+            on_battery: query_on_battery(),
+            low_power_mode,
+            thermal_high: thermal_state >= 2,
+        };
+        *POWER_CACHE.lock().unwrap() = Some((now, st));
+        st
+    }
+
     pub fn on_a_monitor(rect: egui::Rect) -> bool {
         let r = RECT { left: rect.left() as i32, top: rect.top() as i32, right: rect.right() as i32, bottom: rect.bottom() as i32 };
         // SAFETY: plain query.
@@ -309,5 +967,92 @@ mod imp {
             let _ = RedrawWindow(Some(hwnd), None, None, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
         }
         true
+    }
+}
+
+/// Whether point `(mx, my)` (in window-local physical pixels, top-down Y) lies inside the
+/// rounded rectangle `(left, top, right, bottom, corner_diameter)` passed to `set_window_shape`.
+#[cfg(any(target_os = "macos", test))]
+fn point_in_rounded_region(mx: f64, my: f64, (l, t, r, b, d): (i32, i32, i32, i32, i32)) -> bool {
+    let (l, t, r, b) = (f64::from(l), f64::from(t), f64::from(r), f64::from(b));
+    if mx < l || mx > r || my < t || my > b {
+        return false;
+    }
+    let rad = (f64::from(d.max(0)) * 0.5).min((r - l) * 0.5).min((b - t) * 0.5);
+    if rad <= 0.0 {
+        return true;
+    }
+    let cx = mx.clamp(l + rad, r - rad);
+    let cy = my.clamp(t + rad, b - rad);
+    let dx = mx - cx;
+    let dy = my - cy;
+    dx * dx + dy * dy <= rad * rad
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{clamp_box_to_bounds, point_in_rounded_region};
+
+    #[test]
+    fn rounded_region_hit_test_passes_through_transparent_area_beside_collapsed_pill() {
+        // Collapsed 264x72 pill on the left side of a 414x74 window at 2x Retina (528x144 px).
+        let pill = (0, 0, 528, 144, 144);
+        // Inside pill center and left/right arcs.
+        assert!(point_in_rounded_region(264.0, 72.0, pill));
+        assert!(point_in_rounded_region(40.0, 72.0, pill));
+        assert!(point_in_rounded_region(500.0, 72.0, pill));
+        // Transparent dead zone to the right of the collapsed pill (e.g. Telegram close buttons).
+        assert!(!point_in_rounded_region(540.0, 72.0, pill));
+        assert!(!point_in_rounded_region(660.0, 40.0, pill));
+        // Transparent corner outside the pill's rounded cap.
+        assert!(!point_in_rounded_region(4.0, 4.0, pill));
+        assert!(!point_in_rounded_region(524.0, 140.0, pill));
+    }
+
+    #[test]
+    fn single_monitor_clamps_to_all_four_edges() {
+        let screens = [(0.0, 0.0, 1512.0, 982.0)];
+        let (w, h) = (386.0, 74.0);
+        // Past right edge hugs right edge cleanly without slipping off-screen.
+        assert_eq!(clamp_box_to_bounds(1300.0, 100.0, w, h, &screens, (1450.0, 130.0)), (1512.0 - w, 100.0));
+        // Past left edge hugs left edge.
+        assert_eq!(clamp_box_to_bounds(-80.0, 100.0, w, h, &screens, (20.0, 130.0)), (0.0, 100.0));
+        // Past bottom and top edges hug bottom and top.
+        assert_eq!(clamp_box_to_bounds(400.0, -30.0, w, h, &screens, (500.0, 5.0)), (400.0, 0.0));
+        assert_eq!(clamp_box_to_bounds(400.0, 950.0, w, h, &screens, (500.0, 975.0)), (400.0, 982.0 - h));
+    }
+
+    #[test]
+    fn multi_monitor_allows_crossing_shared_seam_while_clamping_outer_edges() {
+        let screens = [(0.0, 0.0, 1512.0, 982.0), (1512.0, 0.0, 1920.0, 1080.0)];
+        let (w, h) = (386.0, 74.0);
+        // Straddling the shared boundary x=1512 is allowed when dragging into the right screen.
+        assert_eq!(clamp_box_to_bounds(1400.0, 200.0, w, h, &screens, (1500.0, 230.0)), (1400.0, 200.0));
+        // Outer right edge of screen 2 (1512 + 1920 = 3432) still clamps.
+        assert_eq!(clamp_box_to_bounds(3200.0, 200.0, w, h, &screens, (3400.0, 230.0)), (3432.0 - w, 200.0));
+    }
+
+    #[test]
+    fn anchored_resize_preserves_top_or_bottom_edge_across_all_transitions() {
+        let top_edge = 900.0;
+        let pill_y = top_edge - 74.0;
+        // Expand downward: Pill (74) -> Card (406) keeps top edge fixed at 900.
+        let (_, y, w, h) = super::anchored_cocoa_rect(100.0, pill_y, 464.0, 74.0, 464.0, 406.0, 380.0, 464.0, false);
+        assert_eq!((w, h, y + h), (464.0, 406.0, top_edge));
+        // Card (406) -> Card+Lyrics (544) keeps top edge fixed at 900.
+        let (_, y2, _, h2) = super::anchored_cocoa_rect(100.0, y, w, h, 464.0, 544.0, 380.0, 464.0, false);
+        assert_eq!((h2, y2 + h2), (544.0, top_edge));
+        // Collapse back: Card+Lyrics (544) -> Pill (74) returns to exact initial pill origin!
+        let (_, y3, _, h3) = super::anchored_cocoa_rect(100.0, y2, w, h2, 464.0, 74.0, 380.0, 464.0, false);
+        assert_eq!((y3, h3, y3 + h3), (pill_y, 74.0, top_edge));
+
+        // Upward-anchored Pill near bottom of screen keeps bottom edge fixed across Pill <-> Card <-> Lyrics.
+        let bottom_edge = 40.0;
+        let (_, uy, _, uh) = super::anchored_cocoa_rect(100.0, bottom_edge, 464.0, 74.0, 464.0, 406.0, 380.0, 464.0, true);
+        assert_eq!((uy, uh), (bottom_edge, 406.0));
+        let (_, uy2, _, uh2) = super::anchored_cocoa_rect(100.0, uy, 464.0, uh, 464.0, 544.0, 380.0, 464.0, true);
+        assert_eq!((uy2, uh2), (bottom_edge, 544.0));
+        let (_, uy3, _, uh3) = super::anchored_cocoa_rect(100.0, uy2, 464.0, uh2, 464.0, 74.0, 380.0, 464.0, true);
+        assert_eq!((uy3, uh3), (bottom_edge, 74.0));
     }
 }

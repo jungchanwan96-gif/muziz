@@ -1,7 +1,5 @@
 ### App interface.
 
-window-update-ready = アップデートの準備完了
-
 ui-off = オフ
 ui-none = なし
 ui-normal = 標準
@@ -23,22 +21,7 @@ window-restore = 元に戻す
 window-tray-hide = YT Music を非表示
 window-tray-show = YT Music を表示
 window-quit = 終了
-window-update-available = アップデートがあります
-window-release-available = ytm-rs { $version } が公開されました
-window-update-to = 再起動して ytm-rs { $version } に更新
-window-release-notes-github = GitHub ですべてのリリースノートを表示
-window-current-version = 現在使用しているバージョンです。
-window-loading-notes = リリースノートを読み込み中…
-window-later = 後で
-window-updated = { $version } に更新しました
-window-what-changed = 変更点をご確認ください。
 # Last in the card shown after updating, for the changes it leaves out.
-window-more-changes = + 他 { $count } 件の変更
-window-dismiss = 閉じる
-window-all-notes = すべてのリリースノートを表示
-window-got-it = 了解
-window-installed-when-closed = バージョン { $version } をダウンロードしました。アプリを閉じるとインストールします。
-window-notes-status = 現在のバージョンは { $version } です。{ $step }
 window-package-instructions = 新しいパッケージをダウンロードし、sudo pacman -U でインストールしてください。
 window-package-download = 新しい .deb をダウンロードして開き、上書きインストールしてください。
 window-package-rpm = 新しい .rpm をダウンロードし、このコピーの上にインストールしてください。Fedora では sudo dnf install、openSUSE では sudo zypper install --oldpackage --allow-unsigned-rpm を使用します。

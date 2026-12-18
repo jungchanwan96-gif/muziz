@@ -319,6 +319,232 @@ pub fn title_at(ui: &Ui, pos: Pos2, title: &str, explicit: bool, font: egui::Fon
     rect
 }
 
+/// C1-continuous smooth marquee displacement `(shift_px, period_secs)` for Apple Music-style
+/// scrolling text: rests at `0`, smoothly accelerates over `ramp_secs`, glides at `speed`,
+/// and smoothly decelerates back to rest with zero jarring snaps.
+pub fn marquee_shift(elapsed: f64, distance: f32, pause_secs: f64, speed: f32, ramp_secs: f32) -> (f32, f64) {
+    let speed = speed.max(1.0);
+    let ramp = ramp_secs.min((distance / speed) * 0.45).max(0.0);
+    let move_secs = (distance / speed) + ramp;
+    let period = pause_secs + move_secs as f64;
+    let t = elapsed.rem_euclid(period);
+    if t <= pause_secs {
+        return (0.0, period);
+    }
+    let s = (t - pause_secs) as f32;
+    let shift = if ramp <= 1e-4 {
+        (s * speed).min(distance)
+    } else if s < ramp {
+        0.5 * speed * (s * s) / ramp
+    } else if s <= move_secs - ramp {
+        0.5 * speed * ramp + speed * (s - ramp)
+    } else {
+        let u = (move_secs - s).max(0.0);
+        distance - 0.5 * speed * (u * u) / ramp
+    };
+    (shift.clamp(0.0, distance), period)
+}
+
+/// Paint `g` at `pos` clipped to `clip`, fading glyph vertices smoothly across `fade` pt
+/// at the left/right edges of `left..right` so scrolling text never shows a hard box seam.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_faded_galley(ui: &Ui, pos: Pos2, g: &egui::Galley, color: Color32, left: f32, right: f32, fade: f32, fade_left: bool, clip: Rect) {
+    if pos.x >= right || pos.x + g.size().x <= left {
+        return;
+    }
+    let mut mesh = egui::Mesh::with_texture(egui::TextureId::default());
+    let [w, h] = ui.ctx().fonts(|f| f.font_image_size());
+    let alpha_at = |x: f32| -> f32 {
+        let mut a = 1.0_f32;
+        if fade_left && fade > 0.0 {
+            a = a.min(((x - left) / fade).clamp(0.0, 1.0));
+        }
+        if fade > 0.0 {
+            a = a.min(((right - x) / fade).clamp(0.0, 1.0));
+        }
+        a
+    };
+    for row in &g.rows {
+        for gl in &row.row.glyphs {
+            let uv = gl.uv_rect;
+            if uv.is_nothing() {
+                continue;
+            }
+            let r = Rect::from_min_size(pos + row.pos.to_vec2() + gl.pos.to_vec2() + uv.offset, uv.size);
+            if r.right() <= left || r.left() >= right {
+                continue;
+            }
+            let base = mesh.vertices.len() as u32;
+            let u = |x: u16| x as f32 / w as f32;
+            let v = |y: u16| y as f32 / h as f32;
+            let cl = color.gamma_multiply(alpha_at(r.left()));
+            let cr = color.gamma_multiply(alpha_at(r.right()));
+            mesh.vertices.push(egui::epaint::Vertex { pos: r.left_top(), uv: pos2(u(uv.min[0]), v(uv.min[1])), color: cl });
+            mesh.vertices.push(egui::epaint::Vertex { pos: r.right_top(), uv: pos2(u(uv.max[0]), v(uv.min[1])), color: cr });
+            mesh.vertices.push(egui::epaint::Vertex { pos: r.right_bottom(), uv: pos2(u(uv.max[0]), v(uv.max[1])), color: cr });
+            mesh.vertices.push(egui::epaint::Vertex { pos: r.left_bottom(), uv: pos2(u(uv.min[0]), v(uv.max[1])), color: cl });
+            mesh.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+    }
+    if !mesh.is_empty() {
+        ui.painter().with_clip_rect(clip).add(egui::Shape::mesh(mesh));
+    }
+}
+
+/// Paint single-line text that smoothly scrolls horizontally with Apple Music ease-in/out
+/// gliding and soft vertex-alpha edge fades whenever `text` (+ Explicit badge) exceeds `max_w`.
+#[allow(clippy::too_many_arguments)]
+pub fn marquee_text(
+    ui: &Ui,
+    pos: Pos2,
+    text: &str,
+    explicit: bool,
+    font: egui::FontId,
+    color: Color32,
+    max_w: f32,
+    salt: &str,
+    now: f64,
+) -> (Rect, bool) {
+    if text.is_empty() || max_w <= 12.0 {
+        return (Rect::from_min_size(pos, Vec2::ZERO), false);
+    }
+    let g = if crate::bidi::has_rtl(text) {
+        ui.fonts_mut(|f| f.layout_job(crate::bidi::job_based(text, font.clone(), color, None)))
+    } else {
+        ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color)
+    };
+    let ppp = ui.ctx().pixels_per_point();
+    let badge_side = (font.size * 0.78 * ppp).round().max(9.0) / ppp;
+    let badge_gap = ((badge_side * ppp * 0.4).round() / ppp).max(3.0);
+    let badge_w = if explicit { badge_gap + badge_side } else { 0.0 };
+    let total_w = g.size().x + badge_w;
+    let approx_area = Rect::from_min_size(pos, vec2(max_w, g.size().y.max(badge_side)));
+    if total_w <= max_w || theme::anim_off() || !ui.input(|i| i.focused) || !ui.is_rect_visible(approx_area) {
+        return title_at_elided(ui, pos, text, explicit, font, color, max_w);
+    }
+
+    let id = egui::Id::unique(("marquee-start", salt, text, explicit));
+    let start = ui.ctx().data_mut(|d| {
+        let s = d.get_temp::<f64>(id).unwrap_or(now);
+        d.insert_temp(id, s);
+        s
+    });
+    const PAUSE_SECS: f64 = 1.6;
+    const SPEED: f32 = 32.0;
+    const RAMP_SECS: f32 = 0.45;
+    const GAP: f32 = 42.0;
+    let cycle = total_w + GAP;
+    let elapsed = (now - start).max(0.0);
+    let (shift, period) = marquee_shift(elapsed, cycle, PAUSE_SECS, SPEED, RAMP_SECS);
+    if shift > 0.0 {
+        let p = crate::fullscreen::power_state();
+        let ms = if !ui.input(|i| i.focused) {
+            66
+        } else if p.low_power_mode || p.thermal_high {
+            45
+        } else {
+            33
+        };
+        super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(ms));
+    } else {
+        let phase = elapsed.rem_euclid(period);
+        let until_scroll = (PAUSE_SECS - phase).clamp(0.05, 0.5);
+        super::pace::repaint_after(ui.ctx(), std::time::Duration::from_secs_f64(until_scroll));
+    }
+
+    let area = Rect::from_min_size(pos, vec2(max_w, g.size().y.max(badge_side)));
+    let clip = ui.clip_rect().intersect(area.expand2(vec2(0.0, 2.0)));
+    let fade = 14.0_f32.min(max_w * 0.25);
+    let fade_left = shift > 0.5;
+    for dx in [-shift, cycle - shift] {
+        let draw_pos = pos + vec2(dx, 0.0);
+        paint_faded_galley(ui, draw_pos, &g, color, area.left(), area.right(), fade, fade_left, clip);
+        if explicit {
+            let bx = draw_pos.x + g.size().x + badge_gap;
+            let by = pos.y + (g.size().y - badge_side) / 2.0;
+            let b = Rect::from_min_size(pos2(bx, by), Vec2::splat(badge_side));
+            if b.right() > area.left() && b.left() < area.right() {
+                let mut a = 1.0_f32;
+                if fade_left && b.center().x < area.left() + fade {
+                    a = a.min(((b.center().x - area.left()) / fade).clamp(0.0, 1.0));
+                }
+                if b.center().x > area.right() - fade {
+                    a = a.min(((area.right() - b.center().x) / fade).clamp(0.0, 1.0));
+                }
+                let p = ui.painter().with_clip_rect(clip);
+                let fill = color.gamma_multiply(a);
+                p.rect_filled(b, 2.5, fill);
+                let ink = contrast(color).gamma_multiply(a);
+                p.text(b.center(), Align2::CENTER_CENTER, "E", theme::semibold(badge_side * 0.72), ink);
+            }
+        }
+    }
+    (area, true)
+}
+
+/// Single-line text that elides cleanly with `...` at rest, and smoothly glides horizontally
+/// with soft edge fades while `hovered` is true (resetting its timer cleanly when hover ends).
+#[allow(clippy::too_many_arguments)]
+pub fn hover_marquee_text(
+    ui: &Ui,
+    pos: Pos2,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    max_w: f32,
+    hovered: bool,
+    salt: egui::Id,
+    now: f64,
+) -> (Rect, bool) {
+    if text.is_empty() || max_w <= 12.0 {
+        return (Rect::from_min_size(pos, Vec2::ZERO), false);
+    }
+    let g = if crate::bidi::has_rtl(text) {
+        ui.fonts_mut(|f| f.layout_job(crate::bidi::job_based(text, font.clone(), color, None)))
+    } else {
+        ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color)
+    };
+    let total_w = g.size().x;
+    let start_key = egui::Id::unique(("hover-marquee-start", salt));
+    if total_w <= max_w || !hovered || theme::anim_off() {
+        ui.ctx().data_mut(|d| d.remove_temp::<f64>(start_key));
+        let tg = galley(ui, text, font, color, max_w);
+        let rect = Rect::from_min_size(pos, tg.size());
+        ui.painter().galley(pos, tg, color);
+        return (rect, total_w > max_w);
+    }
+
+    let start = ui.ctx().data_mut(|d| {
+        let s = d.get_temp::<f64>(start_key).unwrap_or(now);
+        d.insert_temp(start_key, s);
+        s
+    });
+    const PAUSE_SECS: f64 = 0.35;
+    const SPEED: f32 = 34.0;
+    const RAMP_SECS: f32 = 0.35;
+    const GAP: f32 = 36.0;
+    let cycle = total_w + GAP;
+    let elapsed = (now - start).max(0.0);
+    let (shift, period) = marquee_shift(elapsed, cycle, PAUSE_SECS, SPEED, RAMP_SECS);
+    if shift > 0.0 {
+        super::pace::repaint_smooth(ui.ctx());
+    } else {
+        let phase = elapsed.rem_euclid(period);
+        let until_scroll = (PAUSE_SECS - phase).clamp(0.04, 0.25);
+        super::pace::repaint_after(ui.ctx(), std::time::Duration::from_secs_f64(until_scroll));
+    }
+
+    let area = Rect::from_min_size(pos, vec2(max_w, g.size().y));
+    let clip = ui.clip_rect().intersect(area.expand2(vec2(0.0, 2.0)));
+    let fade = 14.0_f32.min(max_w * 0.25);
+    let fade_left = shift > 0.5;
+    for dx in [-shift, cycle - shift] {
+        let draw_pos = pos + vec2(dx, 0.0);
+        paint_faded_galley(ui, draw_pos, &g, color, area.left(), area.right(), fade, fade_left, clip);
+    }
+    (area, true)
+}
+
 /// A rounded square with an E cut out of it, `side` pixels across, as white coverage
 /// (8×8 samples a pixel) for tinting: smooth edges, and the E shows what's behind.
 fn badge_mask(side: usize) -> egui::ColorImage {
@@ -416,9 +642,21 @@ pub fn icon_at(ui: &Ui, center: Pos2, glyph: char, size: f32, color: Color32) {
     if !crate::preset::active().app.icons.is_empty() && super::vector::name_of(glyph).is_some_and(|name| super::vector::paint(ui, name, center, size * 1.1, color)) {
         return;
     }
-    // The same sharp heart a liked song shows, not the font's: menus show both (#505).
+    if glyph == theme::icon::MIC_VOCAL {
+        super::vector::lyrics(ui, center, size * 1.18, false, color);
+        return;
+    }
+    if glyph == theme::icon::TRASH_2 {
+        super::delete_icon::paint(ui, center, size * 1.15, color);
+        return;
+    }
+    // Solar Heart (`Outline / Like / Heart` & `Bold / Like / Heart`) from Figma 4147:21790.
     if glyph == theme::icon::HEART {
         heart(ui, center, size, 0.0, color, color);
+        return;
+    }
+    // Authentic Figma Solar icons (unmapped glyphs keep their original Lucide icon).
+    if super::svg_icon::solar::paint_glyph(ui, glyph, center, size, color) {
         return;
     }
     // Centred on the drawn shape: egui places these glyphs flush left in their box
@@ -431,13 +669,26 @@ pub fn icon_at(ui: &Ui, center: Pos2, glyph: char, size: f32, color: Color32) {
     ui.painter().galley(pos, g, color);
 }
 
-/// Heart drawn from its parametric curve: an outline, filled by `fill` (0..1). The
-/// icon font only has the outline, and a liked song needs to read at a glance.
-pub fn heart(ui: &Ui, center: Pos2, size: f32, fill: f32, outline: Color32, fill_color: Color32) {
-    if fill > 0.0 {
-        super::vector::heart(ui, center, size, true, theme::with_alpha(fill_color, fill * fill_color.a() as f32 / 255.0));
+/// Lyrics toggle icon: Figma `Line` when off, `Fill` when on (respecting theme overrides).
+pub fn lyrics_icon(ui: &Ui, center: Pos2, size: f32, filled: bool, color: Color32) {
+    if !crate::preset::active().app.icons.is_empty() && super::vector::paint(ui, "lyrics", center, size * 1.1, color) {
+        return;
     }
-    super::vector::heart(ui, center, size, false, outline);
+    super::vector::lyrics(ui, center, size * 1.18, filled, color);
+}
+
+/// Solar Heart icon (`4147:21790`): `Outline` when unliked, smoothly morphing into
+/// `Bold` filled as `fill` transitions `0..=1`.
+pub fn heart(ui: &Ui, center: Pos2, size: f32, fill: f32, outline: Color32, fill_color: Color32) {
+    let f = fill.clamp(0.0, 1.0);
+    if f > 0.01 {
+        let a = f * fill_color.a() as f32 / 255.0;
+        super::svg_icon::solar::paint_heart(ui, center, size, true, theme::with_alpha(fill_color, a));
+    }
+    if f < 0.99 {
+        let a = (1.0 - f * 0.85) * outline.a() as f32 / 255.0;
+        super::svg_icon::solar::paint_heart(ui, center, size, false, theme::with_alpha(outline, a));
+    }
 }
 
 /// What shows something's on its way: a spinner, or in some themes a shape morphing.
@@ -463,7 +714,7 @@ pub fn loader(ui: &mut Ui) {
         c + vec2((ang + t * 0.5).cos(), (ang + t * 0.5).sin()) * rr
     }).collect();
     ui.painter().add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+    super::pace::repaint_after(ui.ctx(), std::time::Duration::from_millis(16));
 }
 
 /// The theme's ring on what has keyboard focus.
@@ -537,6 +788,8 @@ pub fn icon_button_turning(ui: &mut Ui, glyph: char, size: f32, name: &str, acti
     let press = if resp.is_pointer_button_down_on() { c.press_scale } else { 1.0 + (c.hover_scale - 1.0) * h };
     if degrees != 0.0 {
         icon_turned(ui, rect.center(), glyph, size * press * grow, color, degrees);
+    } else if glyph == theme::icon::MIC_VOCAL {
+        lyrics_icon(ui, rect.center(), size * press * grow, active, color);
     } else {
         icon_at(ui, rect.center(), glyph, size * press * grow, color);
     }
@@ -564,8 +817,51 @@ pub fn pill(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool) -> Res
     pill_button(ui, label, glyph, primary, true, None).0
 }
 
+/// Compact 26px pill button for aligned section headers (e.g. Search "Chơi" and "Xem thêm").
+pub fn compact_pill(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool) -> Response {
+    let text = galley(ui, label, theme::semibold(12.5), Color32::PLACEHOLDER, f32::INFINITY);
+    let icon_w = if glyph.is_some() { 15.0 } else { 0.0 };
+    let pad_x = if primary { 11.0 } else { 12.0 };
+    let width = (text.size().x + icon_w + pad_x * 2.0).max(if primary { 64.0 } else { 72.0 });
+    let height = 26.0;
+    let radius = height * 0.5;
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.14);
+    let c = &crate::preset::active().app.controls;
+    let r = rect.shrink(if resp.is_pointer_button_down_on() { (1.0 - c.press_scale) * 6.0 } else { 0.0 });
+    let (fill, fg, stroke) = if primary {
+        let base = theme::text();
+        let bg = theme::with_alpha(base, 0.90 + 0.10 * h);
+        (bg, theme::on_fill(base), Color32::TRANSPARENT)
+    } else {
+        let bg = if h > 0.01 { theme::glass(0.09 * h) } else { Color32::TRANSPARENT };
+        let fg = theme::lerp_color(theme::with_alpha(theme::text(), 0.88), theme::text(), h);
+        (bg, fg, theme::glass(0.22 + 0.18 * h))
+    };
+    if fill.a() > 0 {
+        ui.painter().rect_filled(r, radius, fill);
+    }
+    if stroke.a() > 0 {
+        ui.painter().rect_stroke(r, radius, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    }
+    focus_ring(ui, &resp, r, radius);
+    let content_w = text.size().x + icon_w;
+    let mut x = r.center().x - content_w * 0.5;
+    if let Some(g) = glyph {
+        icon_at(ui, pos2(x + 5.0, r.center().y), g, 11.0, fg);
+        x += icon_w;
+    }
+    ui.painter().galley(pos2(x, r.center().y - text.size().y * 0.5), text, fg);
+    resp
+}
+
 /// How wide `pill` draws this label, for centering a row of them.
 pub fn pill_width(ui: &Ui, label: &str, glyph: Option<char>) -> f32 {
+    if super::pages::in_settings_ui() {
+        let text = galley(ui, label, theme::semibold(13.0), Color32::PLACEHOLDER, f32::INFINITY);
+        return text.size().x + if glyph.is_some() { 20.0 } else { 0.0 } + 28.0;
+    }
     let text = galley(ui, label, theme::semibold(14.0), Color32::PLACEHOLDER, f32::INFINITY);
     text.size().x + if glyph.is_some() { 24.0 } else { 0.0 } + 36.0
 }
@@ -575,6 +871,41 @@ pub(super) fn unlike_pill(ui: &mut Ui, label: &str, wide: bool, target: egui::Id
 }
 
 fn pill_button(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool, labelled: bool, unlike: Option<egui::Id>) -> (Response, bool) {
+    if super::pages::in_settings_ui() && unlike.is_none() {
+        let text = galley(ui, label, theme::semibold(13.0), Color32::PLACEHOLDER, f32::INFINITY);
+        let icon_w = if glyph.is_some() { 20.0 } else { 0.0 };
+        let width = if labelled { pill_width(ui, label, glyph) } else { 28.0 };
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+        let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+        let r = rect.shrink(if resp.is_pointer_button_down_on() { 0.8 } else { 0.0 });
+        let light = theme::light();
+        let (fill, fg, edge) = if primary {
+            let blue = Color32::from_rgb(10, 132, 255);
+            (theme::lerp_color(blue, Color32::WHITE, 0.12 * h), Color32::WHITE, Color32::from_rgba_unmultiplied(255, 255, 255, 36))
+        } else if light {
+            let bg = Color32::from_rgba_unmultiplied(255, 255, 255, (235.0 + 20.0 * h) as u8);
+            (bg, Color32::from_gray(24), Color32::from_rgba_unmultiplied(0, 0, 0, 28))
+        } else {
+            let bg = Color32::from_rgba_unmultiplied(255, 255, 255, (30.0 + 16.0 * h) as u8);
+            (bg, Color32::WHITE, Color32::from_rgba_unmultiplied(255, 255, 255, (32.0 + 18.0 * h) as u8))
+        };
+        if light && !primary {
+            ui.painter().rect_filled(r.translate(vec2(0.0, 0.5)), 14.0, Color32::from_black_alpha(16));
+        }
+        ui.painter().rect_filled(r, 14.0, fill);
+        ui.painter().rect_stroke(r, 14.0, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+        focus_ring(ui, &resp, r, 14.0);
+        let mut x = r.left() + 14.0;
+        if let Some(g) = glyph {
+            icon_at(ui, if labelled { pos2(x + 6.0, r.center().y) } else { r.center() }, g, 14.0, fg);
+            x += icon_w;
+        }
+        if labelled {
+            ui.painter().galley(pos2(x, r.center().y - text.size().y / 2.0), text, fg);
+        }
+        return (resp.clone(), resp.clicked());
+    }
     // Laid out once; the colour is given when it's painted.
     let text = galley(ui, label, theme::semibold(14.0), Color32::PLACEHOLDER, f32::INFINITY);
     let icon_w = if glyph.is_some() { 24.0 } else { 0.0 };
@@ -606,21 +937,32 @@ fn pill_button(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool, lab
     }
     focus_ring(ui, &resp, r, 19.0);
     let mut x = r.left() + 18.0;
+    let mut heart_pos = None;
     if let Some(gesture) = &gesture {
         let center = if labelled { pos2(x + 8.0, r.center().y) } else { r.center() };
-        super::ratings::unlike_heart(ui, center, 17.0, 1.0, fg, fg, gesture.progress);
+        super::heart_fx::paint_heart(ui, resp.id, center, 17.0, true, 1.0, fg, super::heart_fx::HEART_CRIMSON, gesture.progress);
+        heart_pos = Some((center, false));
         if gesture.hint {
             super::ratings::unlike_hint(ui, &resp);
         }
         x += icon_w;
     } else if let Some(g) = glyph {
-        icon_at(ui, pos2(x + 8.0, r.center().y), g, 17.0, fg);
+        let center = pos2(x + 8.0, r.center().y);
+        if g == icon::HEART {
+            super::heart_fx::paint_heart(ui, resp.id, center, 17.0, false, 0.0, fg, super::heart_fx::HEART_CRIMSON, 0.0);
+            heart_pos = Some((center, true));
+        } else {
+            icon_at(ui, center, g, 17.0, fg);
+        }
         x += icon_w;
     }
     if labelled {
         ui.painter().galley(pos2(x, r.center().y - text.size().y / 2.0), text, fg);
     }
     let activated = gesture.map_or_else(|| resp.clicked(), |gesture| gesture.activate);
+    if activated && let Some((center, liked_after)) = heart_pos {
+        super::heart_fx::trigger(ui.ctx(), resp.id, center, 17.0, liked_after);
+    }
     (resp, activated)
 }
 
@@ -725,7 +1067,7 @@ fn fetch_px(px: u32) -> u32 {
 /// last for the same cover. A cover that changes size (going full screen, resizing the
 /// window) keeps showing instead of blanking until the new size arrives, or for good
 /// if that download fails.
-fn steady_url(ctx: &egui::Context, base: &str, px: u32) -> String {
+pub(super) fn steady_url(ctx: &egui::Context, base: &str, px: u32) -> String {
     let want = sized(base, px);
     let id = egui::Id::unique(("cover-shown", base));
     let ready = matches!(egui::Image::new(want.as_str()).load_for_size(ctx, Vec2::splat(px as f32)), Ok(egui::load::TexturePoll::Ready { .. }));
@@ -744,99 +1086,822 @@ pub fn paint_cover(ui: &Ui, rect: Rect, thumbs: &[Thumb], radius: f32, zoom: f32
     cover_shown(ui, rect, thumbs, radius, zoom);
 }
 
+/// Resolve the loaded GPU texture handle and square crop UVs for `thumbs` at `px` logical pixels.
+pub(super) fn cover_texture(ui: &Ui, thumbs: &[Thumb], px: u32) -> Option<(egui::TextureId, Rect)> {
+    let px = fetch_px(px);
+    let t = pick_thumb(thumbs, px.min(544))?;
+    let url = steady_url(ui.ctx(), &t.url, px);
+    let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url).load_for_size(ui.ctx(), Vec2::splat(px as f32)) else {
+        return None;
+    };
+    Some((texture.id, t.square_uv()))
+}
+
 /// The album cover tilted toward `tilt`, with `radius` corners. The flat cover is cut into
 /// rings, so the perspective doesn't kink the picture across a few long triangles, and its
 /// edge fades out over about a pixel, so the tilted outline stays smooth.
 pub fn paint_preview_cover(ui: &Ui, rect: Rect, thumbs: &[Thumb], side: f32, radius: f32, tilt: Vec2) {
-    use std::f32::consts::FRAC_PI_2;
-    let ppp = ui.ctx().pixels_per_point();
-    let px = fetch_px((side * ppp) as u32);
-    let Some(thumb) = pick_thumb(thumbs, px.min(544)) else { return };
-    let url = steady_url(ui.ctx(), &thumb.url, px);
-    let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url.as_str()).load_for_size(ui.ctx(), rect.size()) else {
-        paint_cover_px(ui, rect, thumbs, radius, 1.0, px);
-        return;
-    };
-    let uv = thumb.square_uv();
-    let half = rect.width() * 0.5;
-    let (sin_x, cos_x) = tilt.y.sin_cos();
-    let (sin_y, cos_y) = tilt.x.sin_cos();
-    // From the flat cover (centered on zero, `half` to a side) to the screen.
-    let project = |p: Vec2| {
-        let (x, y) = (p.x / half, p.y / half);
-        let depth = x * sin_y + y * sin_x * cos_y;
-        rect.center() + vec2(x * cos_y - y * sin_x * sin_y, y * cos_x) * (half / (1.0 - depth * 0.36))
-    };
-    // Kept inside the picture: past it, a letterboxed thumbnail has its bars.
-    let tex = |p: Vec2| {
-        let t = (p / (2.0 * half) + Vec2::splat(0.5)).clamp(Vec2::ZERO, Vec2::splat(1.0));
-        pos2(egui::lerp(uv.x_range(), t.x), egui::lerp(uv.y_range(), t.y))
-    };
+    paint_preview_cover_projected(ui, rect, thumbs, side, radius, Vec2::ZERO, 0.0, tilt, 1.0, 0.36, Color32::WHITE);
+}
 
-    // The outline, as points with their outward normals: each corner's arc, then the
-    // straight side to the next corner in a few steps.
-    let radius = radius.clamp(1.0, half);
-    let arc = ((radius * ppp).sqrt() * 2.0).clamp(4.0, 24.0) as usize;
-    const SIDE_STEPS: usize = 8;
+/// Draw `thumbs` as a 3D perspective-flipped rounded poster for track-change animations.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_preview_cover_flip(ui: &Ui, rect: Rect, thumbs: &[Thumb], radius: f32, yaw: f32, pitch: f32, scale: f32, tint: Color32) {
+    let side = rect.width().min(rect.height()).max(1.0);
+    paint_preview_cover_projected(ui, rect, thumbs, side, radius, Vec2::ZERO, 0.0, vec2(yaw, pitch), scale, 0.24, tint);
+}
+
+/// Draw `thumbs` with full 3D yaw/pitch, 2D roll tilt, pixel offset, perspective, and tint.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_preview_cover_transform(
+    ui: &Ui,
+    rect: Rect,
+    thumbs: &[Thumb],
+    radius: f32,
+    offset: Vec2,
+    roll: f32,
+    yaw: f32,
+    pitch: f32,
+    scale: f32,
+    persp: f32,
+    tint: Color32,
+) {
+    let side = rect.width().min(rect.height()).max(1.0);
+    paint_preview_cover_projected(ui, rect, thumbs, side, radius, offset, roll, vec2(yaw, pitch), scale, persp, tint);
+}
+
+/// State for interactive 3D poster tilt, scale, cursor-tracking radial glare, parallax, and shadow.
+#[derive(Clone, Copy, Debug)]
+pub struct HoverPosterPose {
+    pub hover: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub scale: f32,
+    pub persp: f32,
+    pub glare_center: Vec2,
+    pub parallax: Vec2,
+    pub shadow_offset: Vec2,
+}
+
+impl Default for HoverPosterPose {
+    fn default() -> Self {
+        Self {
+            hover: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            scale: 1.0,
+            persp: 0.34,
+            glare_center: Vec2::ZERO,
+            parallax: Vec2::ZERO,
+            shadow_offset: vec2(0.0, 4.0),
+        }
+    }
+}
+
+/// Compute interactive 3D tilt (`-12°..+12°`), `1.03` hover scale, normalized cursor glare,
+/// opposing depth parallax, and dynamic shadow offset using `spring(response: 0.45, damping: 0.70)`.
+pub fn interactive_poster_state(ui: &Ui, id: egui::Id, rect: Rect, hovered: bool) -> HoverPosterPose {
+    if theme::anim_off() {
+        return HoverPosterPose::default();
+    }
+    let ctx = ui.ctx();
+    let h = theme::anim_spring(ctx, id.with("ip-h"), if hovered { 1.0 } else { 0.0 }, 0.45, 0.70).clamp(0.0, 1.0);
+    let (target_nx, target_ny) = if hovered {
+        if let Some(ptr) = ui.input(|i| i.pointer.hover_pos()) {
+            let hx = (rect.width() * 0.5).max(1.0);
+            let hy = (rect.height() * 0.5).max(1.0);
+            (((ptr.x - rect.center().x) / hx).clamp(-1.0, 1.0), ((ptr.y - rect.center().y) / hy).clamp(-1.0, 1.0))
+        } else {
+            (0.0, 0.0)
+        }
+    } else {
+        (0.0, 0.0)
+    };
+    let nx = theme::anim_spring(ctx, id.with("ip-nx"), target_nx, 0.45, 0.70).clamp(-1.0, 1.0);
+    let ny = theme::anim_spring(ctx, id.with("ip-ny"), target_ny, 0.45, 0.70).clamp(-1.0, 1.0);
+    // Only keep repainting while the hover tilt spring is still moving toward its target;
+    // once the pointer is stationary over the card, let the UI sleep cleanly at 0 FPS.
+    let target_h = if hovered { 1.0 } else { 0.0 };
+    if (h - target_h).abs() > 0.005 || (nx - target_nx).abs() > 0.008 || (ny - target_ny).abs() > 0.008 {
+        super::pace::repaint_smooth(ctx);
+    }
+    let max_tilt = 12.0_f32.to_radians();
+    // Scale perspective smoothly for wide 16:9 cards so horizontal corners don't over-flare.
+    let aspect_persp = 0.22 * (rect.height() / rect.width().max(1.0)).clamp(0.68, 1.0);
+    HoverPosterPose {
+        hover: h,
+        yaw: -nx * max_tilt * h,
+        pitch: ny * max_tilt * h,
+        scale: egui::lerp(1.0..=1.03, h),
+        persp: aspect_persp,
+        glare_center: vec2(nx, ny),
+        parallax: vec2(-nx, -ny) * 5.0 * h,
+        shadow_offset: vec2(-nx * 3.5 * h, 4.0 - ny * 3.5 * h),
+    }
+}
+
+/// Minimum outward margin (points) needed so 3D tilt, scale, border, glare, and any cast
+/// shadow fade out to zero cleanly without slicing off against a tight clip edge.
+pub fn hover_bleed_margin(rect: Rect, pose: &HoverPosterPose, shadow: Option<[f32; 3]>) -> f32 {
+    let flare = (rect.width().max(rect.height()) * (pose.scale.max(1.0) - 1.0) * 0.5) + 12.0;
+    let shadow_reach = shadow.map_or(0.0, |[sy, blur, _]| (blur * 1.32).clamp(8.0, 56.0) + sy.abs() + pose.shadow_offset.length() + 12.0);
+    flare.max(shadow_reach)
+}
+
+/// Expand `ui.clip_rect()` cleanly along sides where `rect` isn't partially scrolled out of
+/// view so 3D hover tilt, borders, glare, and shadows never slice off at tight shelf bounds.
+pub fn hover_bleed_clip(ui: &Ui, rect: Rect, margin: f32) -> Rect {
+    let base = ui.clip_rect();
+    let mut c = base;
+    if rect.left() >= base.left() - 2.0 {
+        c.min.x = c.min.x.min(rect.left() - margin);
+    }
+    if rect.right() <= base.right() + 2.0 {
+        c.max.x = c.max.x.max(rect.right() + margin);
+    }
+    if rect.top() >= base.top() - 2.0 {
+        c.min.y = c.min.y.min(rect.top() - margin);
+    }
+    if rect.bottom() <= base.bottom() + 2.0 {
+        c.max.y = c.max.y.max(rect.bottom() + margin);
+    }
+    c.intersect(ui.ctx().content_rect())
+}
+
+/// Convenience wrapper for [`hover_bleed_clip`] sized automatically for `pose` and `shadow`.
+pub fn hover_bleed_for(ui: &Ui, rect: Rect, pose: &HoverPosterPose, shadow: Option<[f32; 3]>) -> Rect {
+    if pose.hover > 0.01 || shadow.is_some() {
+        hover_bleed_clip(ui, rect, hover_bleed_margin(rect, pose, shadow))
+    } else {
+        ui.clip_rect()
+    }
+}
+
+/// Generate a strictly non-degenerate, deduplicated rounded-rectangle (or full-circle) perimeter
+/// in local coordinates around `(0, 0)` paired with outward unit normals. Avoiding duplicate
+/// vertices on full circles / pills prevents zero-length segment miter spikes in 3D projection.
+fn rounded_rect_outline(half: Vec2, radius: f32, ppp: f32, arc_scale: f32, max_arc: f32) -> Vec<(Vec2, Vec2)> {
+    use std::f32::consts::{FRAC_PI_2, TAU};
+    let rx = radius.clamp(1.0, half.x.min(half.y));
+    let arc = ((rx * ppp).sqrt() * arc_scale).clamp(4.0, max_arc) as usize;
+    if (half.x - rx).abs() < 0.5 && (half.y - rx).abs() < 0.5 {
+        let steps = (arc * 4).clamp(32, 72);
+        let mut outline = Vec::with_capacity(steps);
+        for k in 0..steps {
+            let normal = Vec2::angled(TAU * k as f32 / steps as f32);
+            outline.push((normal * rx, normal));
+        }
+        return outline;
+    }
+
+    const SIDE_STEPS: usize = 4;
     let corners = [vec2(1.0, 1.0), vec2(-1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, -1.0)];
-    let mut outline: Vec<(Vec2, Vec2)> = Vec::new();
+    let mut outline: Vec<(Vec2, Vec2)> = Vec::with_capacity(4 * (arc + SIDE_STEPS));
+    let mut push_unique = |pt: Vec2, normal: Vec2| {
+        if outline.last().is_none_or(|(prev, _)| (*prev - pt).length_sq() > 0.0225) {
+            outline.push((pt, normal));
+        }
+    };
     for (i, corner) in corners.iter().enumerate() {
-        let center = *corner * (half - radius);
+        let center = vec2(corner.x * (half.x - rx), corner.y * (half.y - rx));
         let start = i as f32 * FRAC_PI_2;
         for step in 0..=arc {
             let normal = Vec2::angled(start + FRAC_PI_2 * step as f32 / arc as f32);
-            outline.push((center + normal * radius, normal));
+            push_unique(center + normal * rx, normal);
         }
         let normal = Vec2::angled(start + FRAC_PI_2);
-        let (from, to) = (center + normal * radius, corners[(i + 1) % 4] * (half - radius) + normal * radius);
-        for step in 1..SIDE_STEPS {
-            outline.push((from + (to - from) * (step as f32 / SIDE_STEPS as f32), normal));
-        }
-    }
-
-    // Ring 0 is the faded edge just outside the outline, ring 1 the opaque edge just inside,
-    // and the rest smaller copies of it down to the middle. Premultiplied, so the fade has no
-    // dark fringe.
-    const RINGS: u32 = 8;
-    let feather = 1.25 / ppp;
-    let mut mesh = egui::Mesh::with_texture(texture.id);
-    let mut vertex = |p: Vec2, color| mesh.vertices.push(egui::epaint::Vertex { pos: project(p), uv: tex(p), color });
-    for &(p, normal) in &outline {
-        vertex(p + normal * feather * 0.5, Color32::TRANSPARENT);
-    }
-    for ring in 0..RINGS {
-        let scale = 1.0 - ring as f32 / RINGS as f32;
-        for &(p, normal) in &outline {
-            vertex((p - normal * feather * 0.5) * scale, Color32::WHITE);
-        }
-    }
-    vertex(Vec2::ZERO, Color32::WHITE);
-    let n = outline.len() as u32;
-    let middle = n * (RINGS + 1);
-    for ring in 0..=RINGS {
-        for k in 0..n {
-            let (a, b) = (ring * n + k, ring * n + (k + 1) % n);
-            if ring < RINGS {
-                mesh.indices.extend([a, b, a + n, a + n, b, b + n]);
-            } else {
-                mesh.indices.extend([a, b, middle]);
+        let to_c = corners[(i + 1) % 4];
+        let (from, to) = (center + normal * rx, vec2(to_c.x * (half.x - rx), to_c.y * (half.y - rx)) + normal * rx);
+        if (to - from).length_sq() > 1.0 {
+            for step in 1..SIDE_STEPS {
+                push_unique(from + (to - from) * (step as f32 / SIDE_STEPS as f32), normal);
             }
         }
     }
+    if outline.len() > 2 && (outline[outline.len() - 1].0 - outline[0].0).length_sq() <= 0.0225 {
+        outline.pop();
+    }
+    outline
+}
+
+/// Precomputed 3D perspective-projected rounded-rectangle geometry so multiple visual layers
+/// (cover texture, dim scrim, dynamic glare, border) share one projection pass with zero duplicate math.
+struct ProjectedPoster {
+    verts: Vec<(Pos2, Vec2, bool)>,
+    indices: Vec<u32>,
+    rim_pts: Vec<Pos2>,
+    rim_inner: Vec<Pos2>,
+}
+
+impl ProjectedPoster {
+    #[allow(clippy::too_many_arguments)]
+    fn build(ctx: &egui::Context, rect: Rect, radius: f32, offset: Vec2, roll: f32, tilt: Vec2, scale: f32, persp: f32) -> Self {
+        let ppp = ctx.pixels_per_point();
+        let (sin_x, cos_x) = tilt.y.sin_cos();
+        let (sin_y, cos_y) = tilt.x.sin_cos();
+        let (sin_z, cos_z) = roll.sin_cos();
+        let half = (rect.size() * 0.5).max(vec2(1.0, 1.0));
+        let draw_half = (half * scale).max(vec2(1.0, 1.0));
+        let project = |p: Vec2| {
+            let (x, y) = (p.x / half.x, p.y / half.y);
+            let depth = x * sin_y + y * sin_x * cos_y;
+            let px_3 = x * cos_y - y * sin_x * sin_y;
+            let py_3 = y * cos_x;
+            let rx = px_3 * cos_z - py_3 * sin_z;
+            let ry = px_3 * sin_z + py_3 * cos_z;
+            rect.center() + offset + vec2(rx * draw_half.x, ry * draw_half.y) / (1.0 - depth * persp)
+        };
+        let outline = rounded_rect_outline(half, radius, ppp, 1.8, 16.0);
+
+        const RINGS: u32 = 6;
+        let feather = 1.25 / ppp;
+        let rim_w = 1.05_f32.max(1.0 / ppp);
+        let n = outline.len() as u32;
+        let mut verts = Vec::with_capacity(outline.len() * (RINGS as usize + 1) + 1);
+        let mut rim_pts = Vec::with_capacity(outline.len());
+        let mut rim_inner = Vec::with_capacity(outline.len());
+        for &(p, normal) in &outline {
+            let vp = p + normal * feather * 0.5;
+            verts.push((project(vp), vec2(vp.x / half.x, vp.y / half.y), true));
+            rim_pts.push(project(p));
+            rim_inner.push(project(p - normal * rim_w));
+        }
+        for ring in 0..RINGS {
+            let s = 1.0 - ring as f32 / RINGS as f32;
+            for &(p, normal) in &outline {
+                let vp = (p - normal * feather * 0.5) * s;
+                verts.push((project(vp), vec2(vp.x / half.x, vp.y / half.y), false));
+            }
+        }
+        verts.push((project(Vec2::ZERO), Vec2::ZERO, false));
+
+        let mut indices = Vec::with_capacity(n as usize * (RINGS as usize * 6 + 3));
+        let middle = n * (RINGS + 1);
+        for ring in 0..=RINGS {
+            for k in 0..n {
+                let (a, b) = (ring * n + k, ring * n + (k + 1) % n);
+                if ring < RINGS {
+                    indices.extend_from_slice(&[a, b, a + n, a + n, b, b + n]);
+                } else {
+                    indices.extend_from_slice(&[a, b, middle]);
+                }
+            }
+        }
+        Self { verts, indices, rim_pts, rim_inner }
+    }
+
+    /// Build a smooth anti-aliased 1px inner border strip mesh (completely immune to miter spikes
+    /// on circular or steeply-tilted 3D posters).
+    fn rim_mesh(&self, color: Color32) -> egui::Mesh {
+        let n = self.rim_pts.len();
+        let mut mesh = egui::Mesh::default();
+        if n < 3 || color.a() == 0 {
+            return mesh;
+        }
+        mesh.vertices.reserve(n * 2);
+        mesh.indices.reserve(n * 6);
+        for i in 0..n {
+            mesh.colored_vertex(self.rim_pts[i], color);
+            mesh.colored_vertex(self.rim_inner[i], Color32::TRANSPARENT);
+        }
+        for i in 0..n {
+            let next = (i + 1) % n;
+            let a0 = (i * 2) as u32;
+            let b0 = (next * 2) as u32;
+            mesh.add_triangle(a0, a0 + 1, b0);
+            mesh.add_triangle(a0 + 1, b0 + 1, b0);
+        }
+        mesh
+    }
+
+    fn stamp_mesh(&self, tex: Option<(egui::TextureId, Rect)>, color_at: impl Fn(Vec2) -> Color32) -> egui::Mesh {
+        let mut mesh = match tex {
+            Some((id, _)) => egui::Mesh::with_texture(id),
+            None => egui::Mesh::default(),
+        };
+        let uv_rect = tex.map_or(Rect::ZERO, |(_, u)| u);
+        mesh.vertices.reserve(self.verts.len());
+        for &(pos, norm, outer) in &self.verts {
+            let uv = if tex.is_some() {
+                let t = vec2(norm.x * 0.5 + 0.5, norm.y * 0.5 + 0.5).clamp(Vec2::ZERO, Vec2::splat(1.0));
+                pos2(egui::lerp(uv_rect.x_range(), t.x), egui::lerp(uv_rect.y_range(), t.y))
+            } else {
+                Pos2::ZERO
+            };
+            let color = if outer { Color32::TRANSPARENT } else { color_at(norm) };
+            mesh.vertices.push(egui::epaint::Vertex { pos, uv, color });
+        }
+        mesh.indices.clone_from(&self.indices);
+        mesh
+    }
+}
+
+fn radial_glare_color(norm: Vec2, glare_center: Vec2, strength: f32) -> Color32 {
+    let dist = (norm - glare_center).length();
+    let radial = (1.0 - (dist / 1.28).clamp(0.0, 1.0)).powf(2.1);
+    let edge = 1.0 - 0.25 * norm.x.abs().max(norm.y.abs()).powf(4.0);
+    Color32::WHITE.gamma_multiply(0.32 * strength * radial * edge)
+}
+
+/// Build an anti-aliased 3D perspective-projected rounded-rectangle mesh with custom per-vertex tinting.
+#[allow(clippy::too_many_arguments)]
+fn build_projected_rounded_mesh(
+    ctx: &egui::Context,
+    rect: Rect,
+    radius: f32,
+    offset: Vec2,
+    roll: f32,
+    tilt: Vec2,
+    scale: f32,
+    persp: f32,
+    tex: Option<(egui::TextureId, Rect)>,
+    color_at: impl Fn(Vec2) -> Color32,
+) -> (egui::Mesh, Vec<Pos2>) {
+    let geo = ProjectedPoster::build(ctx, rect, radius, offset, roll, tilt, scale, persp);
+    let mesh = geo.stamp_mesh(tex, color_at);
+    (mesh, geo.rim_pts)
+}
+
+/// Paint an already-loaded texture projected onto a 3D rounded rectangle (covers or acrylic case overlay).
+#[allow(clippy::too_many_arguments)]
+pub fn paint_projected_texture(
+    ui: &Ui,
+    rect: Rect,
+    radius: f32,
+    tex_id: egui::TextureId,
+    uv: Rect,
+    offset: Vec2,
+    roll: f32,
+    tilt: Vec2,
+    scale: f32,
+    persp: f32,
+    tint: Color32,
+) {
+    let (mesh, _) = build_projected_rounded_mesh(ui.ctx(), rect, radius, offset, roll, tilt, scale, persp, Some((tex_id, uv)), |_| tint);
     ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// Paint a solid or gradient 3D-projected overlay matching a tilted poster's exact rounded trapezoid
+/// (used for hover dark scrims without flat 2D rectangle mismatch).
+#[allow(clippy::too_many_arguments)]
+pub fn paint_projected_tint(
+    ui: &Ui,
+    rect: Rect,
+    radius: f32,
+    offset: Vec2,
+    roll: f32,
+    tilt: Vec2,
+    scale: f32,
+    persp: f32,
+    tint: Color32,
+) {
+    if tint.a() == 0 {
+        return;
+    }
+    let (mesh, _) = build_projected_rounded_mesh(ui.ctx(), rect, radius, offset, roll, tilt, scale, persp, None, |_| tint);
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// Paint a smooth Gaussian-feathered 3D drop shadow matching the poster's perspective tilt so no
+/// flat un-tilted dark corner protrudes behind the hovering card.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_projected_shadow(
+    ui: &Ui,
+    rect: Rect,
+    radius: f32,
+    offset: Vec2,
+    tilt: Vec2,
+    scale: f32,
+    persp: f32,
+    blur: f32,
+    peak_alpha: f32,
+) {
+    let a = (peak_alpha * 0.72).clamp(0.0, 0.45);
+    if a <= 0.004 || blur <= 0.5 {
+        return;
+    }
+    let ppp = ui.ctx().pixels_per_point();
+    let (sin_x, cos_x) = tilt.y.sin_cos();
+    let (sin_y, cos_y) = tilt.x.sin_cos();
+    let half = (rect.size() * 0.5).max(vec2(1.0, 1.0));
+    let draw_half = (half * scale).max(vec2(1.0, 1.0));
+    let project = |p: Vec2| {
+        let (x, y) = (p.x / half.x, p.y / half.y);
+        let depth = x * sin_y + y * sin_x * cos_y;
+        let px_3 = x * cos_y - y * sin_x * sin_y;
+        let py_3 = y * cos_x;
+        rect.center() + offset + vec2(px_3 * draw_half.x, py_3 * draw_half.y) / (1.0 - depth * persp)
+    };
+    let outline = rounded_rect_outline(half, radius, ppp, 2.4, 20.0);
+
+    // Wide, airy Gaussian penumbra whose dense core stays well inside the card footprint so the
+    // visible outer halo dissolves gently into the dynamic backdrop with zero dark rim.
+    // 6 radial rings match a 12-ring Gaussian visually (GPU linearly interpolates alpha across
+    // quads) while cutting per-card vertex/triangle/transcendental work by ~3x.
+    let spread = (blur * 1.28).clamp(8.0, 48.0);
+    let inner_inset = (spread * 0.52).min(half.x.min(half.y) * 0.56);
+    const RINGS: usize = 6;
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(1 + outline.len() * RINGS);
+    mesh.indices.reserve(outline.len() * (3 + (RINGS - 1) * 6));
+    mesh.colored_vertex(project(Vec2::ZERO), Color32::from_black_alpha((255.0 * a) as u8));
+    let n = outline.len() as u32;
+    for r_idx in 0..RINGS {
+        let t = r_idx as f32 / (RINGS - 1) as f32;
+        let dist = egui::lerp(-inner_inset..=spread, t);
+        let out_t = ((dist + inner_inset * 0.65) / (spread + inner_inset * 0.65)).clamp(0.0, 1.0);
+        let g = if t >= 0.999 { 0.0 } else { (-2.8 * out_t * out_t).exp() * (1.0 - out_t).powf(1.45) };
+        let col = Color32::from_black_alpha((255.0 * a * g.clamp(0.0, 1.0)) as u8);
+        if dist >= 0.0 {
+            for &(p, normal) in &outline {
+                mesh.colored_vertex(project(p + normal * dist), col);
+            }
+        } else {
+            // Scale radially inward so small corner radii never invert into folded corner triangles.
+            let sx = ((half.x + dist) / half.x).clamp(0.05, 1.0);
+            let sy = ((half.y + dist) / half.y).clamp(0.05, 1.0);
+            for &(p, _) in &outline {
+                mesh.colored_vertex(project(vec2(p.x * sx, p.y * sy)), col);
+            }
+        }
+    }
+    let base0 = 1_u32;
+    for k in 0..n {
+        mesh.add_triangle(0, base0 + k, base0 + (k + 1) % n);
+    }
+    for r_idx in 0..(RINGS as u32 - 1) {
+        let base = 1 + r_idx * n;
+        let next = base + n;
+        for k in 0..n {
+            let k1 = (k + 1) % n;
+            mesh.indices.extend([base + k, base + k1, next + k, next + k, base + k1, next + k1]);
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// Paint cursor-tracking dynamic radial glare clipped seamlessly inside a 3D projected poster shape.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_projected_radial_glare(
+    ui: &Ui,
+    rect: Rect,
+    radius: f32,
+    offset: Vec2,
+    roll: f32,
+    tilt: Vec2,
+    scale: f32,
+    persp: f32,
+    glare_center: Vec2,
+    strength: f32,
+) {
+    if strength <= 0.01 {
+        return;
+    }
+    let (mesh, _) = build_projected_rounded_mesh(ui.ctx(), rect, radius, offset, roll, tilt, scale, persp, None, |norm| {
+        radial_glare_color(norm, glare_center, strength)
+    });
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// Paint a 3D-projected rounded card (cover texture + optional bottom gradient scrim +
+/// optional cursor-tracking radial glare + anti-aliased inner rim) from a single shared
+/// `ProjectedPoster` geometry pass so every layer conforms pixel-for-pixel to the rounded
+/// contour with zero rectangular corner overflow.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_projected_card_layers(
+    ui: &Ui,
+    rect: Rect,
+    radius: f32,
+    tex: Option<(egui::TextureId, Rect)>,
+    fallback_fill: Color32,
+    tint: Color32,
+    offset: Vec2,
+    roll: f32,
+    tilt: Vec2,
+    scale: f32,
+    persp: f32,
+    scrim_start: f32,
+    scrim_bottom: Color32,
+    glare_center: Vec2,
+    glare_strength: f32,
+    border_color: Color32,
+) {
+    let geo = ProjectedPoster::build(ui.ctx(), rect, radius, offset, roll, tilt, scale, persp);
+    let p = ui.painter();
+    if tex.is_some() {
+        p.add(egui::Shape::mesh(geo.stamp_mesh(tex, |_| tint)));
+    } else if fallback_fill.a() > 0 {
+        p.add(egui::Shape::mesh(geo.stamp_mesh(None, |_| fallback_fill)));
+    }
+    if scrim_bottom.a() > 0 {
+        let start = scrim_start.clamp(0.0, 0.95);
+        let span = (1.0 - start).max(0.05);
+        p.add(egui::Shape::mesh(geo.stamp_mesh(None, |norm| {
+            let v = (norm.y * 0.5 + 0.5).clamp(0.0, 1.0);
+            let t = ((v - start) / span).clamp(0.0, 1.0).powf(1.45);
+            scrim_bottom.gamma_multiply(t)
+        })));
+    }
+    if glare_strength > 0.01 {
+        p.add(egui::Shape::mesh(geo.stamp_mesh(None, |norm| {
+            radial_glare_color(norm, glare_center, glare_strength)
+        })));
+    }
+    if border_color.a() > 0 {
+        p.add(egui::Shape::mesh(geo.rim_mesh(border_color)));
+    }
+}
+
+/// Paint a crisp `1.0px` border stroke around a 3D projected rounded poster perimeter.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_projected_border(
+    ui: &Ui,
+    rect: Rect,
+    radius: f32,
+    offset: Vec2,
+    roll: f32,
+    tilt: Vec2,
+    scale: f32,
+    persp: f32,
+    color: Color32,
+) {
+    if color.a() == 0 {
+        return;
+    }
+    let geo = ProjectedPoster::build(ui.ctx(), rect, radius, offset, roll, tilt, scale, persp);
+    ui.painter().add(egui::Shape::mesh(geo.rim_mesh(color)));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_preview_cover_projected(
+    ui: &Ui,
+    rect: Rect,
+    thumbs: &[Thumb],
+    side: f32,
+    radius: f32,
+    offset: Vec2,
+    roll: f32,
+    tilt: Vec2,
+    scale: f32,
+    persp: f32,
+    tint: Color32,
+) {
+    let ppp = ui.ctx().pixels_per_point();
+    let px = fetch_px((side * ppp) as u32);
+    let cos_y = tilt.x.cos();
+    let Some(thumb) = pick_thumb(thumbs, px.min(544)) else {
+        let w = (rect.width() * cos_y.abs() * scale).max(1.5);
+        let r = Rect::from_center_size(rect.center() + offset, vec2(w, rect.height() * scale));
+        ui.painter().rect_filled(r, radius * scale, theme::glass_panel(0.08 * (tint.a() as f32 / 255.0)));
+        return;
+    };
+    let url = steady_url(ui.ctx(), &thumb.url, px);
+    let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url.as_str()).load_for_size(ui.ctx(), rect.size()) else {
+        let w = (rect.width() * cos_y.abs() * scale).max(1.5);
+        let r = Rect::from_center_size(rect.center() + offset, vec2(w, rect.height() * scale));
+        ui.painter().rect_filled(r, radius * scale, theme::glass_panel(0.08 * (tint.a() as f32 / 255.0)));
+        return;
+    };
+    paint_projected_texture(ui, rect, radius, texture.id, thumb.square_uv(), offset, roll, tilt, scale, persp, tint);
+}
+
+/// Paint any square or widescreen (`wide = true`) poster with interactive 3D hover tilt, cursor
+/// radial glare (`0.35 -> clear`), subtle white perimeter rim, matched 3D shadow, and optional
+/// hover dim scrim projected identically on the same 3D plane (zero flat layer mismatch).
+#[allow(clippy::too_many_arguments)]
+pub fn paint_interactive_poster(
+    ui: &Ui,
+    rect: Rect,
+    thumbs: &[Thumb],
+    radius: f32,
+    wide: bool,
+    zoom: f32,
+    pose: &HoverPosterPose,
+    cast_shadow: bool,
+) {
+    paint_interactive_poster_opts(
+        ui,
+        rect,
+        thumbs,
+        radius,
+        wide,
+        zoom,
+        pose,
+        0.0,
+        0.15,
+        cast_shadow.then_some([4.0, 26.0, 0.18]),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn paint_interactive_poster_opts(
+    ui: &Ui,
+    rect: Rect,
+    thumbs: &[Thumb],
+    radius: f32,
+    wide: bool,
+    zoom: f32,
+    pose: &HoverPosterPose,
+    dim_alpha: f32,
+    outline_alpha: f32,
+    shadow: Option<[f32; 3]>,
+) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let scale = pose.scale.max(1.0);
+    let tilt = vec2(pose.yaw, pose.pitch);
+    let op = ui.opacity();
+    if let Some([sy, blur, peak]) = shadow {
+        let rest_dy = sy + (blur * 0.25).min(10.0);
+        let sh_off = vec2(pose.shadow_offset.x, rest_dy + (pose.shadow_offset.y - 4.0) * 0.65 * pose.hover);
+        let sh_alpha = peak * op;
+        if pose.hover > 0.005 {
+            // Card rises slightly above its shadow plane so the shadow stays airy and diffused.
+            let sh_scale = scale * egui::lerp(0.96..=0.94, (pose.hover / 0.35).min(1.0));
+            let tilted_alpha = sh_alpha * egui::lerp(0.68..=0.58, pose.hover);
+            let sh_blur = (blur * 1.35).clamp(18.0, 44.0);
+            paint_projected_shadow(ui, rect, radius, sh_off, tilt, sh_scale, pose.persp, sh_blur, tilted_alpha);
+        } else {
+            let rest_blur = (blur * 1.45).clamp(14.0, 56.0);
+            soft_shadow(ui, rect.translate(vec2(0.0, sy)), radius, rest_blur, sh_alpha * 0.52);
+        }
+    }
+    if pose.hover <= 0.005 || (pose.yaw.abs() < 0.002 && pose.pitch.abs() < 0.002 && (scale - 1.0).abs() < 0.002) {
+        if wide {
+            paint_cover_wide(ui, rect, thumbs, radius, zoom);
+        } else {
+            paint_cover(ui, rect, thumbs, radius, zoom);
+        }
+        if dim_alpha > 0.005 {
+            ui.painter().rect_filled(rect, radius, theme::shade(dim_alpha));
+        }
+        if outline_alpha > 0.005 {
+            ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.0, Color32::WHITE.gamma_multiply(outline_alpha * op)), egui::StrokeKind::Inside);
+        }
+        return;
+    }
+
+    let ppp = ui.ctx().pixels_per_point();
+    let zoom = zoom.max(1.0);
+    let zoom_uv = |mut uv: Rect| {
+        if zoom > 1.0 {
+            let c = uv.center();
+            let h = uv.size() / (2.0 * zoom);
+            uv = Rect::from_center_size(c, h * 2.0);
+        }
+        uv
+    };
+
+    let ready_tex = if wide {
+        let w_px = fetch_px((rect.width() * ppp) as u32);
+        let h_px = (w_px * 9 / 16).max(1);
+        pick_thumb(thumbs, w_px.min(720)).and_then(|t| {
+            if w_px > t.width
+                && let Some(big) = crate::model::ytimg_max(&t.url)
+                && let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(big.as_str()).load_for_size(ui.ctx(), rect.size())
+            {
+                return Some((texture.id, zoom_uv(Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)))));
+            }
+            let url = steady_wide_url(ui.ctx(), &t.url, w_px, h_px);
+            let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url.as_str()).load_for_size(ui.ctx(), rect.size()) else {
+                return None;
+            };
+            Some((texture.id, zoom_uv(t.wide_uv())))
+        })
+    } else {
+        let px = fetch_px((rect.width() * ppp) as u32);
+        pick_thumb(thumbs, px.min(544)).and_then(|t| {
+            if px > t.height
+                && let Some(big) = crate::model::ytimg_max(&t.url)
+                && let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(big.as_str()).load_for_size(ui.ctx(), rect.size())
+            {
+                let wide_sq = Thumb { url: String::new(), width: 1280, height: 720 }.square_uv();
+                return Some((texture.id, zoom_uv(wide_sq)));
+            }
+            let url = steady_url(ui.ctx(), &t.url, px);
+            let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url.as_str()).load_for_size(ui.ctx(), rect.size()) else {
+                return None;
+            };
+            Some((texture.id, zoom_uv(t.square_uv())))
+        })
+    };
+
+    let shade_mul = (1.0 - dim_alpha.clamp(0.0, 0.85) * 0.45).clamp(0.25, 1.0);
+    let tint = Color32::from_gray((255.0 * shade_mul).round() as u8).gamma_multiply(op);
+    // Compute the 3D projected poster mesh once and reuse it across cover, dim scrim, glare, and border.
+    let geo = ProjectedPoster::build(ui.ctx(), rect, radius, Vec2::ZERO, 0.0, tilt, scale, pose.persp);
+    match ready_tex {
+        Some((tex_id, uv)) => {
+            ui.painter().add(egui::Shape::mesh(geo.stamp_mesh(Some((tex_id, uv)), |_| tint)));
+        }
+        None => {
+            let fallback = theme::glass_panel(0.07 * op);
+            ui.painter().add(egui::Shape::mesh(geo.stamp_mesh(None, |_| fallback)));
+            icon_at(ui, rect.center(), icon::MUSIC, rect.height() * 0.32, theme::text_faint());
+        }
+    }
+    if dim_alpha > 0.005 {
+        let dim = theme::shade(dim_alpha * 0.65 * op);
+        ui.painter().add(egui::Shape::mesh(geo.stamp_mesh(None, |_| dim)));
+    }
+    let glare_strength = pose.hover * op;
+    if glare_strength > 0.01 {
+        let glare = geo.stamp_mesh(None, |norm| radial_glare_color(norm, pose.glare_center, glare_strength));
+        ui.painter().add(egui::Shape::mesh(glare));
+    }
+    if outline_alpha > 0.005 {
+        ui.painter().add(egui::Shape::mesh(geo.rim_mesh(Color32::WHITE.gamma_multiply(outline_alpha * op))));
+    }
+}
+
+/// Fast dominant luminous color lookup from an already-cached cover image (zero network / decode
+/// cost: samples a 6×6 grid of pixels from egui's in-memory `ColorImage` cache).
+pub fn dominant_cover_color(ctx: &egui::Context, thumbs: &[Thumb]) -> Option<Color32> {
+    let t = pick_thumb(thumbs, 180)?;
+    let url = steady_url(ctx, &t.url, fetch_px(128));
+    let Ok(egui::load::ImagePoll::Ready { image }) = ctx.try_load_image(url.as_str(), egui::SizeHint::default()) else {
+        return None;
+    };
+    let [w, h] = image.size;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut best_col = Color32::WHITE;
+    let mut best_score = -1.0_f32;
+    let mut sum_r = 0.0_f32;
+    let mut sum_g = 0.0_f32;
+    let mut sum_b = 0.0_f32;
+    let mut count = 0.0_f32;
+    for gy in 1..=5 {
+        let y = (h * gy) / 6;
+        for gx in 1..=5 {
+            let x = (w * gx) / 6;
+            let c = image.pixels[y * w + x];
+            let r = c.r() as f32 / 255.0;
+            let g = c.g() as f32 / 255.0;
+            let b = c.b() as f32 / 255.0;
+            sum_r += r;
+            sum_g += g;
+            sum_b += b;
+            count += 1.0;
+            let maxc = r.max(g).max(b);
+            let minc = r.min(g).min(b);
+            let sat = if maxc > 1e-4 { (maxc - minc) / maxc } else { 0.0 };
+            let lum = 0.299 * r + 0.587 * g + 0.114 * b;
+            // Prefer vibrant mid-to-bright hues that glow nicely on a dark dock & backdrop.
+            let score = sat * (0.45 + 0.55 * maxc) * (1.0 - (lum - 0.55).abs());
+            if score > best_score {
+                best_score = score;
+                best_col = c;
+            }
+        }
+    }
+    let col = if best_score > 0.12 {
+        best_col
+    } else if count > 0.0 {
+        Color32::from_rgb(
+            ((sum_r / count) * 255.0) as u8,
+            ((sum_g / count) * 255.0) as u8,
+            ((sum_b / count) * 255.0) as u8,
+        )
+    } else {
+        return None;
+    };
+    // Lift very dark covers slightly so motion-trail glow & shockwave rings remain luminous.
+    let lift = |ch: u8| ((ch as f32 * 0.78 + 56.0).clamp(0.0, 255.0)) as u8;
+    Some(Color32::from_rgb(lift(col.r()), lift(col.g()), lift(col.b())))
+}
+
+/// Sample an `8×8` pixel-color grid directly from an already-cached cover image (zero network /
+/// decode cost) so sand-dust disintegration particles inherit the exact colors of the deleted artwork.
+pub fn sample_cover_grid(ctx: &egui::Context, thumbs: &[Thumb]) -> Option<[Color32; 64]> {
+    let t = pick_thumb(thumbs, 180)?;
+    let url = steady_url(ctx, &t.url, fetch_px(128));
+    let Ok(egui::load::ImagePoll::Ready { image }) = ctx.try_load_image(url.as_str(), egui::SizeHint::default()) else {
+        return None;
+    };
+    let [w, h] = image.size;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let mut grid = [Color32::TRANSPARENT; 64];
+    for gy in 0..8 {
+        let y = ((gy * 2 + 1) * h) / 16;
+        let y = y.min(h - 1);
+        for gx in 0..8 {
+            let x = ((gx * 2 + 1) * w) / 16;
+            let x = x.min(w - 1);
+            grid[gy * 8 + gx] = image.pixels[y * w + x];
+        }
+    }
+    Some(grid)
 }
 
 /// [`paint_cover`], false when there's none to show: no thumbnail, or it couldn't be had.
 fn cover_shown(ui: &Ui, rect: Rect, thumbs: &[Thumb], radius: f32, zoom: f32) -> bool {
     let px = (rect.width() * ui.ctx().pixels_per_point()) as u32;
     cover_px_shown(ui, rect, thumbs, radius, zoom, px)
-}
-
-/// [`paint_cover`] fetching the image at `px` rather than the drawn size. A cover that
-/// animates in size must ask for one fixed size: every new size is a new download,
-/// blank until it arrives.
-pub fn paint_cover_px(ui: &Ui, rect: Rect, thumbs: &[Thumb], radius: f32, zoom: f32, px: u32) {
-    cover_px_shown(ui, rect, thumbs, radius, zoom, px);
 }
 
 fn cover_px_shown(ui: &Ui, rect: Rect, thumbs: &[Thumb], radius: f32, zoom: f32, px: u32) -> bool {
@@ -870,6 +1935,53 @@ fn cover_px_shown(ui: &Ui, rect: Rect, thumbs: &[Thumb], radius: f32, zoom: f32,
     shown
 }
 
+/// [`steady_url`] for a 16:9 rectangular card slot (`w × h`).
+fn steady_wide_url(ctx: &egui::Context, base: &str, w: u32, h: u32) -> String {
+    let want = crate::model::wide_sized(base, w, h);
+    let id = egui::Id::unique(("cover-wide-shown", base));
+    let ready = matches!(egui::Image::new(want.as_str()).load_for_size(ctx, vec2(w as f32, h as f32)), Ok(egui::load::TexturePoll::Ready { .. }));
+    if ready {
+        ctx.data_mut(|d| d.insert_temp(id, (w, h)));
+        return want;
+    }
+    match ctx.data(|d| d.get_temp::<(u32, u32)>(id)) {
+        Some((pw, ph)) if pw != w || ph != h => crate::model::wide_sized(base, pw, ph),
+        _ => want,
+    }
+}
+
+/// Paint a 16:9 widescreen thumbnail (`Card::wide`) with smooth crop/upgrade and no stretching.
+pub fn paint_cover_wide(ui: &Ui, rect: Rect, thumbs: &[Thumb], radius: f32, zoom: f32) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let ppp = ui.ctx().pixels_per_point();
+    let w_px = fetch_px((rect.width() * ppp) as u32);
+    let h_px = (w_px * 9 / 16).max(1);
+    ui.painter().rect_filled(rect, radius, theme::glass_panel(0.07));
+    let Some(t) = pick_thumb(thumbs, w_px.min(720)) else {
+        icon_at(ui, rect.center(), icon::MUSIC, rect.height() * 0.35, theme::text_faint());
+        return;
+    };
+    let mut uv = t.wide_uv();
+    if zoom > 1.0 {
+        let c = uv.center();
+        let half = uv.size() / (2.0 * zoom);
+        uv = Rect::from_center_size(c, half * 2.0);
+    }
+    let url = steady_wide_url(ui.ctx(), &t.url, w_px, h_px);
+    remote_shown(ui, &url, rect, radius, uv, Color32::WHITE);
+    if w_px > t.width
+        && let Some(big) = crate::model::ytimg_max(&t.url)
+    {
+        let mut wide = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        if zoom > 1.0 {
+            wide = Rect::from_center_size(wide.center(), wide.size() / zoom);
+        }
+        paint_when_ready(ui, &big, rect, radius, wide);
+    }
+}
+
 /// `url` over what's painted at `rect`, once it has loaded: nothing meanwhile, nor if it
 /// fails, so what's under it shows.
 pub fn paint_when_ready(ui: &Ui, url: &str, rect: Rect, radius: f32, uv: Rect) {
@@ -878,15 +1990,201 @@ pub fn paint_when_ready(ui: &Ui, url: &str, rect: Rect, radius: f32, uv: Rect) {
     }
 }
 
-/// [`paint_cover_px`] with its own corners.
-pub fn paint_cover_corners(ui: &Ui, rect: Rect, thumbs: &[Thumb], corners: CornerRadius, px: u32) {
+/// Paint a textured (or untextured tint if `tex_id` is `None`) quad whose rounded-rectangle
+/// perimeter (`corner_frac` of min dimension) feathers smoothly to transparent over `feather_frac`.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_rounded_feathered_quad(
+    painter: &egui::Painter,
+    tex_id: Option<egui::TextureId>,
+    rect: Rect,
+    uv: Rect,
+    corner_frac: f32,
+    feather_frac: f32,
+    peak_alpha: f32,
+    tint: Color32,
+) {
+    paint_rounded_feathered_quad_tilted(painter, tex_id, rect, uv, corner_frac, feather_frac, peak_alpha, tint, Vec2::ZERO, 1.0);
+}
+
+/// Same feathered quad as [`paint_rounded_feathered_quad`], projected in 3D with `(tilt, scale)`
+/// so large feathered posters can perform the same smooth 3D flip as compact posters.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_rounded_feathered_quad_tilted(
+    painter: &egui::Painter,
+    tex_id: Option<egui::TextureId>,
+    rect: Rect,
+    uv: Rect,
+    corner_frac: f32,
+    feather_frac: f32,
+    peak_alpha: f32,
+    tint: Color32,
+    tilt: Vec2,
+    scale: f32,
+) {
+    if !rect.is_positive() || tint.a() == 0 || peak_alpha <= 0.0 {
+        return;
+    }
+    const N: usize = 32;
+    let r_c = corner_frac.clamp(0.02, 0.45);
+    let b = 0.5 - r_c;
+    let feather = feather_frac.clamp(0.02, 0.5);
+    let mut mesh = match tex_id {
+        Some(id) => egui::Mesh::with_texture(id),
+        None => egui::Mesh::default(),
+    };
+    let sdf_alpha = |vx: f32, vy: f32| -> f32 {
+        let p = vec2(vx - 0.5, vy - 0.5);
+        let q = vec2(p.x.abs() - b, p.y.abs() - b);
+        let dist = q.max(Vec2::ZERO).length() + q.x.max(q.y).min(0.0) - r_c;
+        theme::smootherstep((-dist) / feather) * peak_alpha
+    };
+    let half = vec2(rect.width(), rect.height()) * (0.5 * scale);
+    let (sin_x, cos_x) = tilt.y.sin_cos();
+    let (sin_y, cos_y) = tilt.x.sin_cos();
+    let flat = tilt.length_sq() < 1e-6 && (scale - 1.0).abs() < 1e-4;
+    let center = rect.center();
+    for iy in 0..=N {
+        let vy = iy as f32 / N as f32;
+        let y = egui::lerp(rect.y_range(), vy);
+        let v = egui::lerp(uv.y_range(), vy);
+        for ix in 0..=N {
+            let vx = ix as f32 / N as f32;
+            let pos = if flat {
+                pos2(egui::lerp(rect.x_range(), vx), y)
+            } else {
+                let (nx, ny) = ((vx - 0.5) * 2.0, (vy - 0.5) * 2.0);
+                let depth = nx * sin_y + ny * sin_x * cos_y;
+                let s = 1.0 / (1.0 - depth * 0.24);
+                center + vec2((nx * cos_y - ny * sin_x * sin_y) * half.x * s, (ny * cos_x) * half.y * s)
+            };
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos,
+                uv: pos2(egui::lerp(uv.x_range(), vx), v),
+                color: tint.gamma_multiply(sdf_alpha(vx, vy)),
+            });
+        }
+    }
+    let stride = (N + 1) as u32;
+    for iy in 0..N as u32 {
+        for ix in 0..N as u32 {
+            let a = iy * stride + ix;
+            let (b, c, d) = (a + 1, a + stride, a + stride + 1);
+            mesh.indices.extend([a, b, c, b, d, c]);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Cache the untinted Gaussian-blurred cover texture without holding `ctx.data` across
+/// `ctx.load_texture` (calling `load_texture` inside `data_mut` deadlocks egui's lock).
+fn cached_blur_texture(ctx: &egui::Context, key: &str, rgba: &[u8]) -> Option<egui::TextureHandle> {
+    let n = crate::art::SIZE as usize;
+    if rgba.len() != n * n * 4 {
+        return None;
+    }
+    let cache_id = egui::Id::unique("np-cover-blur-tex");
+    let mid = rgba.len() / 2;
+    let sig = u64::from_le_bytes(rgba[0..8].try_into().unwrap_or([0; 8]))
+        ^ u64::from_le_bytes(rgba[mid..mid + 8].try_into().unwrap_or([0; 8]));
+    let cached = ctx.data(|d| {
+        d.get_temp::<(String, u64, egui::TextureHandle)>(cache_id)
+            .filter(|(prev_k, prev_sig, _)| prev_k == key && *prev_sig == sig)
+            .map(|(_, _, h)| h)
+    });
+    Some(cached.unwrap_or_else(|| {
+        let img = egui::ColorImage::from_rgba_unmultiplied([n, n], rgba);
+        let handle = ctx.load_texture("np-cover-blur", img, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(cache_id, (key.to_owned(), sig, handle.clone())));
+        handle
+    }))
+}
+
+/// Large poster cover with Apple Music-style true Gaussian-blurred outer halo and a crisp
+/// rounded interior that melts smoothly into the blur without double edges or hard frames.
+pub fn paint_cover_feathered(ui: &Ui, rect: Rect, thumbs: &[Thumb], blur: Option<(&str, &[u8])>, tint: Color32, px: u32) {
+    paint_cover_feathered_flip(ui, rect, thumbs, blur, tint, px, Vec2::ZERO, 1.0, Color32::WHITE);
+}
+
+/// [`paint_cover_feathered`] with optional 3D perspective `(tilt, scale)` on the poster core
+/// and smooth mist layers behind it during a track-change flip.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_cover_feathered_flip(
+    ui: &Ui,
+    rect: Rect,
+    thumbs: &[Thumb],
+    blur: Option<(&str, &[u8])>,
+    tint: Color32,
+    px: u32,
+    tilt: Vec2,
+    scale: f32,
+    flip_tint: Color32,
+) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
     let px = fetch_px(px);
-    ui.painter().rect_filled(rect, corners, theme::glass(0.07));
-    let Some(t) = pick_thumb(thumbs, px.min(544)) else { return };
+    let Some(t) = pick_thumb(thumbs, px.min(544)) else {
+        paint_rounded_feathered_quad_tilted(ui.painter(), None, rect, Rect::ZERO, 0.20, 0.28, 1.0, theme::glass_panel(0.08).gamma_multiply(flip_tint.a() as f32 / 255.0), tilt, scale);
+        icon_at(ui, rect.center(), icon::MUSIC, rect.width() * 0.3, theme::text_faint());
+        return;
+    };
+    let mut drawn_tex: Option<(egui::TextureId, Rect)> = None;
     let url = steady_url(ui.ctx(), &t.url, px);
     if let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url).load_for_size(ui.ctx(), rect.size()) {
-        egui::Image::from_texture(texture).uv(t.square_uv()).corner_radius(corners).paint_at(ui, rect);
+        drawn_tex = Some((texture.id, t.square_uv()));
     }
+    if px > t.height
+        && let Some(big) = crate::model::ytimg_max(&t.url)
+        && let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(&big).load_for_size(ui.ctx(), rect.size())
+    {
+        let wide = Thumb { url: String::new(), width: 1280, height: 720 }.square_uv();
+        drawn_tex = Some((texture.id, wide));
+    }
+    let Some((tex_id, uv)) = drawn_tex else {
+        paint_rounded_feathered_quad_tilted(ui.painter(), None, rect, Rect::ZERO, 0.20, 0.28, 1.0, theme::glass_panel(0.08).gamma_multiply(flip_tint.a() as f32 / 255.0), tilt, scale);
+        return;
+    };
+
+    let side = rect.width().min(rect.height());
+    // Multi-tier Apple Music-style atmospheric bloom: wide outer mist + mid Gaussian bridge
+    // so the poster dissolves organically into the backdrop without any rectangular border.
+    if let Some((key, rgba)) = blur
+        && let Some(tex) = cached_blur_texture(ui.ctx(), key, rgba)
+    {
+        let full_uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        // Layer 1 (wide mist): radiates far out into the surrounding background with soft cloud falloff.
+        paint_rounded_feathered_quad(
+            ui.painter(),
+            Some(tex.id()),
+            rect.expand(side * 0.46),
+            full_uv,
+            0.44,
+            0.48,
+            0.60,
+            tint,
+        );
+        // Layer 2 (mid halo): smooth bridge from the outer mist to the melted poster perimeter.
+        paint_rounded_feathered_quad(
+            ui.painter(),
+            Some(tex.id()),
+            rect.expand(side * 0.22),
+            full_uv,
+            0.30,
+            0.34,
+            0.85,
+            tint,
+        );
+    }
+
+    let flip_a = flip_tint.a() as f32 / 255.0;
+    let core_tint = Color32::from_rgb(
+        ((tint.r() as u16 * flip_tint.r() as u16) / 255) as u8,
+        ((tint.g() as u16 * flip_tint.g() as u16) / 255) as u8,
+        ((tint.b() as u16 * flip_tint.b() as u16) / 255) as u8,
+    )
+    .gamma_multiply(flip_a);
+    // Layer 3 (on top): Crisp high-res core melting deeply across its perimeter into Layer 2 & 1.
+    paint_rounded_feathered_quad_tilted(ui.painter(), Some(tex_id), rect, uv, 0.20, 0.25, 1.0, core_tint, tilt, scale);
 }
 
 /// Paint the cover cropped to fill `rect` (any aspect), tinted, for full-bleed backdrops.
@@ -898,8 +2196,9 @@ pub fn paint_cover_fill(ui: &Ui, rect: Rect, thumbs: &[Thumb], tint: Color32) {
     // Crop the square to the rect's aspect ratio, keeping the centre.
     let aspect = rect.width() / rect.height().max(1.0);
     let size = if aspect >= 1.0 { vec2(uv.width(), uv.height() / aspect) } else { vec2(uv.width() * aspect, uv.height()) };
+    let uv = Rect::from_center_size(uv.center(), size);
     let url = steady_url(ui.ctx(), &t.url, px);
-    paint_remote(ui, &url, rect, 0.0, Rect::from_center_size(uv.center(), size), tint);
+    paint_remote(ui, &url, rect, 0.0, uv, tint);
 }
 
 /// Start loading a cover at `px` without drawing it, so it's ready when it appears.
@@ -946,86 +2245,112 @@ pub fn paint_disc(ui: &Ui, center: Pos2, r: f32, thumbs: &[Thumb], angle: f32, t
     ui.painter().add(egui::Shape::mesh(mesh));
 }
 
+/// Laid-out width of `c` given base card height/width `width` (16:9 for `wide` video cards).
+pub fn card_width(c: &Card, width: f32) -> f32 {
+    if c.wide { (width * 16.0 / 9.0).round() } else { width }
+}
+
 /// Album/playlist/artist/song card with hover zoom, scrim and a play button. `pin`: see
 /// `card_menu_contents`.
 pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pin: Option<Side>, acts: &mut Vec<Action>) {
-    let height = width + 58.0;
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let card_w = card_width(c, width);
+    let height = width + 48.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(card_w, height), Sense::click());
     if !ui.is_rect_visible(rect) {
         return;
     }
     let resp = named(resp, &c.title).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let dragging_anything = ui.ctx().dragged_id().is_some() && ui.input(|i| i.pointer.is_decidedly_dragging());
     // `pointer_on`, not hovered: the play button on top takes the hover, and the
     // card must stay "hovered" while the pointer is on it or the button would vanish.
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), pointer_on(&resp), 0.22);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), pointer_on(&resp) && !dragging_anything, 0.22);
     let look = &crate::preset::active().app;
     let cl = &look.card_look;
-    // The whole picture lifting on hover, inside the space it's been given.
-    let press = if resp.is_pointer_button_down_on() { look.controls.press_cards } else { 1.0 };
-    let img = Rect::from_center_size(rect.min + Vec2::splat(width / 2.0) - vec2(0.0, cl.lift_px * h), Vec2::splat(width * (1.0 + (cl.hover_scale - 1.0) * h) * press));
-    let radius = if c.round { width / 2.0 } else { theme::card_radius().min(width / 2.0) };
-    if let Some([y, blur, a]) = cl.shadow.filter(|_| cl.shadow_rest || h > 0.0) {
-        soft_shadow(ui, img.translate(vec2(0.0, y)), radius, blur, if cl.shadow_rest { a } else { a * h });
-    }
+    // The whole picture lifting on hover with 3D interactive tilt, matched 3D shadow/scrim, and depth parallax.
+    let press = if resp.is_pointer_button_down_on() && !dragging_anything { look.controls.press_cards } else { 1.0 };
+    let img_base = Rect::from_center_size(rect.min + vec2(card_w, width) * 0.5 - vec2(0.0, cl.lift_px * h), vec2(card_w, width) * press);
+    let radius = if c.round { card_w / 2.0 } else { theme::card_radius().min(width / 2.0) };
+    let poster_hovered = !dragging_anything
+        && ui.rect_contains_pointer(img_base)
+        && (!c.round || ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| (p - img_base.center()).length() <= radius));
+    let pose = interactive_poster_state(ui, resp.id, img_base, poster_hovered);
+    let scale = pose.scale.max(1.0 + (cl.hover_scale - 1.0) * h);
+    let pose = HoverPosterPose { scale, ..pose };
+    let img = Rect::from_center_size(img_base.center(), img_base.size() * scale);
+    super::dissolve::record_card(ui.ctx(), rect, radius, img, radius, &c.target, &c.thumbs, &c.title, Some(&c.subtitle));
     if look.card_fill > 0.0 {
         ui.painter().rect_filled(rect, radius, theme::glass(look.card_fill));
     }
     if look.card_stroke > 0.0 {
         ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.0, theme::glass(look.card_stroke)), egui::StrokeKind::Inside);
     }
-    paint_cover(ui, img, &c.thumbs, radius, 1.0 + cl.image_zoom * h * theme::hover_k());
-    if h > 0.0 && !c.round {
-        ui.painter().rect_filled(img, radius, theme::shade(cl.image_dim * h));
+    let shadow = cl.shadow.filter(|_| cl.shadow_rest || h > 0.0 || pose.hover > 0.01).map(|[y, blur, a]| {
+        [y, blur, if cl.shadow_rest { a } else { a * h.max(pose.hover) }]
+    });
+    let bleed_clip = hover_bleed_for(ui, img_base, &pose, shadow);
+    let dim_alpha = if !c.round { cl.image_dim * h } else { 0.0 };
+    let outline_alpha = (0.15_f32).max(cl.image_outline);
+    {
+        let mut poster_ui = ui.new_child(egui::UiBuilder::new().max_rect(bleed_clip));
+        poster_ui.set_clip_rect(bleed_clip);
+        paint_interactive_poster_opts(
+            &poster_ui,
+            img_base,
+            &c.thumbs,
+            radius,
+            c.wide,
+            1.0 + cl.image_zoom * h * theme::hover_k(),
+            &pose,
+            dim_alpha,
+            outline_alpha,
+            shadow,
+        );
     }
-    if let Target::Album(id) | Target::Playlist(id) = &c.target {
+    if pose.hover <= 0.01
+        && let Target::Album(id) | Target::Playlist(id) = &c.target
+    {
         download_veil(ui, img, radius, id);
     }
-    if cl.image_outline > 0.0 {
-        ui.painter().rect_stroke(img, radius, egui::Stroke::new(1.0, theme::glass(cl.image_outline)), egui::StrokeKind::Inside);
-    }
-    // Play button rises into the corner on hover; on the playing item it stays up
-    // and shows pause.
+    // Centered play button on the poster, revealed strictly while hovering the poster itself.
     let active = active_state(ui, &c.target);
-    let h = if active.is_some() { 1.0 } else { h };
+    let play_h = theme::anim_bool(ui.ctx(), resp.id.with("poster-play-h"), poster_hovered, 0.16);
     let mut play_hit = false;
-    if h > 0.01 {
-        let center = if cl.play_center { img.center() } else { img.right_bottom() + vec2(-30.0, -30.0 + 8.0 * (1.0 - h)) };
-        let prect = Rect::from_center_size(center, Vec2::splat(cl.play_px.max(32.0)));
+    if play_h > 0.01 {
+        let center = img.center() + pose.parallax;
+        let btn_d = cl.play_px.clamp(40.0, 46.0);
+        let prect = Rect::from_center_size(center, Vec2::splat(btn_d));
         let p = ui.interact(prect, resp.id.with("play"), Sense::click());
         let playing = active == Some(true);
         let label = if playing { crate::tr!("player-pause-item", title = c.title.as_str()) } else { crate::tr!("player-play-item", title = c.title.as_str()) };
         let p = named(p, &label).on_hover_cursor(egui::CursorIcon::PointingHand);
         let ph = theme::anim_bool(ui.ctx(), p.id.with("h"), p.hovered(), 0.12);
-        let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
-        let rest_a = egui::lerp(cl.play_alpha..=cl.play_hover_alpha.unwrap_or(cl.play_alpha), ph) * h;
-        let back = crate::preset::hex(&cl.play_color).map_or(theme::shade(rest_a), |c| theme::with_alpha(c, rest_a));
-        let back = if cl.play_hover_accent { theme::lerp_color(back, accent, ph) } else { back };
-        if let Some(g) = look.glass.card_play {
-            crate::shader::frost(ui.painter(), Rect::from_center_size(center, prect.size() + Vec2::splat(4.0 * ph)), crate::shader::Frost { look: g, radius: 999.0, opacity: h, fade: 0.0 });
-        }
-        let play_r = (prect.width() / 2.0 + 2.0 * ph) * (1.0 + (cl.play_hover_scale - 1.0) * ph);
-        if !cl.play_bare {
-            ui.painter().circle_filled(center, play_r, back);
-        }
-        if cl.play_ring > 0.0 {
-            ui.painter().circle_stroke(center, play_r - 0.5, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, cl.play_ring * h)));
-        }
-        let glyph_c = crate::preset::hex(&cl.play_glyph_color).unwrap_or(Color32::WHITE);
-        play_pause_glyph(ui, center, cl.play_glyph_px * (1.0 + (cl.play_hover_scale - 1.0) * ph), theme::with_alpha(glyph_c, h), playing);
+        paint_poster_play_button(ui, ui.painter(), center, btn_d * 0.5, ph, play_h, playing);
         play_hit = p.clicked();
     }
+    let card_hovered = pointer_on(&resp) && !dragging_anything;
+    let now = ui.ctx().input(|i| i.time);
     let tcolor = theme::text();
-    let title = galley_wrapped(ui, &c.title, theme::weighted(cl.title_weight, cl.title_px), tcolor, width, 2);
-    let title_h = title.size().y;
+    let title_font = theme::weighted(cl.title_weight, cl.title_px);
     let title_pos = pos2(rect.left(), img.bottom() + 10.0);
-    galley_tipped(ui, title_pos, title, tcolor, &c.title);
+    let (title_rect, _) = hover_marquee_text(ui, title_pos, &c.title, title_font, tcolor, card_w, card_hovered, resp.id.with("card-title-mq"), now);
+    let title_h = title_rect.height().max(cl.title_px * 1.25);
     let sub_y = img.bottom() + 14.0 + title_h;
     // A playlist kept downloaded is marked at the start of its subtitle.
     let mark_w = if kept_downloaded(ui, &c.target) { DOWNLOAD_MARK_W } else { 0.0 };
     if mark_w > 0.0 {
         download_mark(ui, rect.left(), sub_y + 8.0, 1.0);
     }
-    linked_text(ui, pos2(rect.left() + mark_w, sub_y), &c.subtitle, &c.links, theme::regular(13.0), theme::with_alpha(theme::text_dim(), cl.subtitle_alpha), width - 36.0 - mark_w, acts);
+    let sub_w = (card_w - 36.0 - mark_w).max(16.0);
+    let sub_font = theme::regular(13.0);
+    let sub_col = theme::with_alpha(theme::text_dim(), cl.subtitle_alpha);
+    let sub_nat_w = ui.painter().layout_no_wrap(c.subtitle.clone(), sub_font.clone(), sub_col).size().x;
+    let sub_mq_id = resp.id.with("card-sub-mq");
+    if card_hovered && sub_nat_w > sub_w && !theme::anim_off() {
+        hover_marquee_text(ui, pos2(rect.left() + mark_w, sub_y), &c.subtitle, sub_font, sub_col, sub_w, true, sub_mq_id, now);
+    } else {
+        ui.ctx().data_mut(|d| d.remove_temp::<f64>(egui::Id::unique(("hover-marquee-start", sub_mq_id))));
+        linked_text(ui, pos2(rect.left() + mark_w, sub_y), &c.subtitle, &c.links, sub_font, sub_col, sub_w, acts);
+    }
     // On the subtitle line, whose width leaves room for it, so a two-line title never sits under it.
     let more_rect = Rect::from_center_size(pos2(rect.right() - 16.0, sub_y + 8.0), Vec2::splat(30.0));
     let more = more_button(ui, more_rect, resp.id.with("more"), crate::tr!("ui-options"));
@@ -1036,12 +2361,18 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pin: Option<Side>, a
     right_click_menu(&resp).close_behavior(behavior).show(|ui| card_menu_contents(ui, c, liked, pin, acts));
 
     if play_hit {
+        if active.is_none() {
+            super::fly_player::launch(ui.ctx(), img, radius, &c.thumbs);
+        }
         match &c.target {
             _ if active.is_some() => acts.push(Action::TogglePlay),
             Target::Song(t) => acts.push(Action::Open(Target::Song(t.clone()))),
             t => acts.push(Action::PlayCollection(t.clone(), false)),
         }
     } else if resp.clicked() && !more.clicked() {
+        if matches!(c.target, Target::Song(_)) && active.is_none() {
+            super::fly_player::launch(ui.ctx(), img, radius, &c.thumbs);
+        }
         acts.push(Action::Open(c.target.clone()));
     }
 }
@@ -1133,8 +2464,16 @@ pub fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, pin: Option<Side>,
                 acts.push(Action::Open(t.clone()));
             }
             if let Target::Album(id) = t
-                && let Some(saved) = super::saved::album(id).filter(|_| !crate::ytm::uploaded(id))
-                && menu_action(ui, Some(icon::LIBRARY), if saved { crate::tr!("ui-remove-library") } else { crate::tr!("ui-save-library") })
+                && !crate::ytm::uploaded(id)
+                && let Some(saved) = super::saved::album(id).or_else(|| pin.is_some().then_some(true))
+                && menu_action(ui, Some(if saved { icon::TRASH_2 } else { icon::SAVE_LIBRARY }), if saved { crate::tr!("ui-remove-library") } else { crate::tr!("ui-save-library") })
+            {
+                acts.push(Action::SaveToLibrary(t.clone(), !saved));
+            }
+            if let Target::Playlist(id) = t
+                && !matches!(id.as_str(), "LM" | "SE")
+                && let Some(saved) = super::saved::playlist(id).or_else(|| pin.is_some().then_some(true))
+                && menu_action(ui, Some(if saved { icon::TRASH_2 } else { icon::SAVE_LIBRARY }), if saved { crate::tr!("ui-remove-library") } else { crate::tr!("ui-save-library") })
             {
                 acts.push(Action::SaveToLibrary(t.clone(), !saved));
             }
@@ -1155,7 +2494,7 @@ pub fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, pin: Option<Side>,
             {
                 crate::downloads::show_list(id, &[]);
             }
-            if let (Some(Side { pinned, hidden }), Target::Playlist(id)) = (pin, t) {
+            if let (Some(Side { pinned, hidden }), Target::Playlist(id) | Target::Album(id)) = (pin, t) {
                 if menu_action(ui, Some(if pinned { icon::PIN_OFF } else { icon::PIN }), if pinned { crate::tr!("widget-unpin-playlist") } else { crate::tr!("widget-pin-playlist") }) {
                     acts.push(Action::Pin(id.clone(), !pinned));
                 }
@@ -1165,7 +2504,7 @@ pub fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, pin: Option<Side>,
             }
             if super::actions::shareable(t) {
                 menu_divider(ui);
-                if menu_action(ui, None, crate::tr!("ui-copy-link")) {
+                if menu_action(ui, Some(icon::COPY), crate::tr!("ui-copy-link")) {
                     acts.push(Action::Share(t.clone()));
                 }
             }
@@ -1345,19 +2684,32 @@ fn menu_row(ui: &mut Ui, glyph: Option<char>, label: &str, arrow: bool, unlike: 
     let slide = slide + if m.row_slide > 0.0 { m.row_slide * theme::anim_bool(ui.ctx(), response.id.with("slide"), response.hovered(), 0.12) } else { 0.0 };
     let (icon_x, text_x) = if m.icon_right { (rect.right() - 19.0 + slide, rect.left() + 12.0 + slide) } else { (rect.left() + 19.0 + slide, rect.left() + 40.0 + slide) };
     let gesture = unlike.map(|track| super::ratings::like_gesture(ui, &response, super::ratings::rating_id(track), true, None));
+    let icon_pos = pos2(icon_x, rect.center().y);
+    let mut heart_after = None;
     if let Some(gesture) = &gesture {
-        super::ratings::unlike_heart(ui, pos2(icon_x, rect.center().y), 16.0, 1.0, color, color, gesture.progress);
+        super::heart_fx::paint_heart(ui, response.id, icon_pos, 16.0, true, 1.0, color, super::heart_fx::HEART_CRIMSON, gesture.progress);
+        heart_after = Some(false);
         if gesture.hint {
             super::ratings::unlike_hint(ui, &response);
         }
     } else if let Some(glyph) = glyph {
-        icon_at(ui, pos2(icon_x, rect.center().y), glyph, 16.0, color);
+        if glyph == icon::HEART {
+            super::heart_fx::paint_heart(ui, response.id, icon_pos, 16.0, false, 0.0, color, super::heart_fx::HEART_CRIMSON, 0.0);
+            heart_after = Some(true);
+        } else {
+            icon_at(ui, icon_pos, glyph, 16.0, color);
+        }
     } else if arrow {
-        ui.painter().text(pos2(icon_x, rect.center().y), Align2::CENTER_CENTER, "↗", theme::semibold(17.0), color);
+        ui.painter().text(icon_pos, Align2::CENTER_CENTER, "↗", theme::semibold(17.0), color);
     }
     ui.painter().galley(pos2(text_x, rect.center().y - text.size().y / 2.0), text, theme::text());
     let activate = gesture.map_or_else(|| response.clicked(), |gesture| gesture.activate);
-    if activate { ui.close(); }
+    if activate {
+        if let Some(liked_after) = heart_after {
+            super::heart_fx::trigger(ui.ctx(), response.id, icon_pos, 16.0, liked_after);
+        }
+        ui.close();
+    }
     activate
 }
 
@@ -1389,7 +2741,7 @@ pub fn song_actions(ui: &mut Ui, t: &Track, album: Option<&str>, liked: bool, re
         acts.push(Action::AddToPlaylist(vec![t.clone()]));
     }
     if let Some(remove) = remove
-        && menu_action(ui, Some(icon::LIST_MINUS), crate::tr!("ui-remove-playlist"))
+        && menu_action(ui, Some(icon::TRASH_2), crate::tr!("ui-remove-playlist"))
     {
         acts.push(match remove {
             PlaylistRemove::PageRow(i) => Action::RemoveFromPlaylist(vec![*i]),
@@ -1399,7 +2751,7 @@ pub fn song_actions(ui: &mut Ui, t: &Track, album: Option<&str>, liked: bool, re
     // Only a song whose own row, signed in, carried YouTube Music's Save to library toggle:
     // an upload's, an episode's and a signed-out one's don't.
     if let Some(saved) = crate::ytm::in_library(&t.id)
-        && menu_action(ui, Some(icon::LIBRARY), if saved { crate::tr!("ui-remove-library") } else { crate::tr!("ui-save-library") })
+        && menu_action(ui, Some(if saved { icon::TRASH_2 } else { icon::SAVE_LIBRARY }), if saved { crate::tr!("ui-remove-library") } else { crate::tr!("ui-save-library") })
     {
         acts.push(Action::SaveToLibrary(Target::Song(t.clone()), !saved));
     }
@@ -1410,7 +2762,7 @@ pub fn song_actions(ui: &mut Ui, t: &Track, album: Option<&str>, liked: bool, re
     {
         acts.push(Action::SpeedDial(Target::Song(t.clone()), !pinned));
     }
-    if menu_action(ui, None, crate::tr!("ui-copy-link")) {
+    if menu_action(ui, Some(icon::COPY), crate::tr!("ui-copy-link")) {
         acts.push(Action::Share(Target::Song(t.clone())));
     }
     match crate::downloads::file_for(t) {
@@ -1455,16 +2807,17 @@ pub fn song_action_icons(ui: &mut Ui, t: &Track, liked: bool, acts: &mut Vec<Act
         let (r, resp, color) = cell(ui, label);
         let like = if liked {
             let gesture = super::ratings::like_gesture(ui, &resp, super::ratings::rating_id(t), true, None);
-            super::ratings::unlike_heart(ui, r.center(), 16.0, 1.0, color, color, gesture.progress);
+            super::heart_fx::paint_heart(ui, resp.id, r.center(), 16.0, true, 1.0, color, super::heart_fx::HEART_CRIMSON, gesture.progress);
             if gesture.hint {
                 super::ratings::unlike_hint(ui, &resp);
             }
             gesture.activate
         } else {
-            icon_at(ui, r.center(), icon::HEART, 16.0, color);
+            super::heart_fx::paint_heart(ui, resp.id, r.center(), 16.0, false, 0.0, color, super::heart_fx::HEART_CRIMSON, 0.0);
             resp.clicked()
         };
         if like {
+            super::heart_fx::trigger(ui.ctx(), resp.id, r.center(), 16.0, !liked);
             acts.push(Action::Like(t.clone(), !liked));
             ui.close();
         }
@@ -1483,7 +2836,7 @@ pub fn song_action_icons(ui: &mut Ui, t: &Track, liked: bool, acts: &mut Vec<Act
         if icon(ui, icon::LIST_PLUS, crate::tr!("ui-add-playlist")) {
             acts.push(Action::AddToPlaylist(vec![t.clone()]));
         }
-        if icon(ui, icon::LINK, crate::tr!("ui-copy-link")) {
+        if icon(ui, icon::COPY, crate::tr!("ui-copy-link")) {
             acts.push(Action::Share(Target::Song(t.clone())));
         }
         match crate::downloads::file_for(t) {
@@ -1519,7 +2872,7 @@ pub fn song_actions_rest(ui: &mut Ui, t: &Track, album: Option<&str>, queued: Op
     }
     match queued {
         Some(i) => {
-            if menu_action(ui, Some(icon::LIST_MINUS), crate::tr!("ui-remove-queue")) {
+            if menu_action(ui, Some(icon::TRASH_2), crate::tr!("ui-remove-queue")) {
                 acts.push(Action::QueueRemove(i));
             }
         }
@@ -1528,9 +2881,6 @@ pub fn song_actions_rest(ui: &mut Ui, t: &Track, album: Option<&str>, queued: Op
                 acts.push(Action::Enqueue(t.clone()));
             }
         }
-    }
-    if menu_action(ui, Some(icon::RADIO), crate::tr!("player-start-radio")) {
-        acts.push(Action::Radio(t.clone()));
     }
     let album = go_to_album(t, album);
     if album.is_some() || t.first_artist_id().is_some() {
@@ -1631,34 +2981,247 @@ pub fn active_state(ui: &Ui, target: &Target) -> Option<bool> {
     hit.then_some(np.playing)
 }
 
-/// Round button glyph: pause bars while `active` is playing, otherwise a play triangle.
+/// Single unified frosted-glass Play/Pause overlay button used on EVERY poster across the app:
+/// balanced smoke-glass fill, soft inner highlight, crisp translucent rim, and centered Solar Bold glyph.
+pub fn paint_poster_play_button(
+    ui: &Ui,
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    hover: f32,
+    vis: f32,
+    playing: bool,
+) {
+    if vis <= 0.01 || radius <= 2.0 {
+        return;
+    }
+    let hover = hover.clamp(0.0, 1.0);
+    let vis = vis.clamp(0.0, 1.0);
+    let r = radius * (1.0 + 0.07 * hover);
+    // Subtle drop shadow lifts the lens cleanly off bright or busy album art.
+    painter.circle_filled(center + vec2(0.0, 2.0), r + 1.2, Color32::from_black_alpha((0.24 * vis * 255.0) as u8));
+    // Balanced dark smoke-glass fill (readable on both snow-white and pitch-black posters).
+    let fill_a = (0.56 + 0.14 * hover) * vis;
+    painter.circle_filled(center, r, Color32::from_rgba_unmultiplied(36, 38, 46, (fill_a * 255.0).round() as u8));
+    // Soft internal frosted sheen.
+    painter.circle_filled(
+        center - vec2(0.0, r * 0.16),
+        r * 0.72,
+        Color32::from_rgba_unmultiplied(255, 255, 255, ((0.06 + 0.05 * hover) * vis * 255.0) as u8),
+    );
+    // Crisp frosted glass border rim.
+    let rim_a = (0.30 + 0.22 * hover) * vis;
+    painter.circle_stroke(center, (r - 0.5).max(0.5), egui::Stroke::new(1.0, Color32::WHITE.gamma_multiply(rim_a)));
+    // Centered Figma Solar Bold Play/Pause glyph.
+    let glyph_col = Color32::WHITE.gamma_multiply((0.94 + 0.06 * hover) * vis);
+    let glyph_r = r * 0.45;
+    if playing {
+        super::svg_icon::solar::paint_pause_on(painter, ui.ctx(), center, glyph_r * 2.15, glyph_col);
+    } else {
+        super::svg_icon::solar::paint_play_on(painter, ui.ctx(), center + vec2(glyph_r * 0.08, 0.0), glyph_r * 2.15, glyph_col);
+    }
+}
+
+/// Round button / poster overlay glyph: Solar Bold Pause when playing, Solar Bold Play otherwise.
 pub fn play_pause_glyph(ui: &Ui, center: Pos2, r: f32, color: Color32, playing: bool) {
     if playing {
-        for dx in [-0.45, 0.45] {
-            let bar = Rect::from_center_size(center + vec2(dx * r, 0.0), vec2(r * 0.42, r * 1.7));
-            ui.painter().rect_filled(bar, r * 0.1, color);
-        }
+        pause_bars(ui, center, r, color);
     } else {
         play_triangle(ui, center, r, color);
     }
 }
 
-/// A play triangle `r` tall each way from `center`, with its centroid (not its box) there,
-/// so in a round button it looks centred rather than leaning left.
+/// Solar Bold rounded Play icon centered visually at `center` (scaled to match radius `r`).
 pub fn play_triangle(ui: &Ui, center: Pos2, r: f32, color: Color32) {
-    let pts = vec![
-        center + vec2(-r * 0.6 + r / 15.0, -r),
-        center + vec2(r + r / 15.0, 0.0),
-        center + vec2(-r * 0.6 + r / 15.0, r),
-    ];
-    ui.painter().add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
+    super::svg_icon::solar::paint_play(ui, center + vec2(r * 0.08, 0.0), r * 2.15, color);
 }
 
+/// Solar Bold rounded Pause icon centered at `center` (scaled to match radius `r`).
 pub fn pause_bars(ui: &Ui, center: Pos2, r: f32, color: Color32) {
-    for dx in [-r * 0.45, r * 0.45] {
-        let bar = Rect::from_center_size(center + vec2(dx, 0.0), vec2(r * 0.42, r * 1.7));
-        ui.painter().rect_filled(bar, 1.5, color);
+    super::svg_icon::solar::paint_pause(ui, center, r * 2.15, color);
+}
+
+/// Translucent Liquid Glass circular lens with Fresnel edge refraction, subtle outer lift,
+/// and directional specular rim arcs for player play/pause buttons.
+pub fn paint_liquid_glass_circle(painter: &egui::Painter, center: Pos2, radius: f32, hover: f32, alpha: f32, tint: Color32) {
+    if radius <= 1.0 || alpha <= 0.005 {
+        return;
     }
+    let alpha = alpha.clamp(0.0, 1.0);
+    let hover = hover.clamp(0.0, 1.0);
+    let steps = 64usize;
+
+    let mut shadow = egui::Mesh::default();
+    let r_out = radius + 4.5;
+    let sh_col = Color32::from_black_alpha((32.0 * alpha) as u8);
+    for i in 0..=steps {
+        let theta = std::f32::consts::TAU * (i as f32 / steps as f32);
+        let dir = vec2(theta.cos(), theta.sin());
+        shadow.colored_vertex(center + dir * radius, sh_col);
+        shadow.colored_vertex(center + dir * r_out, Color32::TRANSPARENT);
+        if i > 0 {
+            let idx = (i * 2) as u32;
+            shadow.add_triangle(idx - 2, idx - 1, idx);
+            shadow.add_triangle(idx - 1, idx + 1, idx);
+        }
+    }
+    painter.add(egui::Shape::mesh(shadow));
+
+    if theme::light() {
+        painter.circle_filled(center, radius, theme::shade(0.24 * alpha));
+    }
+
+    let base_tint = theme::lerp_color(Color32::WHITE, tint, 0.10);
+    let mut glass = egui::Mesh::default();
+    let center_a = (0.14 + 0.07 * hover) * alpha;
+    glass.colored_vertex(center, base_tint.gamma_multiply(center_a));
+
+    let rings = [0.42_f32, 0.68, 0.84, 0.93, 0.985, 1.0];
+    let stride = steps + 1;
+    for (ring_i, &t) in rings.iter().enumerate() {
+        let rr = radius * t;
+        let fresnel = t.powf(2.6);
+        let rim_color = theme::lerp_color(base_tint, Color32::WHITE, fresnel * 0.75);
+        for i in 0..=steps {
+            let theta = std::f32::consts::TAU * (i as f32 / steps as f32);
+            let dir = vec2(theta.cos(), theta.sin());
+            let top_left = (0.5 + 0.5 * (theta + 2.25).cos()).powf(1.9);
+            let counter = (0.5 + 0.5 * (theta - 0.90).cos()).powf(2.2);
+            let radial_a = 0.14 + 0.07 * hover + fresnel * (0.21 + 0.07 * hover + 0.13 * top_left + 0.08 * counter);
+            glass.colored_vertex(center + dir * rr, rim_color.gamma_multiply((radial_a * alpha).min(0.62)));
+            if ring_i == 0 && i > 0 {
+                let c0 = 1 + (i - 1) as u32;
+                let c1 = 1 + i as u32;
+                glass.add_triangle(0, c0, c1);
+            } else if ring_i > 0 && i > 0 {
+                let prev = 1 + (ring_i - 1) * stride + i - 1;
+                let cur = 1 + ring_i * stride + i - 1;
+                let (p0, p1, q0, q1) = (prev as u32, (prev + 1) as u32, cur as u32, (cur + 1) as u32);
+                glass.add_triangle(p0, q0, p1);
+                glass.add_triangle(p1, q0, q1);
+            }
+        }
+    }
+    painter.add(egui::Shape::mesh(glass));
+
+    let mut aa = egui::Mesh::default();
+    let aa_col = Color32::WHITE.gamma_multiply((0.28 + 0.10 * hover) * alpha);
+    for i in 0..=steps {
+        let theta = std::f32::consts::TAU * (i as f32 / steps as f32);
+        let dir = vec2(theta.cos(), theta.sin());
+        aa.colored_vertex(center + dir * radius, aa_col);
+        aa.colored_vertex(center + dir * (radius + 0.8), Color32::TRANSPARENT);
+        if i > 0 {
+            let idx = (i * 2) as u32;
+            aa.add_triangle(idx - 2, idx - 1, idx);
+            aa.add_triangle(idx - 1, idx + 1, idx);
+        }
+    }
+    painter.add(egui::Shape::mesh(aa));
+
+    painter.circle_stroke(
+        center,
+        (radius - 0.5).max(0.5),
+        egui::Stroke::new(1.15, Color32::WHITE.gamma_multiply((0.40 + 0.14 * hover) * alpha)),
+    );
+
+    let paint_arc = |start: f32, end: f32, peak_a: f32, width: f32| {
+        let n = 28usize;
+        let arc_r = (radius - 0.7).max(0.5);
+        for i in 0..n {
+            let u0 = i as f32 / n as f32;
+            let u1 = (i + 1) as f32 / n as f32;
+            let um = 0.5 * (u0 + u1);
+            let k = (um * std::f32::consts::PI).sin().powf(1.35);
+            let a0 = start + (end - start) * u0;
+            let a1 = start + (end - start) * u1;
+            painter.line_segment(
+                [center + vec2(a0.cos(), a0.sin()) * arc_r, center + vec2(a1.cos(), a1.sin()) * arc_r],
+                egui::Stroke::new(width, Color32::WHITE.gamma_multiply(peak_a * k * alpha)),
+            );
+        }
+    };
+    paint_arc(-2.85, -0.50, 0.42 + 0.12 * hover, 1.35);
+    paint_arc(0.35, 2.25, 0.26 + 0.08 * hover, 1.1);
+}
+
+/// Translucent Liquid Glass horizontal stadium capsule with Fresnel rim refraction, outer
+/// drop lift, and crisp specular bevel for pill-shaped play/pause buttons.
+pub fn paint_liquid_glass_pill(painter: &egui::Painter, rect: Rect, hover: f32, alpha: f32, tint: Color32) {
+    let r = (rect.height() * 0.5).min(rect.width() * 0.5);
+    if r <= 1.0 || alpha <= 0.005 {
+        return;
+    }
+    let alpha = alpha.clamp(0.0, 1.0);
+    let hover = hover.clamp(0.0, 1.0);
+    // Soft lift shadow under the pill.
+    for (expand, a) in [(4.5, 0.035), (2.5, 0.065), (1.0, 0.085)] {
+        painter.rect_filled(rect.translate(vec2(0.0, 1.5)).expand(expand), r + expand, Color32::from_black_alpha((255.0 * a * alpha) as u8));
+    }
+    if theme::light() {
+        painter.rect_filled(rect, r, theme::shade(0.24 * alpha));
+    }
+
+    // Build sampled stadium perimeter with outward normals for smooth radial Fresnel shader mesh.
+    let c_left = pos2(rect.left() + r, rect.center().y);
+    let c_right = pos2(rect.right() - r, rect.center().y);
+    let arc_steps = 24usize;
+    let mut ring: Vec<(Pos2, Vec2)> = Vec::with_capacity(arc_steps * 2 + 6);
+    for i in 0..=arc_steps {
+        let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (i as f32 / arc_steps as f32);
+        let n = vec2(a.cos(), a.sin());
+        ring.push((c_right + n * r, n));
+    }
+    for i in 0..=arc_steps {
+        let a = std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (i as f32 / arc_steps as f32);
+        let n = vec2(a.cos(), a.sin());
+        ring.push((c_left + n * r, n));
+    }
+
+    let base_tint = theme::lerp_color(Color32::WHITE, tint, 0.12);
+    let center = rect.center();
+    let mut glass = egui::Mesh::default();
+    glass.colored_vertex(center, base_tint.gamma_multiply((0.15 + 0.07 * hover) * alpha));
+    let rings = [0.42_f32, 0.68, 0.84, 0.93, 0.985, 1.0];
+    let stride = ring.len();
+    for (ring_i, &t) in rings.iter().enumerate() {
+        let fresnel = t.powf(2.6);
+        let rim_color = theme::lerp_color(base_tint, Color32::WHITE, fresnel * 0.78);
+        for (i, &(edge, _norm)) in ring.iter().enumerate() {
+            let p = center.lerp(edge, t);
+            let dir = (edge - center).normalized();
+            let theta = dir.y.atan2(dir.x);
+            let top_left = (0.5 + 0.5 * (theta + 2.25).cos()).powf(1.9);
+            let counter = (0.5 + 0.5 * (theta - 0.90).cos()).powf(2.2);
+            let radial_a = 0.15 + 0.07 * hover + fresnel * (0.22 + 0.08 * hover + 0.14 * top_left + 0.08 * counter);
+            glass.colored_vertex(p, rim_color.gamma_multiply((radial_a * alpha).min(0.64)));
+            if ring_i == 0 && i > 0 {
+                glass.add_triangle(0, i as u32, (i + 1) as u32);
+            } else if ring_i > 0 && i > 0 {
+                let prev = 1 + (ring_i - 1) * stride + i - 1;
+                let cur = 1 + ring_i * stride + i - 1;
+                glass.add_triangle(prev as u32, cur as u32, (prev + 1) as u32);
+                glass.add_triangle((prev + 1) as u32, cur as u32, (cur + 1) as u32);
+            }
+        }
+        if ring_i == 0 {
+            glass.add_triangle(0, stride as u32, 1);
+        } else {
+            let prev = 1 + (ring_i - 1) * stride + stride - 1;
+            let cur = 1 + ring_i * stride + stride - 1;
+            let prev0 = 1 + (ring_i - 1) * stride;
+            let cur0 = 1 + ring_i * stride;
+            glass.add_triangle(prev as u32, cur as u32, prev0 as u32);
+            glass.add_triangle(prev0 as u32, cur as u32, cur0 as u32);
+        }
+    }
+    painter.add(egui::Shape::mesh(glass));
+    painter.rect_stroke(
+        rect.shrink(0.5),
+        (r - 0.5).max(0.5),
+        egui::Stroke::new(1.15, Color32::WHITE.gamma_multiply((0.42 + 0.14 * hover) * alpha)),
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// The playing row's bars: three rounded bars rising and falling at their own slow
@@ -1696,12 +3259,6 @@ pub fn equalizer(ui: &Ui, rect: Rect, time: f64, playing: bool, color: Color32) 
 /// Last frame the playing bars were drawn on (frame pacing reads it).
 pub fn equalizer_id() -> egui::Id {
     egui::Id::unique("equalizer_frame")
-}
-
-/// Whether the playing bars were on screen last frame.
-pub fn equalizer_shown(ctx: &egui::Context) -> bool {
-    let now = ctx.cumulative_frame_nr();
-    ctx.data(|d| d.get_temp::<u64>(equalizer_id())).is_some_and(|f| f + 1 >= now)
 }
 
 pub struct RowOpts {
@@ -1840,7 +3397,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         checkbox(ui, base.id.with("pick"), pos2(x + 10.0, cy), on, resp.hovered(), resp.is_pointer_button_down_on());
         x += 30.0;
     }
-    if let Some(n) = o.number {
+    let fly_src = if let Some(n) = o.number {
         let slot = Rect::from_center_size(pos2(x + 12.0, cy), vec2(24.0, 24.0));
         if bars {
             equalizer(ui, slot.shrink(4.0), o.time, o.playing, theme::with_alpha(o.accent, opacity));
@@ -1850,6 +3407,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
             ui.painter().text(slot.center(), Align2::CENTER_CENTER, n.to_string(), theme::regular(14.0), theme::with_alpha(theme::text_dim(), opacity));
         }
         x += 36.0;
+        (slot, 6.0)
     } else {
         let img = Rect::from_min_size(pos2(x, cy - rl.thumb_px / 2.0), Vec2::splat(rl.thumb_px));
         let tr = rl.thumb_radius.unwrap_or_else(theme::thumb_radius);
@@ -1863,6 +3421,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         if o.pick {
             let play = named(ui.interact(img, base.id.with("cover"), Sense::click()), crate::tr!("ui-play")).on_hover_text(crate::tr!("ui-play")).on_hover_cursor(egui::CursorIcon::PointingHand);
             if play.clicked() {
+                super::fly_player::launch(ui.ctx(), img, tr, &t.thumbs);
                 acts.push(Action::Play(vec![t.clone()], 0));
             }
         }
@@ -1874,7 +3433,24 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
             play_triangle(ui, img.center(), 7.0, theme::with_alpha(Color32::WHITE, h));
         }
         x += rl.thumb_px + 14.0;
-    }
+        (img, tr)
+    };
+    let page_row = match &o.remove {
+        Some(PlaylistRemove::PageRow(i)) => Some(*i),
+        _ => None,
+    };
+    super::dissolve::record_track_row(
+        ui.ctx(),
+        rect,
+        rl.radius,
+        if o.number.is_none() { Some(fly_src) } else { None },
+        &t.id,
+        &t.thumbs,
+        &t.title,
+        &t.artist_line(),
+        o.queue_remove,
+        page_row,
+    );
     let right = rect.right() - 41.0 - rl.pad;
     let dim = theme::with_alpha(theme::text_dim(), rl.byline_alpha * opacity);
     let text_right = right - dur_w - rating_w;
@@ -1962,13 +3538,13 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
                 }
                 super::vector::dislike(ui, slot.center(), 14.0, true, if highlighted { Color32::WHITE } else { dim });
             } else {
-                // The heart itself shows the pointer's on it: an empty one fills grey, as a
-                // ring of colour round it looked like part of the row (#505).
+                // App-wide concentric echo heart animation: crimson when liked, crisp outline when unliked.
+                let liked_row = rating == SongRating::Like;
                 let ink = if !highlighted { dim } else if theme::light() { theme::text() } else { Color32::WHITE };
-                let fill = if rating == SongRating::Like { ink } else { theme::text_dim() };
-                // The pointer only: keyboard focus has its ring, and a filled heart would read as liked.
-                let filled = if rating == SongRating::Like || button.hovered() { 1.0 } else { 0.0 };
-                super::ratings::unlike_heart(ui, slot.center(), 14.0, filled, ink, fill, gesture.progress);
+                let fill = if liked_row { super::heart_fx::HEART_CRIMSON } else { theme::text_dim() };
+                let filled = if liked_row { 1.0 } else if button.hovered() { 0.35 } else { 0.0 };
+                let heart_id = base.id.with(("row-heart", super::ratings::rating_id(t)));
+                super::heart_fx::paint_heart(ui, heart_id, slot.center(), 14.5, liked_row, filled, ink, fill, gesture.progress);
             }
             focus_ring(ui, &button, slot, 13.0);
         }
@@ -1978,6 +3554,10 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
             button.clone().on_hover_text(label);
         }
         if gesture.activate {
+            if rating != SongRating::Dislike {
+                let heart_id = base.id.with(("row-heart", super::ratings::rating_id(t)));
+                super::heart_fx::trigger(ui.ctx(), heart_id, slot.center(), 14.5, rating != SongRating::Like);
+            }
             acts.push(match rating {
                 SongRating::Like => Action::RemoveLike(super::ratings::rated_track(t)),
                 SongRating::Dislike => Action::RemoveDislike(super::ratings::rating_id(t).to_owned()),
@@ -1994,7 +3574,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
             if xr.hovered() {
                 ui.painter().circle_filled(x.center(), 14.0, theme::glass(0.16));
             }
-            icon_at(ui, x.center(), icon::X, 15.0, if xr.hovered() { theme::text() } else { theme::text_dim() });
+            icon_at(ui, x.center(), icon::TRASH_2, 15.0, if xr.hovered() { theme::text() } else { theme::text_dim() });
             if xr.clicked() {
                 acts.push(Action::QueueRemove(i));
             }
@@ -2019,6 +3599,14 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     }
     // Right-click anywhere on the row opens the same menu.
     context_popup(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| song_menu(ui, t, None, o.liked, o.remove.as_ref(), o.queue_remove, acts));
+    if resp.clicked()
+        && !o.pick
+        && o.selected.is_none()
+        && !o.current
+        && !ui.input(|i| i.modifiers.command || i.modifiers.shift)
+    {
+        super::fly_player::launch(ui.ctx(), fly_src.0, fly_src.1, &t.thumbs);
+    }
     resp
 }
 
@@ -2167,19 +3755,67 @@ pub fn check(ui: &mut Ui, on: &mut bool, text: &str) -> Response {
 /// place under the pointer; with neither, both are hidden.
 /// Returns (scroll left, scroll right) clicks.
 pub fn shelf_header(ui: &mut Ui, title: &str, strap: Option<&str>, strap_thumb: Option<&str>, arrows: Option<(bool, bool)>) -> (bool, bool) {
-    shelf_header_menu(ui, title, strap, strap_thumb, arrows, None)
+    shelf_header_action(ui, title, strap, strap_thumb, arrows, None).0
 }
 
-/// [`shelf_header`] with a ⋮ at its end when `hide` is given, whose menu hides the section
-/// (sets `hide`).
-pub fn shelf_header_menu(ui: &mut Ui, title: &str, strap: Option<&str>, strap_thumb: Option<&str>, arrows: Option<(bool, bool)>, hide: Option<&mut bool>) -> (bool, bool) {
-    shelf_header_action(ui, title, strap, strap_thumb, arrows, None, hide).0
+fn shelf_action_pill_width(ui: &Ui, label: &str) -> f32 {
+    let text = galley(ui, label, theme::semibold(13.5), Color32::PLACEHOLDER, f32::INFINITY);
+    (text.size().x + 28.0).max(76.0)
 }
 
-/// [`shelf_header`] with a labelled action at its end, such as History on the Listen again
-/// shelf, and the ⋮ when `hide` is given. Returns the arrow clicks and whether the action
-/// was clicked.
-pub fn shelf_header_action(ui: &mut Ui, title: &str, strap: Option<&str>, strap_thumb: Option<&str>, arrows: Option<(bool, bool)>, action: Option<&str>, hide: Option<&mut bool>) -> ((bool, bool), bool) {
+fn shelf_action_pill(ui: &mut Ui, label: &str) -> Response {
+    let text = galley(ui, label, theme::semibold(13.5), Color32::PLACEHOLDER, f32::INFINITY);
+    let width = (text.size().x + 28.0).max(76.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
+    let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+    let c = &crate::preset::active().app.controls;
+    let r = rect.shrink(if resp.is_pointer_button_down_on() { (1.0 - c.press_scale) * 8.0 } else { 0.0 });
+    if h > 0.01 {
+        ui.painter().rect_filled(r, 17.0, theme::glass(0.08 * h));
+    }
+    ui.painter().rect_stroke(r, 17.0, egui::Stroke::new(1.0, theme::glass(0.22 + 0.18 * h)), egui::StrokeKind::Inside);
+    focus_ring(ui, &resp, r, 17.0);
+    let fg = theme::lerp_color(theme::with_alpha(theme::text(), 0.92), theme::text(), h);
+    ui.painter().galley(pos2(r.center().x - text.size().x / 2.0, r.center().y - text.size().y / 2.0), text, fg);
+    resp
+}
+
+fn shelf_arrow_button(ui: &mut Ui, glyph: char, on: bool, name: &str, hover: Option<[f32; 2]>) -> bool {
+    let d = 34.0;
+    let (rect, resp) = ui.add_enabled_ui(on, |ui| ui.allocate_exact_size(Vec2::splat(d), Sense::click())).inner;
+    let resp = if on { named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand) } else { named(resp, name) };
+    let h = if on { theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15) } else { 0.0 };
+    let c = &crate::preset::active().app.controls;
+    let turned = if on { hover.map_or(0.0, |_| theme::anim_bool(ui.ctx(), resp.id.with("turn"), resp.hovered(), 0.3)) } else { 0.0 };
+    let [grow, degrees] = hover.map_or([1.0, 0.0], |[s, a]| [1.0 + (s - 1.0) * turned, a * turned]);
+    let radius = (d / 2.0) * grow;
+    if h > 0.0 {
+        ui.painter().circle_filled(rect.center(), radius, theme::glass(0.08 * h));
+    }
+    let border_a = if on { 0.22 + 0.18 * h } else { 0.10 };
+    ui.painter().circle_stroke(rect.center(), radius - 0.5, egui::Stroke::new(1.0, theme::glass(border_a)));
+    if on {
+        focus_ring(ui, &resp, rect, radius);
+    }
+    let color = if on {
+        theme::lerp_color(theme::with_alpha(theme::text(), 0.85), theme::text(), h)
+    } else {
+        theme::with_alpha(theme::text_dim(), 0.35)
+    };
+    let press = if on && resp.is_pointer_button_down_on() { c.press_scale } else { 1.0 + (c.hover_scale - 1.0) * h };
+    let sz = 16.0 * press * grow;
+    if degrees != 0.0 {
+        icon_turned(ui, rect.center(), glyph, sz, color, degrees);
+    } else {
+        icon_at(ui, rect.center(), glyph, sz, color);
+    }
+    on && resp.clicked()
+}
+
+/// [`shelf_header`] with a labelled action pill at its end, such as "Phát tất cả" or
+/// "Xem thêm" to the left of `< >`. Returns the arrow clicks and whether the action pill was clicked.
+pub fn shelf_header_action(ui: &mut Ui, title: &str, strap: Option<&str>, strap_thumb: Option<&str>, arrows: Option<(bool, bool)>, action: Option<&str>) -> ((bool, bool), bool) {
     let mut res = (false, false);
     let mut clicked = false;
     let look = &crate::preset::active().app;
@@ -2191,36 +3827,29 @@ pub fn shelf_header_action(ui: &mut Ui, title: &str, strap: Option<&str>, strap_
             paint_remote(ui, url, r, 20.0, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
             ui.add_space(4.0);
         }
-        // The buttons' room is kept free, so a long title wraps before it: 34 per icon
+        // The buttons' room is kept free, so a long title wraps before it: 34 per arrow
         // button, plus the action pill's own width where there is one.
-        let buttons = 2 * usize::from(arrows.is_some()) + usize::from(hide.is_some());
+        let buttons = 2 * usize::from(arrows.is_some());
         let mut room = buttons as f32 * (34.0 + ui.spacing().item_spacing.x);
         if let Some(label) = action {
-            room += pill_width(ui, label, None) + ui.spacing().item_spacing.x;
+            room += shelf_action_pill_width(ui, label) + ui.spacing().item_spacing.x + 4.0;
         }
         ui.vertical(|ui| {
             ui.set_max_width((ui.available_width() - room).max(40.0));
             if let Some(s) = strap {
                 ui.label(egui::RichText::new(s.to_uppercase()).font(theme::semibold(12.0)).color(theme::with_alpha(theme::text_dim(), look.strap_alpha)));
             }
-            ui.label(egui::RichText::new(title).font(theme::weighted(look.heading_weight, look.heading_px)).extra_letter_spacing(look.heading_tracking_em * look.heading_px).color(theme::text()));
+            let title_px = (look.heading_px * 0.88).clamp(18.0, 24.0);
+            ui.label(
+                egui::RichText::new(title.to_uppercase())
+                    .font(theme::display(title_px))
+                    .extra_letter_spacing(0.045 * title_px)
+                    .line_height(Some(title_px * 1.42))
+                    .color(theme::text()),
+            );
         });
-        if arrows.is_some() || action.is_some() || hide.is_some() {
+        if arrows.is_some() || action.is_some() {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(hide) = hide {
-                    // Keyed by the title, so a menu left open closes when a refreshed Home puts
-                    // another section here, rather than hiding that one.
-                    ui.push_id(("shelf-menu", title), |ui| {
-                        let more = icon_button(ui, icon::ELLIPSIS_VERTICAL, 18.0, &crate::tr!("home-section-options", title = title), false);
-                        menu_popup(&more).show(|ui| {
-                            menu_body(ui, 200.0);
-                            if menu_action(ui, Some(icon::X), crate::tr!("home-hide-section")) {
-                                *hide = true;
-                                ui.close();
-                            }
-                        });
-                    });
-                }
                 if let Some((left, right)) = arrows {
                     ui.scope(|ui| {
                         if !left && !right {
@@ -2228,14 +3857,15 @@ pub fn shelf_header_action(ui: &mut Ui, title: &str, strap: Option<&str>, strap_
                             ui.set_invisible();
                         }
                         let turn = crate::preset::active().app.controls.arrow_hover;
-                        let mut arrow = |on, glyph, name: &str| ui.add_enabled_ui(on, |ui| icon_button_turning(ui, glyph, 18.0, name, false, turn)).inner.clicked();
-                        res.1 = arrow(right, icon::CHEVRON_RIGHT, &crate::tr!("ui-scroll-right", title = title));
-                        res.0 = arrow(left, icon::CHEVRON_LEFT, &crate::tr!("ui-scroll-left", title = title));
+                        res.1 = shelf_arrow_button(ui, icon::CHEVRON_RIGHT, right, &crate::tr!("ui-scroll-right", title = title), turn);
+                        res.0 = shelf_arrow_button(ui, icon::CHEVRON_LEFT, left, &crate::tr!("ui-scroll-left", title = title), turn);
                     });
                 }
-                // Left of the arrows, so they and the menu line up with every other shelf's.
                 if let Some(label) = action {
-                    clicked = pill(ui, label, None, false).clicked();
+                    if arrows.is_some() {
+                        ui.add_space(4.0);
+                    }
+                    clicked = shelf_action_pill(ui, label).clicked();
                 }
             });
         }
@@ -2244,29 +3874,94 @@ pub fn shelf_header_action(ui: &mut Ui, title: &str, strap: Option<&str>, strap_
     (res, clicked)
 }
 
-/// Aligned starts for complete viewport pages, with a full final page.
-fn shelf_page_starts(count: usize, visible: usize) -> Vec<usize> {
-    let visible = visible.max(1);
-    let last = count.saturating_sub(visible);
-    let mut starts = vec![0];
-    let mut next = visible;
-    while next < last {
-        starts.push(next);
-        next += visible;
-    }
-    if last > *starts.last().unwrap() {
-        starts.push(last);
-    }
-    starts
+enum ShelfWidths<'a> {
+    Uniform { count: usize, width: f32 },
+    Varied(&'a [f32]),
 }
 
-fn shelf_page_target(starts: &[usize], step: f32, from: f32, nudge: i32) -> f32 {
-    let next = if nudge > 0 {
-        starts.iter().copied().find(|&start| start as f32 * step > from + 0.5).unwrap_or(*starts.last().unwrap())
+impl ShelfWidths<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Uniform { count, .. } => *count,
+            Self::Varied(w) => w.len(),
+        }
+    }
+
+    fn total(&self, gap: f32) -> f32 {
+        let n = self.len();
+        if n == 0 {
+            return 0.0;
+        }
+        let sum: f32 = match self {
+            Self::Uniform { count, width } => *count as f32 * *width,
+            Self::Varied(w) => w.iter().sum(),
+        };
+        sum + (n - 1) as f32 * gap
+    }
+
+    fn page_offsets(&self, full: f32, gap: f32, max_scroll: f32) -> Vec<f32> {
+        let n = self.len();
+        if n == 0 || max_scroll <= 0.5 {
+            return vec![0.0];
+        }
+        match self {
+            Self::Uniform { count, width } => {
+                let step = *width + gap;
+                let visible = ((full + gap) / step + 1e-3).floor().max(1.0) as usize;
+                if *count <= visible {
+                    return vec![0.0];
+                }
+                let mut starts = vec![0.0];
+                let mut next = visible;
+                while (next as f32 * step) < max_scroll - 0.5 {
+                    starts.push(next as f32 * step);
+                    next += visible;
+                }
+                if max_scroll > *starts.last().unwrap() + 0.5 {
+                    starts.push(max_scroll);
+                }
+                starts
+            }
+            Self::Varied(widths) => {
+                let mut starts = vec![0.0];
+                let mut idx = 0usize;
+                let mut s = 0.0f32;
+                let mut xs = Vec::with_capacity(n);
+                let mut cur = 0.0f32;
+                for &w in *widths {
+                    xs.push(cur);
+                    cur += w + gap;
+                }
+                while s < max_scroll - 0.5 {
+                    let mut next_idx = idx + 1;
+                    while next_idx < n && xs[next_idx] + widths[next_idx] <= s + full + 0.5 {
+                        next_idx += 1;
+                    }
+                    if next_idx >= n {
+                        starts.push(max_scroll);
+                        break;
+                    }
+                    let next = xs[next_idx];
+                    if next >= max_scroll - 0.5 {
+                        starts.push(max_scroll);
+                        break;
+                    }
+                    starts.push(next);
+                    s = next;
+                    idx = next_idx;
+                }
+                starts
+            }
+        }
+    }
+}
+
+fn shelf_page_target(starts: &[f32], from: f32, nudge: i32) -> f32 {
+    if nudge > 0 {
+        starts.iter().copied().find(|&start| start > from + 0.5).unwrap_or(*starts.last().unwrap())
     } else {
-        starts.iter().copied().rev().find(|&start| (start as f32 * step) < from - 0.5).unwrap_or(starts[0])
-    };
-    next as f32 * step
+        starts.iter().copied().rev().find(|&start| start < from - 0.5).unwrap_or(starts[0])
+    }
 }
 
 fn shelf_arrows_id(id: &str) -> egui::Id {
@@ -2280,8 +3975,19 @@ pub fn shelf_arrows(ui: &Ui, id: &str, more: bool) -> (bool, bool) {
     (left, right || (more && left))
 }
 
+/// Horizontal scroller for variable-width cards (such as mixed square and 16:9 shelves),
+/// spanning the full section width.
+pub fn h_scroll_cards<R>(ui: &mut Ui, id: &str, nudge: i32, cards: &[&Card], base_width: f32, gap: f32, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
+    let widths: Vec<f32> = cards.iter().map(|c| card_width(c, base_width)).collect();
+    h_scroll_inner(ui, id, nudge, ShelfWidths::Varied(&widths), gap, add)
+}
+
 /// Horizontal scroller that animates between aligned pages of cards or song columns.
 pub fn h_scroll<R>(ui: &mut Ui, id: &str, nudge: i32, count: usize, item_width: f32, gap: f32, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
+    h_scroll_inner(ui, id, nudge, ShelfWidths::Uniform { count, width: item_width }, gap, add)
+}
+
+fn h_scroll_inner<R>(ui: &mut Ui, id: &str, nudge: i32, widths: ShelfWidths<'_>, gap: f32, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
     let sid = egui::Id::unique(("hscroll", id));
     let anim_id = sid.with("anim");
     // ScrollArea hashes its id_salt once more. Read that same ID, or left clicks
@@ -2295,26 +4001,22 @@ pub fn h_scroll<R>(ui: &mut Ui, id: &str, nudge: i32, count: usize, item_width: 
         d.remove::<f32>(target_id);
         d.remove::<f32>(coast_id);
     });
-    let step = item_width + gap;
-    let full = ui.available_width();
-    // The nudge keeps a grid sized to fit exactly (Quick picks) from losing a column to rounding.
-    let visible = ((full + gap) / step + 1e-3).floor().max(1.0) as usize;
-    // Only whole cards or columns show: one cut off at the edge looks broken, not like a
-    // hint that there's more (the arrows say that).
-    let viewport = (visible as f32 * step - gap).min(full);
-    let starts = shelf_page_starts(count, visible);
-    let last_start = *starts.last().unwrap();
-    // Give the last page enough trailing room to land exactly on its first item.
-    let content_width = (last_start as f32 * step + viewport).max(count as f32 * step - gap);
-    let max_scroll = (content_width - viewport).max(0.0);
+    let full = ui.available_width().max(1.0);
+    let viewport = full;
+    let size_id = sid.with("size");
+    let content_x_id = sid.with("content-x");
+    let last_content_x = ui.ctx().data(|d| d.get_temp::<f32>(content_x_id)).unwrap_or(0.0);
+    let content_width = widths.total(gap);
+    let max_scroll = (content_width.max(last_content_x) - viewport).max(0.0);
+    let starts = widths.page_offsets(full, gap, max_scroll);
     let mut reached_end = false;
     // Where the arrows send it, and apart from that where a flick coasts to: the arrows
     // page on from where it is now, not from where a flick would have stopped.
     let mut target: Option<f32> = ui.ctx().data(|d| d.get_temp(target_id));
     let mut coast: Option<f32> = ui.ctx().data(|d| d.get_temp(coast_id));
     if nudge != 0 {
-        let t = shelf_page_target(&starts, step, target.unwrap_or(current), nudge);
-        reached_end = nudge > 0 && count > visible && (t - last_start as f32 * step).abs() < 0.5;
+        let t = shelf_page_target(&starts, target.unwrap_or(current), nudge);
+        reached_end = nudge > 0 && starts.len() > 1 && (t - *starts.last().unwrap()).abs() < 0.5;
         // Snap the animator to the real position, then glide to the target.
         ui.ctx().animate_value_with_time(anim_id, current, 0.0);
         (target, coast) = (Some(t), None);
@@ -2332,7 +4034,6 @@ pub fn h_scroll<R>(ui: &mut Ui, id: &str, nudge: i32, count: usize, item_width: 
         .max_width(viewport)
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .scroll_source(ScrollSource { drag: DragScroll::Never, ..ScrollSource::default() });
-    let size_id = sid.with("size");
     let mut held = None;
     let cards = ui.ctx().data(|d| d.get_temp::<Vec2>(size_id)).map(|size| Rect::from_min_size(ui.cursor().min, size));
     // Sideways scrolling over the shelf (touchpad, Shift+wheel) takes over from any glide,
@@ -2358,6 +4059,9 @@ pub fn h_scroll<R>(ui: &mut Ui, id: &str, nudge: i32, count: usize, item_width: 
             }
             ShelfDrag::Idle => {}
         }
+    } else {
+        // Seed the drag hit rect on the very next frame so a freshly mounted shelf is immediately draggable.
+        ui.ctx().request_repaint();
     }
     if let Some(x) = held {
         area = area.horizontal_scroll_offset(x);
@@ -2375,10 +4079,11 @@ pub fn h_scroll<R>(ui: &mut Ui, id: &str, nudge: i32, count: usize, item_width: 
     ui.ctx().data_mut(|d| {
         // Not `inner_rect`'s height: that's all the room left below, over the next shelves.
         d.insert_temp(size_id, vec2(out.inner_rect.width(), out.content_size.y));
+        d.insert_temp(content_x_id, out.content_size.x);
     });
     // For the header's next frame: it's drawn before the shelf.
     let at = target.unwrap_or(out.state.clamped_offset().x);
-    let goes = |nudge| shelf_page_target(&starts, step, at, nudge);
+    let goes = |nudge| shelf_page_target(&starts, at, nudge);
     let arrows = (goes(-1) < at - 0.5, goes(1) > at + 0.5);
     let was = ui.ctx().data_mut(|d| std::mem::replace(d.get_temp_mut_or_default(shelf_arrows_id(id)), arrows));
     if was != arrows {
@@ -2582,33 +4287,49 @@ pub fn skeleton(ui: &mut Ui, time: f64, rows: usize, card: f32) {
 
 #[cfg(test)]
 mod shelf_scroll_tests {
-    use super::{shelf_page_starts, shelf_page_target};
+    use super::{ShelfWidths, shelf_page_target};
 
     #[test]
-    fn a_squircle_has_only_real_points(){
+    fn a_squircle_has_only_real_points() {
         let pts = crate::ui::widgets::squircle(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::splat(100.0)), 20.0);
         assert!(pts.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
     }
 
     #[test]
     fn arrows_visit_aligned_pages_in_both_directions() {
-        let pages = shelf_page_starts(14, 5);
-        assert_eq!(pages, [0, 5, 9]);
+        let w = ShelfWidths::Uniform { count: 14, width: 180.0 };
+        let gap = 18.0;
+        let full = 5.0 * 198.0 - gap;
+        let max_scroll = (w.total(gap) - full).max(0.0);
+        let pages = w.page_offsets(full, gap, max_scroll);
+        assert_eq!(pages, [0.0, 5.0 * 198.0, 9.0 * 198.0]);
         let mut target = 0.0;
         for direction in [1, 1, -1] {
-            target = shelf_page_target(&pages, 198.0, target, direction);
+            target = shelf_page_target(&pages, target, direction);
         }
         assert_eq!(target, 5.0 * 198.0);
-        assert_eq!(shelf_page_target(&pages, 198.0, 0.0, -1), 0.0);
+        assert_eq!(shelf_page_target(&pages, 0.0, -1), 0.0);
     }
 
     #[test]
     fn short_final_page_is_filled_without_overscrolling() {
-        assert_eq!(shelf_page_starts(4, 3), [0, 1]);
-        assert_eq!(shelf_page_starts(3, 3), [0]);
-        assert_eq!(shelf_page_starts(1, 3), [0]);
-        // The old last page is between new page starts after more picks arrive.
-        assert_eq!(shelf_page_target(&shelf_page_starts(11, 3), 436.0, 2.0 * 436.0, 1), 3.0 * 436.0);
+        let uniform = |count: usize, full: f32| {
+            let w = ShelfWidths::Uniform { count, width: 100.0 };
+            let max_scroll = (w.total(10.0) - full).max(0.0);
+            w.page_offsets(full, 10.0, max_scroll)
+        };
+        let full3 = 3.0 * 110.0 - 10.0;
+        assert_eq!(uniform(4, full3), [0.0, 110.0]);
+        assert_eq!(uniform(3, full3), [0.0]);
+        assert_eq!(uniform(1, full3), [0.0]);
+
+        // Varied square (170) + 16:9 wide (302) cards never clip past max_scroll.
+        let varied = ShelfWidths::Varied(&[170.0, 302.0, 302.0, 302.0]);
+        let full = 900.0;
+        let max_scroll = (varied.total(18.0) - full).max(0.0);
+        let pages = varied.page_offsets(full, 18.0, max_scroll);
+        assert_eq!(*pages.first().unwrap(), 0.0);
+        assert!((*pages.last().unwrap() - max_scroll).abs() < 0.01);
     }
 }
 
@@ -2810,6 +4531,61 @@ mod shelf_touch_tests {
         }
         p.idle(30);
         assert_eq!(p.seen().shelf, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn mouse_drag_on_shelf_above_click_and_drag_sheet_scrolls_without_clicking() {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut step = |events: Vec<Event>| -> (Rect, usize) {
+            let mut raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), time: Some(time), events, ..Default::default() };
+            raw.predicted_dt = 1.0 / 60.0;
+            time += 1.0 / 60.0;
+            let mut card0 = Rect::NOTHING;
+            let mut clicks = 0usize;
+            let mut out = ctx.run_ui(raw, |ui| {
+                // Mirrors Now Playing's full-sheet input swallower behind Related shelves.
+                let sheet = ui.max_rect();
+                ui.allocate_rect(sheet, egui::Sense::click_and_drag());
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(sheet));
+                egui::ScrollArea::vertical().id_salt("np-related-test").auto_shrink(false).show(&mut child, |ui| {
+                    super::h_scroll(ui, "np-related-test-cards", 0, 12, 148.0, 14.0, |ui| {
+                        ui.spacing_mut().item_spacing.x = 14.0;
+                        for i in 0..12 {
+                            let (r, resp) = ui.allocate_exact_size(vec2(148.0, 206.0), egui::Sense::click());
+                            if i == 0 {
+                                card0 = r;
+                            }
+                            clicks += usize::from(resp.clicked());
+                        }
+                    });
+                });
+            });
+            out.textures_delta.clear();
+            (card0, clicks)
+        };
+        let _ = step(vec![]);
+        let (card0, _) = step(vec![]);
+        let start_x = card0.min.x;
+        let from = pos2(420.0, card0.center().y);
+        let press = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        let mut total_clicks = 0usize;
+        total_clicks += step(vec![Event::PointerMoved(from), press(from, true)]).1;
+        let mut at = from;
+        let mut last_rect = card0;
+        for _ in 0..10 {
+            at += vec2(-22.0, 0.0);
+            let (r, c) = step(vec![Event::PointerMoved(at)]);
+            last_rect = r;
+            total_clicks += c;
+        }
+        let scrolled_left = start_x - last_rect.min.x;
+        total_clicks += step(vec![press(at, false)]).1;
+        for _ in 0..20 {
+            total_clicks += step(vec![]).1;
+        }
+        assert!(scrolled_left > 150.0, "shelf over click_and_drag sheet didn't scroll left: {scrolled_left}");
+        assert_eq!(total_clicks, 0, "dragging a shelf should not click a card");
     }
 
     #[test]
@@ -3172,5 +4948,110 @@ mod menu_width_tests {
         for (_, rows, _) in open_menu(&["Play next", "Add to queue"]) {
             assert_eq!(rows, 190.0);
         }
+    }
+
+    #[test]
+    fn blur_texture_caches_across_frames_without_deadlock() {
+        let ctx = egui::Context::default();
+        let art = crate::art::idle();
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0))), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                CentralPanel::default().show(ui, |ui| {
+                    let tex = super::cached_blur_texture(ui.ctx(), "song-1", &art.blur_rgba).unwrap();
+                    super::paint_rounded_feathered_quad(
+                        ui.painter(),
+                        Some(tex.id()),
+                        Rect::from_min_size(Pos2::ZERO, vec2(200.0, 200.0)),
+                        Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                        0.18,
+                        0.16,
+                        0.92,
+                        egui::Color32::WHITE,
+                    );
+                    ids.push(tex.id());
+                });
+            });
+            out.textures_delta.clear();
+        }
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids[0], ids[1]);
+    }
+
+    #[test]
+    fn interactive_poster_state_tracks_cursor_tilt_within_12_deg_and_relaxes_at_rest() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(200.0, 200.0));
+        let mut hover_pose = super::HoverPosterPose::default();
+        let id = egui::Id::unique("test-3d-poster");
+        for step in 0..8 {
+            let mut raw = RawInput {
+                screen_rect: Some(rect),
+                time: Some(step as f64 * 0.08),
+                ..Default::default()
+            };
+            raw.events.push(egui::Event::PointerMoved(egui::pos2(190.0, 20.0)));
+            let mut out = ctx.run_ui(raw, |ui| {
+                CentralPanel::default().show(ui, |ui| {
+                    hover_pose = super::interactive_poster_state(ui, id, rect, true);
+                });
+            });
+            out.textures_delta.clear();
+        }
+        assert!(hover_pose.hover > 0.7);
+        assert!(hover_pose.scale > 1.01 && hover_pose.scale <= 1.031);
+        assert!(hover_pose.yaw.abs() <= 12.0_f32.to_radians() + 1e-3);
+        assert!(hover_pose.pitch.abs() <= 12.0_f32.to_radians() + 1e-3);
+        assert!(hover_pose.yaw < 0.0 && hover_pose.pitch < 0.0);
+        // Opposing depth parallax shifts opposite the cursor side.
+        assert!(hover_pose.parallax.x < 0.0 && hover_pose.parallax.y > 0.0);
+
+        let mut rest_pose = hover_pose;
+        for step in 8..30 {
+            let raw = RawInput {
+                screen_rect: Some(rect),
+                time: Some(step as f64 * 0.08),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                CentralPanel::default().show(ui, |ui| {
+                    rest_pose = super::interactive_poster_state(ui, id, rect, false);
+                });
+            });
+            out.textures_delta.clear();
+        }
+        assert!(rest_pose.hover < 0.05);
+        assert!((rest_pose.scale - 1.0).abs() < 0.01);
+        assert!(rest_pose.yaw.abs() < 0.02);
+    }
+
+    #[test]
+    fn hover_bleed_margin_covers_shadow_reach_without_clipping() {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(232.0, 232.0));
+        let mut pose = super::HoverPosterPose::default();
+        pose.hover = 1.0;
+        pose.scale = 1.03;
+        pose.shadow_offset = vec2(-3.5, 7.5);
+        let margin = super::hover_bleed_margin(rect, &pose, Some([0.0, 36.0, 0.5]));
+        assert!(margin >= 36.0 + pose.shadow_offset.length());
+    }
+
+    #[test]
+    fn circular_3d_poster_outline_has_no_duplicate_vertices_or_rim_spikes() {
+        let ctx = egui::Context::default();
+        let rect = Rect::from_min_size(egui::pos2(40.0, 40.0), vec2(180.0, 180.0));
+        let geo = super::ProjectedPoster::build(&ctx, rect, 90.0, egui::Vec2::ZERO, 0.0, vec2(0.18, -0.15), 1.03, 0.42);
+        assert!(geo.rim_pts.len() >= 32);
+        for i in 0..geo.rim_pts.len() {
+            let a = geo.rim_pts[i];
+            let b = geo.rim_pts[(i + 1) % geo.rim_pts.len()];
+            assert!(a.x.is_finite() && a.y.is_finite());
+            assert!((a - b).length() > 0.5, "duplicate consecutive circle rim vertex at {i}: {a:?} -> {b:?}");
+            assert!((a - rect.center()).length() < 160.0, "projected rim vertex exploded: {a:?}");
+        }
+        let rim = geo.rim_mesh(egui::Color32::WHITE);
+        assert!(!rim.indices.is_empty());
+        assert!(rim.vertices.iter().all(|v| v.pos.x.is_finite() && v.pos.y.is_finite() && (v.pos - rect.center()).length() < 160.0));
     }
 }

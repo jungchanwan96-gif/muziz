@@ -14,8 +14,8 @@ use egui::{Event, Modifiers, MouseWheelSource, MouseWheelUnit, TouchPhase, Vec2}
 
 /// How far one wheel notch scrolls, in points.
 pub(super) const NOTCH_PX: f32 = 70.0;
-/// A wheel glide's time constant, seconds (settles in ~0.18 s).
-const GLIDE: f32 = 0.06;
+/// A wheel glide's time constant, seconds (settles smoothly in ~0.24 s).
+const GLIDE: f32 = 0.08;
 /// A touchpad coast's time constant, seconds: it goes the lift-off speed × this far.
 /// GTK 4's kinetic scrolling slows the same way (friction 4/s).
 const COAST: f32 = 0.25;
@@ -264,6 +264,11 @@ impl Glide {
             self.pending = Vec2::ZERO;
             self.coasting = false;
         }
+    }
+
+    /// Whether a smooth wheel or touchpad glide still has scroll delta to emit.
+    pub(super) fn gliding(&self) -> bool {
+        self.pending.length() >= 0.5
     }
 }
 

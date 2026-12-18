@@ -52,7 +52,6 @@ player-nothing-playing = שום דבר לא מתנגן
 player-full-window = חלון מלא
 player-more = יותר
 player-less = פחות
-player-volume-level = עוצמת שמע { $percent }%
 player-speed-pitch-details = { $name } · { $details }
 player-pitch-semitones =
     { $count ->
@@ -78,7 +77,6 @@ player-next-song = השיר הבא
 player-previous-song = השיר הקודם
 player-added-by = נוסף על ידי { $name }
 player-play-next = הפעלה אחרי השיר הנוכחי
-player-start-radio = התחלת רדיו
 player-go-to-album = מעבר לאלבום
 player-go-to-artist = מעבר לאומן
 player-sleep-timer = טיימר שינה

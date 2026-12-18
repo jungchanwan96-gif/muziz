@@ -31,23 +31,23 @@ cast-lost = Lost the Chromecast speaker
 ## plays, and with what Shazam heard.
 
 # The card's window title. Experimental: it uses an unofficial Shazam service.
-recognize-overline = Recognize song · Experimental
+recognize-overline = Shazam · System audio recognition
 # The command: in the tray menu, the shortcuts, the palette, and on the search box.
-recognize-song = Recognize song
+recognize-song = Shazam
 recognize-experimental = Experimental
-recognize-waiting = Waiting for sound…
-recognize-waiting-line = Play the song in another app
+recognize-waiting = Listening…
+recognize-waiting-line = Play audio on your Mac to identify
 recognize-listening = Listening…
-recognize-listening-line = Hearing it, keep it playing
+recognize-listening-line = Hearing audio, keep it playing
 recognize-identifying = Identifying…
-recognize-identifying-line = Asking Shazam
+recognize-identifying-line = Matching with Shazam
 recognize-no-match = No match
 recognize-no-match-line = Shazam doesn't know this one
 recognize-failed = Couldn't recognize it
-recognize-unsupported = This computer can't record what it plays
-recognize-headset-output = It can't listen to a headset. Switch the sound output to your speakers and try again.
-recognize-no-device = There's no sound output to listen to
-recognize-nothing-playing = Nothing is playing
+recognize-unsupported = System audio capture isn't available or permission was denied
+recognize-headset-output = Can't tap a headset output. Switch sound output to speakers and try again.
+recognize-no-device = No sound output found to listen to
+recognize-nothing-playing = Nothing is playing on your Mac
 recognize-device-changed = The sound output changed. Try again.
 recognize-offline = Couldn't reach Shazam. Check your connection.
 recognize-no-answer = Shazam didn't answer. Try again in a moment.

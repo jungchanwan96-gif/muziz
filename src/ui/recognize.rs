@@ -1,66 +1,71 @@
-//! "Recognize song": a card like the mini player, while it listens and for a while with
-//! what it found. Over the app, above the player bar, while the app is in front; else in a
-//! small window of its own kept above the others (the song is most likely playing in
-//! another app, or a game). When it paused our own playback to listen, what it found plays
-//! instead.
+//! Shazam iPhone-style Dynamic Island UI:
+//! - Compact obsidian capsule (`306×54`) at top center while listening (`Đang nghe...` +
+//!   glowing blue Shazam orb + 6 blue frequency bars + navy/blue X close button).
+//! - Smoothly morphs into a dynamically sized Dynamic Island result pill (`height: 98`,
+//!   width sized to fit title, artist, and localized action pills) showing the matched
+//!   cover art, track details, and quick Play / Add-to-playlist actions.
 
 use std::time::Duration;
 
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2};
 
 use super::widgets::{self, icon_at, named, paint_cover};
-use super::{Action, App, Page, mini, shell};
+use super::{Action, App, Page, shazam_icon};
 use crate::audio::AudioCmd;
 use crate::model::Track;
 use crate::recognize::{BARS, Phase, Problem};
 use crate::theme::{self, icon};
 
-/// Our own pause fading out (200 ms), and the output's delay: not worth recording.
-const PAUSE_SETTLES: Duration = Duration::from_millis(400);
-/// How long an answer stays up, in seconds (longer while the pointer is on it).
+/// Pause settling window before the microphone keeps frames (lets speaker output decay).
+const PAUSE_SETTLES: Duration = Duration::from_millis(300);
+/// How long a recognized result stays up (held indefinitely while hovered).
 const HOLD: f64 = 8.0;
-/// After Play or Add to playlist: up this long, pointer on it or not, then it fades.
+/// Fade delay after clicking Play or Add to playlist.
 const ACTED_HOLD: f64 = 3.0;
-/// Its fade out, in seconds.
-const FADE: f64 = 0.4;
-/// The mini player's strip.
-const SIZE: Vec2 = mini::SIZE;
-/// From the screen's corner, and from the mini player.
-const MARGIN: f32 = 16.0;
-/// The card's corners over the app (its own window's are the system's).
-const RADIUS: f32 = 12.0;
-/// The player bar and a gap: where the toasts sit too.
-const OVER_BAR: f32 = 104.0;
+/// Dissolve duration in seconds.
+const FADE: f64 = 0.35;
+/// Compact Dynamic Island listening pill dimensions.
+const COMPACT_SIZE: Vec2 = Vec2::new(306.0, 54.0);
+/// Minimum expanded Dynamic Island result/status pill dimensions.
+const EXPANDED_MIN_W: f32 = 384.0;
+const EXPANDED_MAX_W: f32 = 540.0;
+const EXPANDED_H: f32 = 98.0;
+const ISLAND_PAD: f32 = 13.0;
+const PILL_H: f32 = 30.0;
+const PILL_GAP: f32 = 8.0;
+/// Top margin below the screen/window edge.
+const TOP_MARGIN: f32 = 10.0;
+/// Shazam primary blue palette (matching Dynamic Island).
+const SHAZAM_BLUE: Color32 = Color32::from_rgb(12, 136, 255);
+const SHAZAM_CYAN: Color32 = Color32::from_rgb(0, 198, 255);
+const ISLAND_BG: Color32 = Color32::from_rgb(5, 7, 11);
 
 #[derive(Default)]
 pub(super) struct Recognizing {
-    /// Our playback, paused to listen past it.
+    /// App playback paused while listening via microphone.
     paused: Option<Paused>,
-    /// When the answer came, in egui's time.
+    /// When Shazam returned a final phase, in egui's clock.
     answered: Option<f64>,
-    /// The pointer is on the card: it stays up.
+    /// Pointer is hovering the Dynamic Island pill.
     hovered: bool,
-    /// When Play or Add to playlist was clicked: it fades away a little later.
+    /// When Play or Add to playlist was clicked.
     acted: Option<f64>,
-    /// The bars as drawn: up at once, falling back slowly.
+    /// Smoothed 24 FFT bars from microphone input.
     bars: [f32; BARS],
-    /// The app was in front last frame: coming back to it puts the answer away.
+    /// Main window was in front last frame: switching back dismisses stale background answers.
     front: bool,
 }
 
 struct Paused {
     id: String,
-    /// The player has stopped: from then on, playing again is the user's doing.
     settled: bool,
 }
 
-/// Starts listening. Our own playback pauses meanwhile, so it hears the other app; not
-/// in a jam, where that would pause everyone.
+/// Starts listening via microphone + Shazam; pauses Muziz playback meanwhile (except in Jam).
 pub(super) fn start(app: &mut App) {
     if app.recognize.busy() {
         return;
     }
-    // Canceled and started again before a frame went by: still ours, paused.
     let kept = app.recognizing.paused.take().filter(|p| app.current_id() == Some(p.id.as_str()));
     let pause = kept.is_none() && app.playing() && !app.jam.active();
     let settling = pause || kept.as_ref().is_some_and(|p| !p.settled);
@@ -75,8 +80,7 @@ pub(super) fn start(app: &mut App) {
     }
 }
 
-/// The shortcut, the tray's item and the search box's button: starts, or stops what's
-/// under way.
+/// Toggles Shazam listening on or off.
 pub(super) fn toggle(app: &mut App) {
     if app.recognize.busy() {
         app.recognize.close();
@@ -85,12 +89,9 @@ pub(super) fn toggle(app: &mut App) {
     }
 }
 
-/// Once a frame, drawn or not (the window can be in the tray): takes the answer, and puts
-/// it away once it has been up long enough.
+/// Advances animations, smooths live mic spectrum bars, and handles auto-dismiss.
 pub(super) fn tick(app: &mut App, ctx: &egui::Context) {
     let Some(phase) = app.recognize.phase() else {
-        // Canceled while listening: our song again, if still paused as we left it (or the
-        // pause isn't through yet: this comes after it).
         if app.recognizing.paused.take().is_some_and(|p| app.current_id() == Some(p.id.as_str()) && (!p.settled || !app.playing())) {
             app.audio.send(AudioCmd::Resume);
         }
@@ -98,18 +99,19 @@ pub(super) fn tick(app: &mut App, ctx: &egui::Context) {
         app.recognizing.acted = None;
         return;
     };
-    // The card's window shows with the app's in the tray or minimized too.
     ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
-    ctx.request_repaint_after(Duration::from_millis(250));
+    ctx.request_repaint_after(Duration::from_millis(33));
     let (now, dt) = ctx.input(|i| (i.time, i.stable_dt.min(0.1)));
-    // Another song, or ours again once the pause has settled: the user's doing.
     let (playing, changed) = (app.playing(), app.recognizing.paused.as_ref().is_some_and(|p| app.current_id() != Some(p.id.as_str())));
-    let heard = if matches!(phase, Phase::Listening { .. }) { app.recognize.bars() } else { [0.0; BARS] };
-    // Where the search it opened shows: not the mini player.
+    let heard = if matches!(phase, Phase::Listening { .. } | Phase::Identifying) {
+        app.recognize.bars()
+    } else {
+        [0.0; BARS]
+    };
     let front = in_app(app, ctx);
     let r = &mut app.recognizing;
     let back = front && !std::mem::replace(&mut r.front, front);
-    let fall = 1.0 - (-dt * 6.0).exp();
+    let fall = 1.0 - (-dt * 8.0).exp();
     for (shown, heard) in r.bars.iter_mut().zip(heard) {
         *shown = if heard > *shown { heard } else { *shown - (*shown - heard) * fall };
     }
@@ -123,26 +125,21 @@ pub(super) fn tick(app: &mut App, ctx: &egui::Context) {
     match r.answered {
         _ if matches!(phase, Phase::Listening { .. } | Phase::Identifying) => {}
         None => answer(app, phase, now),
-        // Played or added: gone once faded, the app coming up for the picker or not.
         Some(_) if r.acted.is_some_and(|at| now - at > ACTED_HOLD + theme::secs(FADE)) => app.recognize.close(),
         Some(_) if r.acted.is_some() => ctx.request_repaint(),
-        // Seen in the app now, as the search it opened.
         Some(_) if back => app.recognize.close(),
         Some(at) if now - at > HOLD && !r.hovered => app.recognize.close(),
         Some(_) => {}
     }
 }
 
-/// What it found plays, if it paused ours (and no jam started meanwhile); else ours plays
-/// again. A guess doesn't play: without a sure match, the card shows what Shazam named, with
-/// a search for it, and no song to play. The search for what Shazam named opens too.
+/// Applies Shazam result: opens Search for the identified song and plays if it paused ours.
 fn answer(app: &mut App, phase: Phase, now: f64) {
     app.recognizing.answered = Some(now);
     let ours = app.recognizing.paused.take().is_some() && !app.jam.active();
     let found = match phase {
         Phase::Found(t) => {
             app.actions.push(Action::Go(Page::Search(format!("{} {}", t.title, t.artist_line()))));
-            // Explicit ones hidden: it wouldn't play, so ours does.
             Some(t).filter(|t| !(app.hide_explicit && t.explicit))
         }
         Phase::Unsure(h) => {
@@ -158,46 +155,76 @@ fn answer(app: &mut App, phase: Phase, now: f64) {
     }
 }
 
-/// The card's opacity: 1 until it fades after Play or Add to playlist.
 fn opacity(app: &App, ctx: &egui::Context) -> f32 {
     let Some(at) = app.recognizing.acted else { return 1.0 };
     let t = ((ctx.input(|i| i.time) - at - ACTED_HOLD) / theme::secs(FADE)).clamp(0.0, 1.0) as f32;
     1.0 - t * t * (3.0 - 2.0 * t)
 }
 
-/// Over the app while it's in front (and not the mini player, too small for it); else in
-/// a window of its own.
 fn in_app(app: &App, ctx: &egui::Context) -> bool {
-    !app.window_hidden && !app.mini.busy() && ctx.input(|i| i.viewport().focused) != Some(false)
+    !app.window_hidden && !app.mini.showing() && !app.mini.busy() && ctx.input(|i| i.viewport().focused) != Some(false)
 }
 
-/// The card's own window. From `App::ui`, before the hidden window's early return.
+fn text_width(ctx: &egui::Context, text: &str, font: egui::FontId) -> f32 {
+    ctx.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, Color32::WHITE).size().x)
+}
+
+fn action_pill_width(ctx: &egui::Context, label: &str) -> f32 {
+    text_width(ctx, label, theme::semibold(12.5)) + 18.0 + 24.0
+}
+
+fn expanded_size(ctx: &egui::Context, v: &View, avail_w: f32) -> Vec2 {
+    let art_size = EXPANDED_H - 2.0 * ISLAND_PAD;
+    let buttons = v.track.is_some() && !v.played;
+    let buttons_w = if buttons {
+        let play_w = if v.playable { action_pill_width(ctx, tr!("recognize-play")) + PILL_GAP } else { 0.0 };
+        play_w + action_pill_width(ctx, tr!("recognize-playlist"))
+    } else {
+        0.0
+    };
+    let title_w = text_width(ctx, &v.title, theme::semibold(15.0));
+    let line_w = text_width(ctx, &v.line, theme::regular(12.5));
+    let text_need = (title_w.max(line_w) + 40.0).clamp(240.0, 360.0);
+    let content_w = buttons_w.max(text_need);
+    let raw_w = ISLAND_PAD + art_size + 12.0 + content_w + ISLAND_PAD;
+    let cap_w = (avail_w - 32.0).clamp(320.0, EXPANDED_MAX_W);
+    Vec2::new(raw_w.clamp(EXPANDED_MIN_W.min(cap_w), cap_w), EXPANDED_H)
+}
+
+fn morphed_size(ctx: &egui::Context, v: &View, avail_w: f32) -> Vec2 {
+    let t = theme::anim_bool(ctx, egui::Id::unique("shazam-island-expand"), !v.busy, 0.24);
+    let expanded = expanded_size(ctx, v, avail_w);
+    COMPACT_SIZE + (expanded - COMPACT_SIZE) * t
+}
+
+/// Floating borderless Dynamic Island pill when the main app is in the background or mini view.
 pub(super) fn popout(app: &mut App, ctx: &egui::Context) {
     if in_app(app, ctx) {
         return;
     }
     let Some(v) = view(app) else { return };
+    let avail_w = work_area_width(ctx);
+    let size = morphed_size(ctx, &v, avail_w);
     let mut builder = ViewportBuilder::default()
         .with_title(tr!("recognize-overline"))
-        .with_inner_size(SIZE)
+        .with_inner_size(size)
         .with_resizable(false)
         .with_decorations(false)
         .with_always_on_top()
         .with_taskbar(false)
-        // So it can fade away.
         .with_transparent(true)
-        // Not the keyboard: the user is likely in the app playing the song, or a game.
         .with_active(false);
-    if let Some(p) = place(app, ctx) {
+    if let Some(p) = place(ctx, size) {
         builder = builder.with_position(p);
     }
     let fade = opacity(app, ctx);
     let out = ctx.show_viewport_immediate(ViewportId::from_hash_of("recognize"), builder, |ui, _| {
         let ctx = ui.ctx().clone();
         ui.multiply_opacity(fade);
-        // Under the card's buttons: the rest of it brings the app up.
-        let bg = ui.interact(ctx.content_rect(), egui::Id::unique("recognize-focus"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let mut out = card(app, ui, ctx.content_rect(), &v, 0.0);
+        let r = ctx.content_rect();
+        let radius = (r.height() * 0.5).min(28.0);
+        let bg = ui.interact(r, egui::Id::unique("recognize-focus"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let mut out = island(ui, r, &v, radius);
         out.focus = bg.clicked();
         out.close |= ctx.input(|i| i.viewport().close_requested());
         out.hovered = ctx.input(|i| i.pointer.hover_pos().is_some());
@@ -206,24 +233,26 @@ pub(super) fn popout(app: &mut App, ctx: &egui::Context) {
     apply(app, ctx, v.track, out);
 }
 
-/// The card over the app, in the bottom right above the player bar.
+/// Top-center Dynamic Island pill drawn cleanly over the main app window.
 pub(super) fn inline(app: &mut App, ctx: &egui::Context) {
     if !in_app(app, ctx) {
         return;
     }
     let Some(v) = view(app) else { return };
     let screen = ctx.content_rect();
+    let size = morphed_size(ctx, &v, screen.width());
     let fade = opacity(app, ctx);
-    let out = egui::Area::new(egui::Id::unique("recognize-card"))
+    let out = egui::Area::new(egui::Id::unique("recognize-island"))
         .order(egui::Order::Foreground)
-        .pivot(egui::Align2::RIGHT_BOTTOM)
-        .fixed_pos(pos2(screen.right() - MARGIN, screen.bottom() - OVER_BAR))
+        .pivot(egui::Align2::CENTER_TOP)
+        .fixed_pos(pos2(screen.center().x, screen.top() + TOP_MARGIN))
         .show(ctx, |ui| {
             ui.multiply_opacity(fade);
-            let (r, _) = ui.allocate_exact_size(SIZE, Sense::hover());
-            let shadow = egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: theme::shade(0.45) };
-            ui.painter().add(shadow.as_shape(r, RADIUS));
-            let mut out = card(app, ui, r, &v, RADIUS);
+            let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+            let radius = (r.height() * 0.5).min(28.0);
+            let shadow = egui::epaint::Shadow { offset: [0, 10], blur: 28, spread: 0, color: theme::shade(0.58) };
+            ui.painter().add(shadow.as_shape(r, radius));
+            let mut out = island(ui, r, &v, radius);
             out.hovered = ctx.pointer_hover_pos().is_some_and(|p| r.contains(p));
             out
         })
@@ -231,19 +260,14 @@ pub(super) fn inline(app: &mut App, ctx: &egui::Context) {
     apply(app, ctx, v.track, out);
 }
 
-/// What the card shows.
 struct View {
-    /// What it found, sure of it.
     track: Option<Track>,
     title: String,
     line: String,
-    /// Rings out from the badge, this fast, while it hears something: it's listening.
     pulse: Option<f64>,
     failed: bool,
     busy: bool,
-    /// It's the song in the player: no Play.
     played: bool,
-    /// Explicit ones hidden: it wouldn't play.
     playable: bool,
     bars: [f32; BARS],
 }
@@ -255,7 +279,6 @@ fn view(app: &App) -> Option<View> {
         _ => None,
     };
     let (title, line): (String, String) = match (&phase, &track) {
-        // What Play and Add to playlist would take, not what Shazam named.
         (_, Some(t)) => (t.title.clone(), t.artist_line()),
         (Phase::Unsure(h), _) => (h.title.clone(), h.artist.clone()),
         (Phase::Listening { hearing: false }, _) => (tr!("recognize-waiting").into(), tr!("recognize-waiting-line").into()),
@@ -265,8 +288,8 @@ fn view(app: &App) -> Option<View> {
         _ => (tr!("recognize-no-match").into(), tr!("recognize-no-match-line").into()),
     };
     let pulse = match phase {
-        Phase::Listening { hearing: true } => Some(1.1),
-        Phase::Identifying => Some(1.8),
+        Phase::Listening { .. } => Some(1.05),
+        Phase::Identifying => Some(1.65),
         _ => None,
     };
     Some(View {
@@ -287,117 +310,202 @@ struct Out {
     close: bool,
     play: bool,
     playlist: bool,
-    /// The card's own window was clicked: the app comes up.
     focus: bool,
     hovered: bool,
 }
 
-/// The card in `r`, laid out as the mini player's strip: the cover (or a badge while it
-/// listens) on the left, title and artists, and under them Play and Add to playlist, or
-/// what it hears. Close shows on hover, at the top right.
-fn card(app: &App, ui: &mut Ui, r: Rect, v: &View, radius: f32) -> Out {
+/// Draws the Dynamic Island capsule matching the Shazam iPhone Dynamic Island layout.
+fn island(ui: &mut Ui, r: Rect, v: &View, radius: f32) -> Out {
     let ctx = ui.ctx().clone();
     let mut out = Out::default();
-    let (base, accent) = (shell::base_color(app), app.accent_color());
-    ui.painter().rect_filled(r, radius, base);
-    ui.painter().rect(r, radius, theme::panel(0.18), Stroke::new(1.0, theme::glass(0.14)), egui::StrokeKind::Inside);
 
-    let pad = 12.0;
-    let art = Rect::from_min_size(r.min + Vec2::splat(pad), Vec2::splat(r.height() - 2.0 * pad - 4.0));
-    let corner = theme::thumb_radius() + 1.0;
-    match &v.track {
-        Some(t) => paint_cover(ui, art, &t.thumbs, corner, 1.0),
-        None => {
-            ui.painter().rect_filled(art, corner, theme::glass_panel(0.08));
-            let c = art.center();
-            if let Some(speed) = v.pulse {
-                let now = ctx.input(|i| i.time);
-                for k in 0..2 {
-                    let t = ((now * speed + k as f64 * 0.5).fract()) as f32;
-                    ui.painter().circle_stroke(c, 20.0 + 14.0 * t, Stroke::new(2.0, theme::with_alpha(accent, 0.55 * (1.0 - t))));
-                }
-                ctx.request_repaint_after(Duration::from_millis(33));
-            }
-            let lit = v.pulse.is_some();
-            ui.painter().circle_filled(c, 20.0, if lit { accent } else { theme::glass_panel(0.10) });
-            let glyph = if v.failed { icon::X } else { icon::HEADPHONES };
-            icon_at(ui, c, glyph, 20.0, if lit { theme::on_fill(accent) } else { theme::text_dim() });
-        }
-    }
+    // Obsidian black Dynamic Island surface + subtle specular edge.
+    ui.painter().rect_filled(r, radius, ISLAND_BG);
+    ui.painter().rect_stroke(r, radius, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 26)), egui::StrokeKind::Inside);
 
-    // Title and artists, or what it's doing.
-    let (x0, x1) = (art.right() + 12.0, r.right() - 10.0);
-    let w = x1 - x0;
-    let explicit = v.track.as_ref().is_some_and(|t| t.explicit);
-    widgets::title_at(ui, pos2(x0, art.top() + 1.0), &v.title, explicit, theme::semibold(14.5), theme::text(), w);
-    let buttons = v.track.is_some() && !v.played;
-    let line = widgets::galley_wrapped(ui, &v.line, theme::regular(12.5), theme::text_dim(), w, if buttons { 1 } else { 2 });
-    ui.painter().galley(pos2(x0, art.top() + 22.0), line, theme::text_dim());
-
-    // Where the strip has its controls.
-    let cy = art.bottom() - 17.0;
-    if buttons {
-        let row = Rect::from_min_max(pos2(x0, cy - 18.0), pos2(x1, cy + 18.0));
-        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        row.spacing_mut().item_spacing.x = 8.0;
-        out.play = v.playable && widgets::pill(&mut row, tr!("recognize-play"), Some(icon::PLAY), true).clicked();
-        out.playlist = widgets::pill(&mut row, tr!("recognize-playlist"), Some(icon::LIST_PLUS), false).clicked();
-    } else if v.played {
-        widgets::text_at(ui, pos2(x0, cy - 7.0), tr!("recognize-playing"), theme::semibold(11.5), accent, w);
-    } else {
-        meter(ui, Rect::from_min_max(pos2(x0, cy - 12.0), pos2(x1, cy + 12.0)), &v.bars, if v.failed { None } else { Some(accent) });
+    ui.scope(|ui| {
+        ui.set_clip_rect(r.shrink(1.0).intersect(ui.clip_rect()));
         if v.busy {
+            paint_compact_listening(ui, &ctx, r, v, &mut out);
             ctx.request_repaint_after(Duration::from_millis(33));
+        } else {
+            paint_expanded_result(ui, &ctx, r, v, &mut out);
         }
-    }
-
-    // Close, as the strip's: on hover, over a backdrop so the title goes under it.
-    let b = Rect::from_min_size(pos2(r.right() - 34.0, r.top() + 6.0), Vec2::splat(28.0));
-    let name = if v.busy { tr!("recognize-cancel") } else { tr!("recognize-dismiss") };
-    let resp = named(ui.interact(b, egui::Id::unique("recognize-close"), Sense::click()), name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let over = ctx.pointer_hover_pos().is_some_and(|p| r.contains(p));
-    let reveal = theme::anim_bool(&ctx, "recognize-close-reveal", over || resp.has_focus(), 0.15);
-    if reveal > 0.0 {
-        let backdrop = theme::lerp_color(base, if theme::light() { Color32::WHITE } else { Color32::BLACK }, 0.55);
-        ui.painter().rect_filled(b.expand(2.0), 9.0, backdrop.gamma_multiply(reveal));
-        let h = theme::anim_bool(&ctx, resp.id.with("h"), resp.hovered(), 0.12);
-        if h > 0.0 {
-            ui.painter().rect_filled(b, 6.0, Color32::from_rgb(0xC4, 0x2B, 0x1C).gamma_multiply(h * reveal));
-        }
-        let fg = theme::lerp_color(theme::text_dim(), Color32::WHITE, h);
-        icon_at(ui, b.center(), icon::X, 14.0, fg.gamma_multiply(reveal));
-    }
-    // Not while still hidden: a quick click there was meant for the card.
-    out.close = resp.clicked() && (reveal > 0.5 || resp.has_focus());
+    });
     out
 }
 
-/// What's on the card's bottom row while it listens: bars from low to high, each as loud as
-/// what it hears there, in the accent fading to lavender (None: flat and dim).
-fn meter(ui: &Ui, r: Rect, bars: &[f32; BARS], accent: Option<Color32>) {
-    let gap = 3.0;
-    let w = (r.width() - gap * (BARS - 1) as f32) / BARS as f32;
-    let (top, bottom) = match accent {
-        Some(a) => (a, theme::lerp_color(a, Color32::from_rgb(0xA9, 0x9C, 0xFF), 0.6)),
-        None => (theme::glass_panel(0.14), theme::glass_panel(0.14)),
-    };
-    let mut mesh = egui::Mesh::default();
-    for (i, level) in bars.iter().enumerate() {
-        let x = r.left() + i as f32 * (w + gap);
-        let h = 3.0 + (r.height() - 3.0) * level;
-        let bar = Rect::from_min_max(pos2(x, r.bottom() - h), pos2(x + w, r.bottom()));
-        let n = mesh.vertices.len() as u32;
-        for (p, c) in [(bar.left_top(), top), (bar.right_top(), top), (bar.right_bottom(), bottom), (bar.left_bottom(), bottom)] {
-            mesh.colored_vertex(p, c);
-        }
-        mesh.add_triangle(n, n + 1, n + 2);
-        mesh.add_triangle(n, n + 2, n + 3);
-    }
-    ui.painter().add(mesh);
+/// Compact iPhone Dynamic Island state (`[Blue Shazam Orb] Đang nghe...  [||||||]  [X]`).
+fn paint_compact_listening(ui: &mut Ui, ctx: &egui::Context, r: Rect, v: &View, out: &mut Out) {
+    let orb_r = 18.5;
+    let orb_c = pos2(r.left() + 9.0 + orb_r, r.center().y);
+    paint_shazam_orb(ui, ctx, orb_c, orb_r, v.pulse);
+
+    // Close X button inside deep navy circular pill on the right.
+    let close_r = 18.0;
+    let close_c = pos2(r.right() - 9.0 - close_r, r.center().y);
+    let close_rect = Rect::from_center_size(close_c, Vec2::splat(close_r * 2.0));
+    out.close = paint_close_button(ui, ctx, close_rect, tr!("recognize-cancel"));
+
+    // 6 bright Shazam-blue vertical bars just to the left of the close button.
+    let eq_rect = Rect::from_center_size(pos2(close_rect.left() - 28.0, r.center().y), Vec2::new(34.0, 20.0));
+    paint_six_blue_bars(ui, ctx, eq_rect, &v.bars);
+
+    // Status label ("Đang nghe..." / "Đang nhận diện…").
+    let x0 = orb_c.x + orb_r + 12.0;
+    let w = (eq_rect.left() - 10.0 - x0).max(40.0);
+    widgets::text_at(ui, pos2(x0, r.center().y - 8.5), &v.title, theme::semibold(15.0), Color32::WHITE, w);
 }
 
-/// Play, or Add to playlist: the picker in the app, brought to the front (out of the mini
-/// player too, which has no room for it).
+/// Expanded Dynamic Island result/error state with album art & compact Play / Add actions.
+fn paint_expanded_result(ui: &mut Ui, ctx: &egui::Context, r: Rect, v: &View, out: &mut Out) {
+    let pad = ISLAND_PAD;
+    let art_size = (r.height() - 2.0 * pad).clamp(44.0, 74.0);
+    let art = Rect::from_min_size(pos2(r.left() + pad, r.center().y - art_size * 0.5), Vec2::splat(art_size));
+
+    match &v.track {
+        Some(t) => {
+            paint_cover(ui, art, &t.thumbs, 15.0, 1.0);
+            ui.painter().rect_stroke(art, 15.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 28)), egui::StrokeKind::Inside);
+        }
+        None if v.failed => {
+            let c = art.center();
+            ui.painter().circle_filled(c, art_size * 0.42, Color32::from_rgb(38, 22, 24));
+            ui.painter().circle_stroke(c, art_size * 0.42, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 92, 92, 90)));
+            shazam_icon::paint_s_mark(ui, c, art_size * 0.56, Color32::from_rgb(255, 110, 110));
+        }
+        None => {
+            paint_shazam_orb(ui, ctx, art.center(), art_size * 0.42, None);
+        }
+    }
+
+    let close_rect = Rect::from_min_size(pos2(r.right() - pad - 28.0, pad), Vec2::splat(28.0));
+    out.close = paint_close_button(ui, ctx, close_rect, tr!("recognize-dismiss"));
+
+    let x0 = art.right() + 12.0;
+    let x1 = close_rect.left() - 10.0;
+    let w = (x1 - x0).max(60.0);
+    let explicit = v.track.as_ref().is_some_and(|t| t.explicit);
+    widgets::title_at(ui, pos2(x0, art.top()), &v.title, explicit, theme::semibold(15.0), Color32::WHITE, w);
+
+    let buttons = v.track.is_some() && !v.played;
+    let sub_color = Color32::from_rgba_unmultiplied(255, 255, 255, 178);
+    let line = widgets::galley_wrapped(ui, &v.line, theme::regular(12.5), sub_color, w, if buttons { 1 } else { 2 });
+    ui.painter().galley(pos2(x0, art.top() + 20.0), line, sub_color);
+
+    if buttons {
+        let row_rect = Rect::from_min_max(pos2(x0, art.bottom() - PILL_H), pos2(r.right() - pad, art.bottom()));
+        let avail_row_w = row_rect.width().max(80.0);
+        let play_w = if v.playable { action_pill_width(ctx, tr!("recognize-play")) } else { 0.0 };
+        let playlist_max = if v.playable { (avail_row_w - play_w - PILL_GAP).max(60.0) } else { avail_row_w };
+        let playlist_w = action_pill_width(ctx, tr!("recognize-playlist")).min(playlist_max);
+
+        let mut x = row_rect.left();
+        if v.playable {
+            let play_rect = Rect::from_min_size(pos2(x, row_rect.top()), Vec2::new(play_w.min(avail_row_w), PILL_H));
+            out.play = island_pill(ui, play_rect, tr!("recognize-play"), icon::PLAY, true);
+            x += play_rect.width() + PILL_GAP;
+        }
+        let add_rect = Rect::from_min_size(pos2(x, row_rect.top()), Vec2::new(playlist_w, PILL_H));
+        out.playlist = island_pill(ui, add_rect, tr!("recognize-playlist"), icon::LIST_PLUS, false);
+    } else if v.played {
+        widgets::text_at(ui, pos2(x0, art.bottom() - 18.0), tr!("recognize-playing"), theme::semibold(12.5), SHAZAM_CYAN, w);
+    }
+}
+
+fn island_pill(ui: &mut Ui, rect: Rect, label: &str, glyph: char, primary: bool) -> bool {
+    let resp = named(ui.interact(rect, ui.scope_id().with(("recognize-pill", label)), Sense::click()), label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.14);
+    let r = rect.shrink(if resp.is_pointer_button_down_on() { 0.6 } else { 0.0 });
+    let (fill, fg) = if primary {
+        (theme::lerp_color(Color32::from_gray(236), Color32::WHITE, h), Color32::from_gray(14))
+    } else {
+        (Color32::from_rgba_unmultiplied(255, 255, 255, (28.0 + 18.0 * h) as u8), Color32::WHITE)
+    };
+    let radius = r.height() * 0.5;
+    ui.painter().rect_filled(r, radius, fill);
+    if !primary {
+        ui.painter().rect_stroke(r, radius, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, (26.0 + 20.0 * h) as u8)), egui::StrokeKind::Inside);
+    }
+    icon_at(ui, pos2(r.left() + 18.0, r.center().y), glyph, 14.0, fg);
+    let text_x = r.left() + 30.0;
+    let max_text_w = (r.right() - 12.0 - text_x).max(0.0);
+    let g = widgets::galley(ui, label, theme::semibold(12.5), fg, max_text_w);
+    ui.painter().galley(pos2(text_x, r.center().y - g.size().y * 0.5), g, fg);
+    resp.clicked()
+}
+
+/// Glowing blue Shazam orb with Figma white S-mark + animated cyan shimmer & pulse rings.
+fn paint_shazam_orb(ui: &Ui, ctx: &egui::Context, c: Pos2, radius: f32, pulse: Option<f64>) {
+    let now = ctx.input(|i| i.time);
+    if let Some(speed) = pulse {
+        for k in 0..2 {
+            let t = ((now * speed + k as f64 * 0.5).fract()) as f32;
+            let ring_r = radius + 9.0 * t;
+            let alpha = 0.42 * (1.0 - t) * (1.0 - t);
+            ui.painter().circle_stroke(c, ring_r, Stroke::new(1.6, SHAZAM_CYAN.gamma_multiply(alpha)));
+        }
+    }
+
+    // Layered Shazam blue gradient orb (rich sapphire base + bright cyan glow highlight).
+    ui.painter().circle_filled(c, radius, Color32::from_rgb(0, 102, 255));
+    ui.painter().circle_filled(pos2(c.x - radius * 0.16, c.y + radius * 0.16), radius * 0.72, Color32::from_rgba_unmultiplied(0, 212, 255, 115));
+    ui.painter().circle_filled(pos2(c.x + radius * 0.22, c.y - radius * 0.22), radius * 0.52, Color32::from_rgba_unmultiplied(56, 178, 255, 85));
+
+    // Tiny subtle Shazam sparkles drifting softly inside the orb while active.
+    if pulse.is_some() {
+        for (idx, (ang_off, dist_f, rad)) in [(0.4, 0.62, 1.4), (2.3, 0.56, 1.1), (4.5, 0.65, 1.3)].into_iter().enumerate() {
+            let a = now * 0.9 + ang_off + idx as f64 * 0.6;
+            let p = pos2(c.x + a.cos() as f32 * radius * dist_f, c.y + a.sin() as f32 * radius * dist_f);
+            let twinkle = 0.45 + 0.55 * (now * 3.1 + idx as f64).sin() as f32 * 0.5;
+            ui.painter().circle_filled(p, rad, Color32::from_rgb(165, 240, 255).gamma_multiply(twinkle.clamp(0.15, 0.9)));
+        }
+    }
+
+    shazam_icon::paint_s_mark(ui, c, radius * 1.62, Color32::WHITE);
+}
+
+/// 6 vertical Shazam-blue capsule bars reacting symmetrically to microphone spectrum input.
+fn paint_six_blue_bars(ui: &Ui, ctx: &egui::Context, r: Rect, bars: &[f32; BARS]) {
+    const COUNT: usize = 6;
+    let w = 3.2;
+    let gap = 2.6;
+    let total_w = COUNT as f32 * w + (COUNT - 1) as f32 * gap;
+    let start_x = r.center().x - total_w * 0.5;
+    let now = ctx.input(|i| i.time);
+    let max_h = r.height().min(20.0);
+    let min_h = 5.0;
+
+    for idx in 0..COUNT {
+        // Group the 24 FFT bars into 6 balanced bands centered toward vocal/music energy.
+        let group = &bars[idx * (BARS / COUNT)..(idx + 1) * (BARS / COUNT)];
+        let peak = group.iter().copied().fold(0.0f32, f32::max);
+        // Subtle idle wave so the pill feels alive before audio hits, boosted smoothly by real sound.
+        let idle = 0.16 + 0.12 * ((now * 4.8 + idx as f64 * 0.85).sin() as f32 * 0.5 + 0.5);
+        let level = (peak * 1.15).max(idle).clamp(0.0, 1.0);
+        let h = min_h + (max_h - min_h) * level;
+        let x = start_x + idx as f32 * (w + gap);
+        let bar = Rect::from_center_size(pos2(x + w * 0.5, r.center().y), Vec2::new(w, h));
+        let col = theme::lerp_color(SHAZAM_BLUE, SHAZAM_CYAN, level * 0.35);
+        ui.painter().rect_filled(bar, w * 0.5, col);
+    }
+}
+
+/// Deep navy circular close button with sky-blue `X` icon matching Image 2.
+fn paint_close_button(ui: &mut Ui, ctx: &egui::Context, rect: Rect, tip: &str) -> bool {
+    let resp = named(ui.interact(rect, ui.scope_id().with(tip), Sense::click()), tip)
+        .on_hover_text(tip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ctx, resp.id.with("h"), resp.hovered(), 0.14);
+    let fill = theme::lerp_color(Color32::from_rgb(10, 34, 68), Color32::from_rgb(20, 58, 112), h);
+    let x_col = theme::lerp_color(Color32::from_rgb(24, 144, 255), Color32::from_rgb(120, 196, 255), h);
+    let c = rect.center();
+    ui.painter().circle_filled(c, rect.width() * 0.5, fill);
+    icon_at(ui, c, icon::X, (rect.width() * 0.44).round(), x_col);
+    resp.clicked()
+}
+
 fn apply(app: &mut App, ctx: &egui::Context, track: Option<Track>, out: Out) {
     match track {
         Some(t) if out.play => app.actions.push(Action::Play(vec![t], 0)),
@@ -405,13 +513,10 @@ fn apply(app: &mut App, ctx: &egui::Context, track: Option<Track>, out: Out) {
             if app.mini.active() {
                 app.actions.push(Action::Mini(false));
             }
-            // On Wayland, where the window can't be brought up, the picker waits in it.
             app.bring_back(ctx, crate::wayland_window());
             app.actions.push(Action::AddToPlaylist(vec![t]));
         }
         _ if out.focus => {
-            // Where the search it opened shows: not in the mini player. The answer goes once
-            // the app is in front (`tick`).
             if app.mini.active() && app.recognizing.answered.is_some() {
                 app.actions.push(Action::Mini(false));
             }
@@ -429,22 +534,51 @@ fn apply(app: &mut App, ctx: &egui::Context, track: Option<Track>, out: Out) {
     }
 }
 
-/// The card's window, in points: beside the mini player while it's up (above it, or below
-/// without room), else in the bottom right of the app's screen, clear of the taskbar where
-/// the system says where that is.
-fn place(app: &App, ctx: &egui::Context) -> Option<Pos2> {
+fn work_area_rect(ctx: &egui::Context) -> Option<Rect> {
     let ppp = ctx.pixels_per_point();
-    let area = crate::fullscreen::work_area()
+    crate::fullscreen::work_area()
         .map(|r| Rect::from_min_max((r.min.to_vec2() / ppp).to_pos2(), (r.max.to_vec2() / ppp).to_pos2()))
-        .or_else(|| ctx.input(|i| i.viewport().monitor_size).map(|s| Rect::from_min_size(Pos2::ZERO, s)));
-    let strip = ctx.input(|i| i.viewport().outer_rect).filter(|_| app.mini.showing() && !app.window_hidden);
-    if let Some(w) = strip {
-        let left = area.map_or(w.right() - SIZE.x, |a| (w.right() - SIZE.x).max(a.left()));
-        let above = w.top() - MARGIN / 2.0 - SIZE.y;
-        let y = if area.is_none_or(|a| above >= a.top()) { above } else { w.bottom() + MARGIN / 2.0 };
-        return Some(pos2(left, y));
+        .or_else(|| ctx.input(|i| i.viewport().monitor_size).map(|s| Rect::from_min_size(Pos2::ZERO, s)))
+}
+
+fn work_area_width(ctx: &egui::Context) -> f32 {
+    work_area_rect(ctx).map_or(1440.0, |r| r.width())
+}
+
+/// Top-center Dynamic Island placement on the active screen work area when floating outside the app.
+fn place(ctx: &egui::Context, size: Vec2) -> Option<Pos2> {
+    let area = work_area_rect(ctx)?;
+    Some(pos2(area.center().x - size.x * 0.5, area.top() + TOP_MARGIN))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expanded_dynamic_island_fits_long_action_pills_without_overflow() {
+        let ctx = egui::Context::default();
+        let v = View {
+            track: Some(Track { title: "Đi Đêm Có Ngày Gặp Em".into(), ..Default::default() }),
+            title: "Đi Đêm Có Ngày Gặp Em".into(),
+            line: "Trúc Nhân".into(),
+            pulse: None,
+            failed: false,
+            busy: false,
+            played: false,
+            playable: true,
+            bars: [0.0; BARS],
+        };
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let sz = expanded_size(ui.ctx(), &v, 1280.0);
+            let art_size = sz.y - 2.0 * ISLAND_PAD;
+            let row_avail = sz.x - (ISLAND_PAD + art_size + 12.0) - ISLAND_PAD;
+            let needed = action_pill_width(ui.ctx(), tr!("recognize-play")) + PILL_GAP + action_pill_width(ui.ctx(), tr!("recognize-playlist"));
+            assert!(row_avail + 0.5 >= needed, "row_avail={row_avail}, needed={needed}, card={sz:?}");
+            assert!(sz.x <= EXPANDED_MAX_W && sz.y == EXPANDED_H);
+        });
+        out.textures_delta.clear();
     }
-    Some(area?.max - SIZE - Vec2::splat(MARGIN))
 }
 
 fn problem(p: &Problem) -> String {

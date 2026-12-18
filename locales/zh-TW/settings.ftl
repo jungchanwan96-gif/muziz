@@ -13,7 +13,6 @@ settings-appearance = 外觀
 settings-connections = 連線
 settings-account = 帳戶
 settings-general = 一般
-settings-keyboard-shortcuts = 鍵盤快速鍵
 settings-about = 關於
 settings-content-and-ratings = 內容與評分
 settings-advanced = 進階
@@ -103,8 +102,6 @@ settings-ratings-hold-to-remove = 按住以移除喜歡
 
 settings-sound = 聲音
 settings-volume-normalization = 音量正規化
-settings-logarithmic-volume = 對數音量
-settings-logarithmic-volume-desc = 照人耳聽到的響度來拉開音量滑桿，小音量才不會全擠在前面幾個像素。
 settings-fade-when-pausing = 暫停時淡出
 settings-fade-when-pausing-desc = 暫停時用 0.2 秒把音樂轉小，繼續播再轉回來。關掉就馬上停、馬上播。
 settings-high-quality-audio = 高音質
@@ -142,20 +139,8 @@ settings-centre = 置中
 
 settings-equalizer = 等化器
 settings-equalizer-desc = 從低音到高音調整音色。只有你聽到的會變：下載的不會，一起聽裡別人聽到的也不會。
-settings-preset = 預設
 settings-custom = 自訂
-settings-equalizer-preset = 等化器預設
 # The equalizer's presets.
-settings-eq-flat = 平坦
-settings-eq-bass-boost = 低音加強
-settings-eq-treble-boost = 高音加強
-settings-eq-vocal = 人聲
-settings-eq-rock = 搖滾
-settings-eq-pop = 流行
-settings-eq-electronic = 電子
-settings-eq-acoustic = 不插電
-settings-eq-classical = 古典
-settings-eq-late-night = 深夜
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = 等化器 頻段 低音 中音 高音 頻率
 settings-prevent-clipping = 防止破音
@@ -546,35 +531,12 @@ settings-esc = Esc
 
 ## Updates
 
-settings-updates = 更新
-settings-updates-dev-build = 只有裝好的版和免安裝版才能更新（這是開發版）。
-settings-checking-for-updates = 正在檢查更新…
-settings-up-to-date = 已經是最新版（{ $version }）。
-settings-update-downloading = 正在下載 { $version }… { $percent }%
-settings-update-ready = { $version } 版已就緒。關掉 ytm-rs 時就會裝好。
-settings-update-available = { $version } 版出了。{ $step }
-settings-update-failed = 查不到更新：{ $error }
-settings-update-rate-limited = GitHub 在限制你這個網路的更新檢查。{ $minutes } 分鐘後再試。
-settings-version = 版本 { $version }。
-settings-automatic-updates-desc-packaged = 有新版時檢查並告訴你。
-settings-automatic-updates-desc = 在背景下好新版，關掉應用程式時裝好。
-settings-automatic-updates = 自動更新
-settings-update-channel = 更新頻道
-settings-nightly = Nightly
-settings-stable = 穩定版
 settings-status = 狀態
-settings-restart-to-update = 重新啟動以更新
 settings-download = 下載
-settings-check-now = 立即檢查
-settings-another-copy = 另一份
-settings-another-copy-desc = ytm-rs 還從 { $kind } 裝了一份。要刪那份請跑 { $cmd }
 # { $kind } above, for the copy from the .deb, the .rpm or the Arch package (install.sh stays as it is).
 settings-another-copy-deb = .deb 那份
 settings-another-copy-arch = Arch 套件那份
 settings-another-copy-rpm = .rpm 那份
-settings-whats-new = 新功能
-settings-whats-new-in = { $version } 的新功能
-
 ## About
 
 settings-about-tagline = 又快又原生的 YouTube Music 客戶端。
@@ -590,5 +552,3 @@ settings-about-background-credit = 移植 Kawarp，MIT © Better Lyrics
 settings-fonts-and-icons = 字型和圖示
 settings-about-fonts-credit = Inter、DM Sans、Google Sans Flex、Figtree、Instrument Sans (SIL OFL 1.1) • Lucide (ISC)
 # { $shown } is { $count } written with its thousands separators.
-settings-downloads-and-counting = 已下載 { $shown } 首，還在計算。
-settings-counting-downloads = 正在數下載量…

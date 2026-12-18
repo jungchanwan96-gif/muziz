@@ -1,7 +1,5 @@
 ### App interface.
 
-window-update-ready = Mise à jour prête
-
 ui-off = Désactivé
 ui-none = Aucun
 ui-normal = Normal
@@ -23,25 +21,7 @@ window-restore = Restaurer
 window-tray-hide = Masquer YT Music
 window-tray-show = Afficher YT Music
 window-quit = Quitter
-window-update-available = Mise à jour disponible
-window-release-available = ytm-rs { $version } est disponible
-window-update-to = Redémarrez pour passer à ytm-rs { $version }
-window-release-notes-github = Notes de version complètes sur GitHub
-window-current-version = Votre version actuelle.
-window-loading-notes = Chargement des notes de version…
-window-later = Plus tard
-window-updated = Mise à jour vers { $version }
-window-what-changed = Voici les changements.
 # Last in the card shown after updating, for the changes it leaves out.
-window-more-changes = { $count ->
-    [one] + { $count } autre modification
-   *[other] + { $count } autres modifications
-}
-window-dismiss = Fermer
-window-all-notes = Afficher toutes les notes
-window-got-it = Compris
-window-installed-when-closed = La version { $version } est prête. Elle s’installera à la fermeture de l’application.
-window-notes-status = Vous utilisez la version { $version }. { $step }
 window-package-instructions = Téléchargez le nouveau paquet et installez-le avec sudo pacman -U.
 window-package-download = Téléchargez le nouveau .deb et ouvrez-le pour l’installer.
 window-package-rpm = Téléchargez le nouveau .rpm et installez-le par-dessus celui-ci, avec sudo dnf install sur Fedora ou sudo zypper install --oldpackage --allow-unsigned-rpm sur openSUSE.

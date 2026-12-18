@@ -31,7 +31,7 @@ const PAGE: usize = 343;
 const LIBRARY_PAGE: usize = 50;
 const CDN: &str = "https://open.spotifycdn.com/cdn/build/web-player/";
 /// The persisted queries this reads, found in the web player's bundle.
-const OPERATIONS: [&str; 4] = ["fetchPlaylist", "fetchLibraryTracks", "libraryV3", "profileAttributes"];
+const OPERATIONS: [&str; 5] = ["fetchPlaylist", "fetchLibraryTracks", "libraryV3", "profileAttributes", "searchDesktop"];
 /// Where the query hashes are cached, so a new bundle (several MB) is read once per web-player release.
 const HASH_CACHE: &str = "spotify_queries.json";
 
@@ -206,6 +206,22 @@ impl Client {
                 Err(e) => return Err(e).with_context(|| format!("Spotify's {operation} query failed")),
             }
         }
+    }
+
+    /// Public/anonymous search across tracks, albums, artists and playlists.
+    pub async fn search_desktop(&self, query: &str, limit: usize) -> Result<Value> {
+        let variables = json!({
+            "searchTerm": query,
+            "offset": 0,
+            "limit": limit,
+            "numberOfTopResults": 5,
+            "includeAudiobooks": false,
+            "includePreReleases": false,
+            "includeAlbumPreReleases": false,
+            "includeAuthors": false,
+            "includeEpisodeContentRatingsV2": false,
+        });
+        self.query("searchDesktop", variables).await
     }
 
     /// The signed-in user's name and their playlists, Liked Songs first.
@@ -571,7 +587,7 @@ async fn query_hashes(http: &reqwest::Client, bundle: &str, data_dir: &Path) -> 
     let cache = data_dir.join(HASH_CACHE);
     if let Some(h) = std::fs::read(&cache).ok().and_then(|b| serde_json::from_slice::<Hashes>(&b).ok())
         && h.bundle == bundle
-        && h.ops.contains_key("fetchPlaylist")
+        && OPERATIONS.iter().all(|op| h.ops.contains_key(*op))
     {
         return Ok(h);
     }
@@ -588,7 +604,10 @@ async fn query_hashes(http: &reqwest::Client, bundle: &str, data_dir: &Path) -> 
     };
     scan(&mut ops, &js);
     if ops.len() < OPERATIONS.len() {
-        let mut chunks = stream::iter(chunk_urls(&js)).map(|url| async move { http.get(url).send().await.ok()?.text().await.ok() }).buffer_unordered(8);
+        let mut urls = chunk_urls(&js);
+        // Prefer search/browse chunks first so missing operations like searchDesktop are found fast.
+        urls.sort_by_key(|u| (!u.contains("search"), !u.contains("browse")));
+        let mut chunks = stream::iter(urls).map(|url| async move { http.get(url).send().await.ok()?.text().await.ok() }).buffer_unordered(8);
         while let Some(chunk) = chunks.next().await {
             if let Some(chunk) = chunk {
                 scan(&mut ops, &chunk);

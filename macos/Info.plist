@@ -5,29 +5,31 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>YT Music</string>
+	<string>Muziz</string>
 	<key>CFBundleExecutable</key>
-	<string>ytm-rs</string>
+	<string>Muziz</string>
 	<key>CFBundleIconFile</key>
-	<string>ytm-rs</string>
+	<string>Muziz</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.grapedjuice.ytm-rs</string>
+	<string>io.github.jungchanwan96-gif.muziz</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>YT Music</string>
+	<string>Muziz</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>@VERSION@</string>
 	<key>CFBundleVersion</key>
-	<string>@VERSION@</string>
+	<string>@BUILD_VERSION@</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.music</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>11.0</string>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>Recognize song listens to what your Mac plays to find out which song it is.</string>
+	<string>Muziz listens to audio playing on your Mac to identify songs with Shazam.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Muziz uses Apple Events to pause other music or video apps when you start playing music in Muziz.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSSupportsAutomaticGraphicsSwitching</key>

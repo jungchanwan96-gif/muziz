@@ -20,7 +20,7 @@ pub use shazam::Heard;
 use signature::{SAMPLE_RATE, Signature};
 
 /// When it asks Shazam, from the start.
-const ASK_AT: [Duration; 3] = [Duration::from_secs(4), Duration::from_secs(8), Duration::from_secs(12)];
+const ASK_AT: [Duration; 3] = [Duration::from_secs(3), Duration::from_secs(6), Duration::from_secs(10)];
 /// With nothing to hear this long, nothing is playing.
 const QUIET: Duration = Duration::from_secs(10);
 /// What's worth asking about.

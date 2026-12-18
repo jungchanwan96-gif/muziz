@@ -42,7 +42,6 @@ recognize-no-match = कोई मेल नहीं
 recognize-no-match-line = Shazam इसे नहीं जानता
 recognize-failed = पहचान नहीं हो सकी
 recognize-unsupported = यह कंप्यूटर जो चला रहा है उसे रिकॉर्ड नहीं कर सकता
-recognize-headset-output = हेडसेट नहीं सुना जा सकता। ध्वनि आउटपुट स्पीकर पर बदलकर फिर कोशिश करें।
 recognize-no-device = सुनने के लिए कोई ध्वनि आउटपुट नहीं है
 recognize-nothing-playing = कुछ नहीं चल रहा
 recognize-device-changed = ध्वनि आउटपुट बदल गया। फिर कोशिश करें।

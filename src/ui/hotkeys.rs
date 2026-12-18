@@ -201,7 +201,7 @@ pub(super) fn capture_dialog(app: &mut App, ctx: &egui::Context) {
             ui.horizontal(|ui| {
                 cancelled = widgets::pill(ui, crate::tr!("ui-cancel"), None, false).clicked();
                 ui.add_space(8.0);
-                cleared = widgets::pill(ui, crate::tr!("extra-shortcut-clear"), None, false).clicked();
+                cleared = widgets::pill(ui, crate::tr!("extra-shortcut-clear"), Some(crate::theme::icon::TRASH_2), false).clicked();
             });
         });
     });
@@ -213,6 +213,7 @@ pub(super) fn capture_dialog(app: &mut App, ctx: &egui::Context) {
 }
 
 /// The section above the in-window shortcuts.
+#[allow(dead_code)]
 pub(super) fn settings_section(app: &mut App, ui: &mut Ui) {
     pages::settings_section(ui, crate::tr!("extra-system-shortcuts"), None, Some(crate::tr!("extra-system-shortcuts-desc")), |ui| {
         if app.hotkeys.wayland || app.hotkeys.active.is_none() {
@@ -249,6 +250,7 @@ pub(super) fn settings_section(app: &mut App, ui: &mut Ui) {
 }
 
 /// Editable shortcuts in either the system-wide or in-window section.
+#[allow(dead_code)]
 pub(super) fn settings_rows(app: &mut App, ui: &mut Ui, commands: &[Cmd]) {
     let mut change = None;
     let mut reset = None;

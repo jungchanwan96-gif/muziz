@@ -1,7 +1,8 @@
-//! What the computer is playing, as it plays: mono samples off the default output.
-//! Windows: WASAPI loopback, which cpal opens for an output device's input. macOS 14.6
-//! on: a Core Audio tap, likewise through cpal. Linux: the default output's monitor, from
-//! `parec`.
+//! What the computer is playing, as it plays: mono samples off the default output
+//! (never uses the microphone).
+//! Windows: WASAPI loopback, which cpal opens for an output device's input.
+//! macOS 14.6+: Core Audio system output tap via cpal.
+//! Linux: the default output's monitor, from `parec`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -18,7 +19,7 @@ pub enum Event {
 
 pub type Tx = tokio::sync::mpsc::UnboundedSender<Event>;
 
-/// Records until `stop`. Blocks: run it on a thread of its own.
+/// Records system output until `stop`. Blocks: run it on a thread of its own.
 pub fn record(stop: &AtomicBool, tx: &Tx) {
     if let Err(p) = run(stop, tx) {
         let _ = tx.send(Event::Failed(p));
@@ -35,8 +36,7 @@ fn run(stop: &AtomicBool, tx: &Tx) -> Result<(), Problem> {
 
     let device = cpal::default_host().default_output_device().ok_or(Problem::NoDevice)?;
     // cpal taps an output only when it has no input of its own (a headset's would be its
-    // microphone), and its loopback needs macOS 14.6 (CoreAudio's tap, from 14.2, is linked
-    // weakly for before).
+    // microphone), and its loopback needs macOS 14.6+.
     #[cfg(target_os = "macos")]
     if !macos_at_least(14, 6) {
         return Err(Problem::Unsupported);
@@ -46,12 +46,11 @@ fn run(stop: &AtomicBool, tx: &Tx) -> Result<(), Problem> {
         return Err(Problem::HeadsetOutput);
     }
     let config = device.default_output_config().map_err(|e| failed(e, Problem::NoDevice))?;
-    // Canceled while the device took its time to answer.
     if stop.load(Ordering::Relaxed) {
         return Ok(());
     }
     let channels = config.channels() as usize;
-    log::info!("recognize: capturing {} Hz, {channels} channels, {}", config.sample_rate(), config.sample_format());
+    log::info!("recognize: capturing system output {} Hz, {channels} channels, {}", config.sample_rate(), config.sample_format());
     let _ = tx.send(Event::Rate(config.sample_rate(), channels));
 
     fn build<T: SizedSample>(device: &cpal::Device, config: cpal::StreamConfig, channels: usize, tx: &Tx) -> Result<cpal::Stream, cpal::Error>
@@ -62,8 +61,6 @@ fn run(stop: &AtomicBool, tx: &Tx) -> Result<(), Problem> {
         let audio = move |data: &[T], _: &_| {
             let _ = tx.send(Event::Audio(mono(data, channels)));
         };
-        // The device went away or changed format: this recording is over. Not a glitch, nor
-        // the stream following a new default output.
         let err = move |e: cpal::Error| {
             use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
             if !matches!(e.kind(), Xrun | RealtimeDenied | DeviceChanged) {
@@ -83,7 +80,6 @@ fn run(stop: &AtomicBool, tx: &Tx) -> Result<(), Problem> {
             return Err(Problem::Unsupported);
         }
     }
-    // No permission to record what plays, on macOS.
     .map_err(|e| failed(e, Problem::Unsupported))?;
     stream.play().map_err(|e| failed(e, Problem::Unsupported))?;
     while !stop.load(Ordering::Relaxed) {
@@ -101,18 +97,15 @@ fn macos_at_least(major: u32, minor: u32) -> bool {
     (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) >= (major, minor)
 }
 
-/// `parec`, PulseAudio's, which PipeWire's Pulse server answers too: no library linked,
-/// so the app starts without either. It mixes down and resamples: the audio comes as the
-/// fingerprint wants it.
+/// `parec`, PulseAudio's monitor of the default output, which PipeWire's Pulse server answers too.
 #[cfg(target_os = "linux")]
 fn run(stop: &AtomicBool, tx: &Tx) -> Result<(), Problem> {
     use std::io::Read;
     use std::process::{Command, Stdio};
 
     let rate = super::signature::SAMPLE_RATE;
-    // Not installed (pulseaudio-utils; libpulse on Arch).
     let mut child = Command::new("parec")
-        .args(["--device=@DEFAULT_MONITOR@", "--raw", "--format=float32le", "--channels=1", "--latency-msec=50", "--client-name=ytm-rs"])
+        .args(["--device=@DEFAULT_MONITOR@", "--raw", "--format=float32le", "--channels=1", "--latency-msec=50", "--client-name=muziz"])
         .arg(format!("--rate={rate}"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -120,10 +113,9 @@ fn run(stop: &AtomicBool, tx: &Tx) -> Result<(), Problem> {
         .spawn()
         .map_err(|e| failed(format!("parec: {e}"), Problem::Unsupported))?;
     let mut out = child.stdout.take().ok_or(Problem::Unsupported)?;
-    log::info!("recognize: capturing {rate} Hz, 1 channel, f32");
+    log::info!("recognize: capturing system output {rate} Hz, 1 channel, f32");
     let _ = tx.send(Event::Rate(rate, 1));
     let audio = tx.clone();
-    // Reads until parec is gone: 50 ms at a time.
     let reader = std::thread::spawn(move || {
         let mut buf = vec![0u8; rate as usize / 20 * 4];
         while out.read_exact(&mut buf).is_ok() {
@@ -134,7 +126,6 @@ fn run(stop: &AtomicBool, tx: &Tx) -> Result<(), Problem> {
         if stop.load(Ordering::Relaxed) {
             break Ok(());
         }
-        // No sound server, or no output to listen to.
         if let Ok(Some(status)) = child.try_wait() {
             let mut why = String::new();
             let _ = child.stderr.take().map(|mut e| e.read_to_string(&mut why));
@@ -147,6 +138,7 @@ fn run(stop: &AtomicBool, tx: &Tx) -> Result<(), Problem> {
     let _ = reader.join();
     done
 }
+
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn run(_stop: &AtomicBool, _tx: &Tx) -> Result<(), Problem> {
     Err(Problem::Unsupported)
@@ -159,7 +151,7 @@ fn failed(e: impl std::fmt::Display, p: Problem) -> Problem {
 }
 
 /// Interleaved frames as mono: the front left and right, which is where stereo music plays
-/// on a surround output too (rodio's mono would keep the left alone).
+/// on a surround output too.
 #[cfg(any(windows, target_os = "macos"))]
 fn mono<T: Copy>(data: &[T], channels: usize) -> Vec<f32>
 where
@@ -177,9 +169,6 @@ where
 mod tests {
     use super::*;
 
-    /// Records a second of what plays (silence will do, but not on Windows, where WASAPI
-    /// sends nothing for it), and stops when asked. Run alone:
-    /// `cargo test --bin ytm-rs -- --ignored recognize::capture::tests::records --nocapture`
     #[test]
     #[ignore]
     fn records() {

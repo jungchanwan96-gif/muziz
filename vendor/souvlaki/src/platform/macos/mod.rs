@@ -88,25 +88,33 @@ extern "C" {
     static MPMediaItemPropertyArtwork: id; // NSString
     static MPMediaItemPropertyPlaybackDuration: id; // NSString
     static MPNowPlayingInfoPropertyElapsedPlaybackTime: id; // NSString
+    static MPNowPlayingInfoPropertyPlaybackRate: id; // NSString
+    static MPNowPlayingInfoPropertyDefaultPlaybackRate: id; // NSString
 }
 
 unsafe fn set_playback_status(playback: MediaPlayback) {
     let media_center: id = msg_send!(class!(MPNowPlayingInfoCenter), defaultCenter);
-    let state = match playback {
-        MediaPlayback::Stopped => MPNowPlayingPlaybackStateStopped,
-        MediaPlayback::Paused { .. } => MPNowPlayingPlaybackStatePaused,
-        MediaPlayback::Playing { .. } => MPNowPlayingPlaybackStatePlaying,
+    let (state, rate, progress) = match playback {
+        MediaPlayback::Stopped => (MPNowPlayingPlaybackStateStopped, 0.0, None),
+        MediaPlayback::Paused { progress } => (MPNowPlayingPlaybackStatePaused, 0.0, progress.map(|p| p.0)),
+        MediaPlayback::Playing { progress } => (MPNowPlayingPlaybackStatePlaying, 1.0, progress.map(|p| p.0)),
     };
     let _: () = msg_send!(media_center, setPlaybackState: state);
-    if let MediaPlayback::Paused {
-        progress: Some(progress),
+
+    let now_playing: id = msg_send!(class!(NSMutableDictionary), dictionary);
+    let prev_now_playing: id = msg_send!(media_center, nowPlayingInfo);
+    if prev_now_playing != nil {
+        let _: () = msg_send!(now_playing, addEntriesFromDictionary: prev_now_playing);
     }
-    | MediaPlayback::Playing {
-        progress: Some(progress),
-    } = playback
-    {
-        set_playback_progress(progress.0);
+    let _: () = msg_send!(now_playing, setObject: ns_number(rate)
+                                          forKey: MPNowPlayingInfoPropertyPlaybackRate);
+    let _: () = msg_send!(now_playing, setObject: ns_number(1.0)
+                                          forKey: MPNowPlayingInfoPropertyDefaultPlaybackRate);
+    if let Some(progress) = progress {
+        let _: () = msg_send!(now_playing, setObject: ns_number(progress.as_secs_f64())
+                                              forKey: MPNowPlayingInfoPropertyElapsedPlaybackTime);
     }
+    let _: () = msg_send!(media_center, setNowPlayingInfo: now_playing);
 }
 
 static GLOBAL_METADATA_COUNTER: AtomicUsize = AtomicUsize::new(1);
@@ -137,34 +145,37 @@ unsafe fn set_playback_metadata(metadata: MediaMetadata) {
             load_and_set_playback_artwork(cover_url, prev_counter + 1);
         });
     }
+    let _: () = msg_send!(now_playing, setObject: ns_number(1.0)
+                                          forKey: MPNowPlayingInfoPropertyDefaultPlaybackRate);
     let _: () = msg_send!(media_center, setNowPlayingInfo: now_playing);
 }
 
 unsafe fn load_and_set_playback_artwork(url: String, for_counter: usize) {
     let (image, size) = load_image_from_url(&url);
-    let artwork = mp_artwork(image, size);
-    if GLOBAL_METADATA_COUNTER.load(Ordering::SeqCst) == for_counter {
-        set_playback_artwork(artwork);
+    if image == nil || size.width <= 0.0 || size.height <= 0.0 {
+        return;
     }
+    let artwork = mp_artwork(image, size);
+    if artwork == nil {
+        return;
+    }
+    let artwork_addr = artwork as usize;
+    Queue::main().exec_async(move || {
+        if GLOBAL_METADATA_COUNTER.load(Ordering::SeqCst) == for_counter {
+            set_playback_artwork(artwork_addr as id);
+        }
+    });
 }
 
 unsafe fn set_playback_artwork(artwork: id) {
     let media_center: id = msg_send!(class!(MPNowPlayingInfoCenter), defaultCenter);
     let now_playing: id = msg_send!(class!(NSMutableDictionary), dictionary);
     let prev_now_playing: id = msg_send!(media_center, nowPlayingInfo);
-    let _: () = msg_send!(now_playing, addEntriesFromDictionary: prev_now_playing);
+    if prev_now_playing != nil {
+        let _: () = msg_send!(now_playing, addEntriesFromDictionary: prev_now_playing);
+    }
     let _: () = msg_send!(now_playing, setObject: artwork
                                           forKey: MPMediaItemPropertyArtwork);
-    let _: () = msg_send!(media_center, setNowPlayingInfo: now_playing);
-}
-
-unsafe fn set_playback_progress(progress: Duration) {
-    let media_center: id = msg_send!(class!(MPNowPlayingInfoCenter), defaultCenter);
-    let now_playing: id = msg_send!(class!(NSMutableDictionary), dictionary);
-    let prev_now_playing: id = msg_send!(media_center, nowPlayingInfo);
-    let _: () = msg_send!(now_playing, addEntriesFromDictionary: prev_now_playing);
-    let _: () = msg_send!(now_playing, setObject: ns_number(progress.as_secs_f64())
-                                          forKey: MPNowPlayingInfoPropertyElapsedPlaybackTime);
     let _: () = msg_send!(media_center, setNowPlayingInfo: now_playing);
 }
 
@@ -318,9 +329,21 @@ unsafe fn load_image_from_url(url: &str) -> (id, CGSize) {
 
 #[cfg(target_os = "macos")]
 unsafe fn load_image_from_url(url: &str) -> (id, CGSize) {
-    let url = ns_url(url);
+    let nsurl: id = if let Some(path) = url.strip_prefix("file://") {
+        msg_send![class!(NSURL), fileURLWithPath: ns_string(path)]
+    } else if url.starts_with('/') {
+        msg_send![class!(NSURL), fileURLWithPath: ns_string(url)]
+    } else {
+        ns_url(url)
+    };
+    if nsurl == nil {
+        return (nil, CGSize::new(0.0, 0.0));
+    }
     let image: id = msg_send!(class!(NSImage), alloc);
-    let image: id = msg_send!(image, initWithContentsOfURL: url);
+    let image: id = msg_send!(image, initWithContentsOfURL: nsurl);
+    if image == nil {
+        return (nil, CGSize::new(0.0, 0.0));
+    }
     let size: CGSize = msg_send!(image, size);
     (image, CGSize::new(size.width, size.height))
 }

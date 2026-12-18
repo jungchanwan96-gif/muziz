@@ -17,9 +17,12 @@ use crate::stream::{self, Shared};
 
 pub use crate::stream::TrackDecoder;
 
+pub mod ai_sound;
+pub mod automix;
 pub mod eq;
 pub mod limiter;
 pub mod reverb;
+pub mod spatial;
 pub mod spectrum;
 pub mod stereo;
 pub mod tempo;
@@ -174,6 +177,10 @@ pub struct AudioStatus {
     stereo: Arc<stereo::StereoParams>,
     /// The reverb, between the equalizer and those.
     reverb: Arc<reverb::ReverbParams>,
+    /// Real-time 4-stage AI Sound Enhancer (EQ + HF Exciter + M/S Widener + -0.5 dB Limiter).
+    ai_sound: Arc<ai_sound::AiSoundParams>,
+    /// Real-time Spatial Audio DSP (Mid/Side + Haas + Binaural HRTF + Early Reflections).
+    spatial: Arc<spatial::SpatialParams>,
     /// Playback speed, applied to each song as it plays.
     speed: Arc<tempo::Speed>,
 }
@@ -300,16 +307,20 @@ pub enum CrossfadeStyle {
     Linear = 0,
     Smooth = 1 << 29,
     BassSwap = 1 << 30,
+    /// Apple Music-style DJ Automix: beat/phrase-aware timing, beatmatched tempo glide,
+    /// and 3-band EQ transition sculpting.
+    Automix = (1 << 29) | (1 << 30),
 }
 
 impl CrossfadeStyle {
-    pub const ALL: [Self; 3] = [Self::Linear, Self::Smooth, Self::BassSwap];
+    pub const ALL: [Self; 4] = [Self::Linear, Self::Smooth, Self::BassSwap, Self::Automix];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Linear => crate::tr!("settings-crossfade-linear"),
             Self::Smooth => crate::tr!("settings-crossfade-smooth"),
             Self::BassSwap => crate::tr!("settings-crossfade-bass-swap"),
+            Self::Automix => crate::tr!("settings-crossfade-automix"),
         }
     }
 
@@ -318,6 +329,7 @@ impl CrossfadeStyle {
             Self::Linear => "linear",
             Self::Smooth => "smooth",
             Self::BassSwap => "bass-swap",
+            Self::Automix => "automix",
         }
     }
 
@@ -327,6 +339,7 @@ impl CrossfadeStyle {
 
     fn from_bits(fade: u32) -> Self {
         match fade & STYLE_MASK {
+            x if x == Self::Automix as u32 => Self::Automix,
             x if x == Self::Smooth as u32 => Self::Smooth,
             x if x == Self::BassSwap as u32 => Self::BassSwap,
             _ => Self::Linear,
@@ -336,14 +349,18 @@ impl CrossfadeStyle {
     fn gains(self, x: f32) -> FadeGains {
         let smooth = |x: f32| x * x * (3.0 - 2.0 * x);
         match self {
-            Self::Linear => FadeGains { full: x, bass: x },
+            Self::Linear => FadeGains { full: x, bass: x, high: x },
             Self::Smooth => {
                 let gain = smooth(x);
-                FadeGains { full: gain, bass: gain }
+                FadeGains { full: gain, bass: gain, high: gain }
             }
             // Keep the transition's regular blend above the bass, and exchange the bass
             // itself over the middle 40% so the two basslines spend less time overlapping.
-            Self::BassSwap => FadeGains { full: x, bass: smooth(((x - 0.3) / 0.4).clamp(0.0, 1.0)) },
+            Self::BassSwap => FadeGains { full: x, bass: smooth(((x - 0.3) / 0.4).clamp(0.0, 1.0)), high: x },
+            Self::Automix => {
+                let bands = automix::band_gains(x);
+                FadeGains { full: bands.mid, bass: bands.low, high: bands.high }
+            }
         }
     }
 }
@@ -352,6 +369,7 @@ impl CrossfadeStyle {
 struct FadeGains {
     full: f32,
     bass: f32,
+    high: f32,
 }
 
 /// A crossfade ramp in progress, in samples.
@@ -369,14 +387,14 @@ impl Ramp {
             Ramp::In { at, len, style } => style.gains(at as f32 / len as f32),
             Ramp::Out { from, at, len, hold, style } => {
                 let gain = style.gains(1.0 - at.saturating_sub(hold) as f32 / (len - hold) as f32);
-                FadeGains { full: from.full * gain.full, bass: from.bass * gain.bass }
+                FadeGains { full: from.full * gain.full, bass: from.bass * gain.bass, high: from.high * gain.high }
             }
         }
     }
 }
 
 // Store the outgoing style with its length so the mixer sees both in a single update.
-const STYLE_MASK: u32 = CrossfadeStyle::Smooth as u32 | CrossfadeStyle::BassSwap as u32;
+const STYLE_MASK: u32 = CrossfadeStyle::Smooth as u32 | CrossfadeStyle::BassSwap as u32 | CrossfadeStyle::Automix as u32;
 /// In a fade-out's length: keep full volume and fade only over its last
 /// `QUICK_FADE_MS`, for a song that's already fading out by itself.
 const HOLD: u32 = 1 << 31;
@@ -433,7 +451,10 @@ struct Meter<S> {
     seen_out: u32,
     ramp: Option<Ramp>,
     bass: Vec<f32>,
+    bass2: Vec<f32>,
     bass_alpha: f32,
+    high_lp: Vec<f32>,
+    high_alpha: f32,
     gate: Option<GaplessGate>,
     aborted: bool,
     /// The pause fade's gain, how far it moves each sample (with the fade on, and off),
@@ -457,12 +478,18 @@ impl<S: rodio::Source> Meter<S> {
         // A decoder put in mid-fade (a seek's) carries on from there; while paused, from silence.
         let pause = 1.0 - f32::from_bits(status.faded.load(Ordering::Relaxed));
         let seen_silenced = status.silenced.load(Ordering::Relaxed);
-        let bass = vec![0.0; inner.channels().get() as usize];
+        let ch = inner.channels().get() as usize;
+        let bass = vec![0.0; ch];
+        let bass2 = vec![0.0; ch];
+        let high_lp = vec![0.0; ch];
         const BASS_CUTOFF_HZ: f32 = 160.0;
-        let bass_alpha = 1.0 - (-std::f32::consts::TAU * BASS_CUTOFF_HZ / inner.sample_rate().get() as f32).exp();
+        const HIGH_CUTOFF_HZ: f32 = 3000.0;
+        let sr = inner.sample_rate().get() as f32;
+        let bass_alpha = 1.0 - (-std::f32::consts::TAU * BASS_CUTOFF_HZ / sr).exp();
+        let high_alpha = 1.0 - (-std::f32::consts::TAU * HIGH_CUTOFF_HZ / sr).exp();
         let mut m = Self {
             inner, status, norm: Arc::new(AtomicU32::new(1f32.to_bits())), cur_norm: 1.0, norm_alpha: 1.0,
-            fade_out, seen_out: 0, ramp: None, bass, bass_alpha, gate: None, aborted: false,
+            fade_out, seen_out: 0, ramp: None, bass, bass2, bass_alpha, high_lp, high_alpha, gate: None, aborted: false,
             pause, pause_step: 0.0, instant_step: 0.0, seen_silenced, acc: 0.0, n: 0, smooth: 0.0, spectrum: None, tail: None, phase: 0,
         };
         m.pause_step = 1.0 / m.samples(PAUSE_FADE_MS) as f32;
@@ -537,7 +564,7 @@ impl<S: rodio::Source> Iterator for Meter<S> {
         let out = self.fade_out.load(Ordering::Relaxed);
         if out != self.seen_out {
             self.seen_out = out;
-            let from = self.ramp.map_or(FadeGains { full: 1.0, bass: 1.0 }, Ramp::gains);
+            let from = self.ramp.map_or(FadeGains { full: 1.0, bass: 1.0, high: 1.0 }, Ramp::gains);
             let len = self.samples(out & !(HOLD | STYLE_MASK));
             let hold = if out & HOLD != 0 { len.saturating_sub(self.samples(QUICK_FADE_MS)) } else { 0 };
             self.ramp = Some(Ramp::Out { from, at: 0, len, hold, style: CrossfadeStyle::from_bits(out) });
@@ -558,14 +585,29 @@ impl<S: rodio::Source> Iterator for Meter<S> {
         let mut s = self.raw()? * self.cur_norm;
         if let Some(ramp) = &mut self.ramp {
             let gain = ramp.gains();
-            let mut bass = 0.0;
-            let swapping_bass = matches!(ramp, Ramp::In { style: CrossfadeStyle::BassSwap, .. } | Ramp::Out { style: CrossfadeStyle::BassSwap, .. });
-            if (swapping_bass || gain.full != gain.bass) && let Some(low) = self.bass.get_mut(self.phase) {
-                *low += self.bass_alpha * (s - *low);
+            let mut bass_delta = 0.0;
+            let mut high_delta = 0.0;
+            let is_automix = matches!(ramp, Ramp::In { style: CrossfadeStyle::Automix, .. } | Ramp::Out { style: CrossfadeStyle::Automix, .. });
+            let swapping_bass = is_automix || matches!(ramp, Ramp::In { style: CrossfadeStyle::BassSwap, .. } | Ramp::Out { style: CrossfadeStyle::BassSwap, .. });
+            if (swapping_bass || gain.full != gain.bass || gain.full != gain.high) && let Some(low1) = self.bass.get_mut(self.phase) {
+                *low1 += self.bass_alpha * (s - *low1);
+                let low = if is_automix {
+                    let low2 = &mut self.bass2[self.phase];
+                    *low2 += self.bass_alpha * (*low1 - *low2);
+                    *low2
+                } else {
+                    *low1
+                };
                 // The rest of the signal is s - low, so matching gains reproduce s.
-                bass = *low * (gain.bass - gain.full);
+                bass_delta = low * (gain.bass - gain.full);
+                if is_automix || gain.full != gain.high {
+                    let hl = &mut self.high_lp[self.phase];
+                    *hl += self.high_alpha * ((s - low) - *hl);
+                    let high = (s - low) - *hl;
+                    high_delta = high * (gain.high - gain.full);
+                }
             }
-            s = s * gain.full + bass;
+            s = s * gain.full + bass_delta + high_delta;
             match ramp {
                 Ramp::In { at, len, .. } => {
                     *at += 1;
@@ -683,6 +725,7 @@ impl AudioHandle {
     }
 
     /// Switches the slider's curve, moving it so the music stays as loud as it was.
+    #[allow(dead_code)]
     pub fn set_log_volume(&self, on: bool) {
         if self.status.log_volume.swap(on, Ordering::Relaxed) != on {
             // The app's own level; a speaker's, on the slider meanwhile, isn't on this curve.
@@ -750,6 +793,16 @@ impl AudioHandle {
     /// there.
     pub fn set_reverb(&self, amount: u8, room: reverb::RoomSize) {
         self.status.reverb.set(amount, room);
+    }
+
+    /// AI Sound Enhancer enable/intensity/mode. Takes effect at once with a smooth 30 ms glide.
+    pub fn set_ai_sound(&self, s: ai_sound::Settings) {
+        self.status.ai_sound.set(s);
+    }
+
+    /// Spatial Audio enable/mode. Takes effect at once with a smooth 30 ms glide.
+    pub fn set_spatial(&self, s: spatial::Settings) {
+        self.status.spatial.set(s);
     }
 
     /// Takes effect at once.
@@ -835,6 +888,8 @@ struct Fading {
     waiting: Option<(Instant, Option<Duration>)>,
     /// It was already fading out by itself (its outro) when the next song was asked for.
     outro: bool,
+    /// Rhythmic / phrase profile of this outgoing track's tail for DJ Automix.
+    beat: Option<automix::BeatProfile>,
 }
 
 /// A song queued right behind the playing one in `player` for gapless handoff.
@@ -858,11 +913,25 @@ impl Fading {
     /// plays out to where its music ends.
     fn start(&mut self, crossfade: u32, style: CrossfadeStyle) -> u32 {
         let left = self.waiting.take().and_then(|(at, left)| Some(left?.saturating_sub(at.elapsed())));
-        let left = left.map_or(u32::MAX, |l| l.as_millis() as u32);
-        let len = crossfade.min(left).max(QUICK_FADE_MS);
-        self.out.store(if self.outro && left <= crossfade { len | HOLD } else { len | style as u32 }, Ordering::Relaxed);
+        let left_opt = left.map(|l| l.as_millis() as u32);
+        let target = if style == CrossfadeStyle::Automix {
+            automix::plan_fade_ms(crossfade, self.beat, left_opt)
+        } else {
+            let max_left = left_opt.unwrap_or(u32::MAX);
+            crossfade.min(max_left).max(QUICK_FADE_MS)
+        };
+        let left = left_opt.unwrap_or(u32::MAX);
+        let len = target.min(left).max(QUICK_FADE_MS);
+        self.out.store(if self.outro && left <= target { len | HOLD } else { len | style as u32 }, Ordering::Relaxed);
         len
     }
+}
+
+/// Result of scanning a track's tail in one pass: silence/fade boundaries + Automix beat profile.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct TailScan {
+    tail: Tail,
+    beat: automix::BeatProfile,
 }
 
 /// How a song ends, from its last `TAIL`: the silence after its music, and how long
@@ -899,16 +968,19 @@ impl Tail {
         Self { silence: window * (levels.len() - end) as u32, fade: window * (end - fade_from) as u32 }
     }
 
-    /// How `shared`'s song (`length` long) ends. Only its tail is decoded, by a second
-    /// decoder over the same buffer.
-    fn scan(shared: Arc<Shared>, length: Duration) -> Option<Self> {
+    /// How `shared`'s song (`length` long) ends, plus its beat/phrase profile for DJ Automix.
+    /// Only its tail is decoded once, by a second decoder over the same buffer.
+    fn scan(shared: Arc<Shared>, length: Duration) -> Option<TailScan> {
         let mut d = stream::decoder(shared, true).ok()?;
         let from = length.saturating_sub(TAIL);
         if !from.is_zero() {
             rodio::Source::try_seek(&mut d, from).ok()?;
         }
         let (ch, rate) = (rodio::Source::channels(&d).get() as usize, rodio::Source::sample_rate(&d).get());
-        Some(Self::measure(&levels(&mut d, ch, rate), TAIL_WINDOW))
+        let mut analyzer = automix::Analyzer::new(ch, rate);
+        analyzer.push_samples(&mut d);
+        let (db_50ms, beat) = analyzer.finish();
+        Some(TailScan { tail: Self::measure(&db_50ms, TAIL_WINDOW), beat })
     }
 
     /// It's fading out by itself through at least half of what's `left` of its music.
@@ -923,6 +995,7 @@ fn music_end(length: Option<Duration>, tail: Option<Tail>) -> Option<Duration> {
 }
 
 /// The loudness of each `TAIL_WINDOW` of `src`, to its end.
+#[cfg(test)]
 fn levels(src: &mut impl Iterator<Item = f32>, channels: usize, rate: u32) -> Vec<f32> {
     let n = ((TAIL_WINDOW.as_secs_f64() * rate as f64) as usize).max(1) * channels;
     std::iter::from_fn(|| window_db(src, n)).collect()
@@ -950,6 +1023,24 @@ fn skip_lead(src: &mut impl Iterator<Item = f32>, channels: usize, rate: u32, ma
         }
     }
     Duration::from_secs(1) * skipped as u32 / rate
+}
+
+/// Analyze the already-buffered head of an incoming track (after `lead` silence is skipped)
+/// without blocking on network I/O, returning its beat/tempo profile for DJ Automix.
+fn scan_head_beat(shared: &Arc<Shared>, lead: Duration) -> Option<automix::BeatProfile> {
+    let budget = shared.head_in_memory().saturating_sub(LEAD_MARGIN);
+    if budget < lead + Duration::from_secs(4) {
+        return None;
+    }
+    let mut probe = stream::decoder(shared.clone(), true).ok()?;
+    let (ch, rate) = (rodio::Source::channels(&probe).get() as usize, rodio::Source::sample_rate(&probe).get());
+    let skip_samples = (lead.as_secs_f64() * rate as f64).round() as usize * ch;
+    for _ in probe.by_ref().take(skip_samples) {}
+    let scan_dur = (budget - lead).min(automix::HEAD_SCAN_MAX);
+    let scan_samples = (scan_dur.as_secs_f64() * rate as f64).round() as usize * ch;
+    let mut analyzer = automix::Analyzer::new(ch, rate);
+    analyzer.push_samples(probe.take(scan_samples));
+    Some(analyzer.finish().1)
 }
 
 impl Drop for Fading {
@@ -1473,7 +1564,7 @@ fn put_in<S: rodio::Source + Send + 'static>(player: &mut Player, mixer: &Mixer,
         // Its own `norm`: a volume change sets a fading song's from its `shared`, none here,
         // which would turn the playing one's normalization off.
         let norm = Arc::new(AtomicU32::new(norm.load(Ordering::Relaxed)));
-        fading.push(Fading { player: old, shared: None, norm, out: old_out, waiting: None, outro: false });
+        fading.push(Fading { player: old, shared: None, norm, out: old_out, waiting: None, outro: false, beat: None });
     }
 }
 
@@ -1765,8 +1856,12 @@ struct Bridge {
     /// Here, after the mixer, so one equalizer covers both songs in a crossfade and a
     /// new song or a seek doesn't restart it.
     eq: eq::Eq,
+    /// Real-time 4-stage AI Sound restoration (Parametric EQ + HF Exciter + M/S + -0.5 dB Limiter).
+    ai_sound: ai_sound::AiSound,
     /// Likewise: the last song's tail rings on into the next, or past a seek.
     reverb: reverb::Reverb,
+    /// None on a mono device.
+    spatial: Option<spatial::Spatial>,
     /// None on a mono device.
     stereo: Option<stereo::Stereo>,
     /// Last, after the volume, so it only acts on what would really clip.
@@ -1778,10 +1873,12 @@ impl Bridge {
         let channels = rodio::Source::channels(&source).get();
         let rate = rodio::Source::sample_rate(&source).get();
         let eq = eq::Eq::new(status.eq.clone(), rate, channels);
+        let ai_sound = ai_sound::AiSound::new(status.ai_sound.clone(), rate);
         let reverb = reverb::Reverb::new(status.reverb.clone(), rate);
+        let spatial = stereo.then(|| spatial::Spatial::new(status.spatial.clone(), rate));
         let stereo = stereo.then(|| stereo::Stereo::new(status.stereo.clone(), rate));
         let limiter = limiter::Limiter::new(status.limit.clone(), rate, channels);
-        Self { inner: Some(source), slot, frame: vec![0.0; channels.max(1) as usize], at: 0, eq, reverb, stereo, limiter }
+        Self { inner: Some(source), slot, frame: vec![0.0; channels.max(1) as usize], at: 0, eq, ai_sound, reverb, spatial, stereo, limiter }
     }
 }
 
@@ -1794,9 +1891,17 @@ impl Iterator for Bridge {
             for (c, s) in self.frame.iter_mut().enumerate() {
                 *s = self.eq.process(self.inner.as_mut().and_then(Iterator::next).unwrap_or(0.0), c);
             }
+            if self.ai_sound.process(&mut self.frame) {
+                self.limiter.boost();
+            }
             // The room adds to the music's peaks.
             if self.reverb.process(&mut self.frame) {
                 self.limiter.boost();
+            }
+            if let Some(sp) = &mut self.spatial {
+                if sp.process(&mut self.frame) && sp.boosts() {
+                    self.limiter.boost();
+                }
             }
             if let Some(st) = &mut self.stereo {
                 st.process(&mut self.frame);
@@ -1887,8 +1992,8 @@ fn run(
     // already put the next song's there.
     let mut length: Option<Duration> = None;
     // How the playing song ends, once its tail is scanned (None: not asked for yet).
-    let mut tail: Option<Arc<std::sync::OnceLock<Tail>>> = None;
-    let tail_known = |t: &Option<Arc<std::sync::OnceLock<Tail>>>| t.as_ref().and_then(|t| t.get().copied());
+    let mut tail: Option<Arc<std::sync::OnceLock<TailScan>>> = None;
+    let tail_known = |t: &Option<Arc<std::sync::OnceLock<TailScan>>>| t.as_ref().and_then(|t| t.get().copied());
 
     // Generation of the source currently in the player (0 = nothing loaded).
     let mut current: u64 = 0;
@@ -2024,7 +2129,11 @@ fn run(
                 let crossfade = status.crossfade_ms.load(Ordering::Relaxed);
                 let style = CrossfadeStyle::from_bits(status.crossfade_style.load(Ordering::Relaxed));
                 let mut fade_in = 0;
+                let mut waiting_beat: Option<automix::BeatProfile> = None;
                 for f in fading.iter_mut().filter(|f| f.waiting.is_some()) {
+                    if waiting_beat.is_none() {
+                        waiting_beat = f.beat;
+                    }
                     fade_in = f.start(crossfade, style);
                     log::debug!("audio: {style:?} crossfade into generation {generation} over {fade_in} ms, {lead:?} of silence skipped");
                 }
@@ -2032,7 +2141,21 @@ fn run(
                 norm = Arc::new(AtomicU32::new(gain.to_bits()));
                 song_ms = Arc::new(AtomicU64::new(0));
                 position_start = at + lead;
-                player.append(Meter::new(tempo(decoder, position_start, &song_ms), status.clone(), 0, fade_out.clone()).with_fade_in(fade_in, style).with_norm(norm.clone()));
+                let mut tempo_src = tempo(decoder, position_start, &song_ms);
+                if style == CrossfadeStyle::Automix
+                    && fade_in > 0
+                    && !s.feed
+                    && let Some(out_beat) = waiting_beat.filter(automix::BeatProfile::has_steady_beat)
+                    && let Some(in_beat) = scan_head_beat(&s, lead)
+                    && in_beat.has_steady_beat()
+                    && let Some(ratio) = automix::beatmatch_ratio(out_beat.bpm, in_beat.bpm)
+                {
+                    let hold_ms = fade_in * 55 / 100;
+                    let glide_ms = fade_in.saturating_sub(hold_ms);
+                    log::debug!("audio: automix beatmatch out={:.1} BPM -> in={:.1} BPM (ratio {ratio:.4}, hold {hold_ms} ms, glide {glide_ms} ms)", out_beat.bpm, in_beat.bpm);
+                    tempo_src = tempo_src.with_automix_ramp(ratio, hold_ms, glide_ms);
+                }
+                player.append(Meter::new(tempo_src, status.clone(), 0, fade_out.clone()).with_fade_in(fade_in, style).with_norm(norm.clone()));
                 player.play();
                 if let Some(destination::Stream::Chromecast(cast)) = &output.remote {
                     cast.track_ready();
@@ -2242,13 +2365,14 @@ fn run(
                 clear_queued(&mut queued, &mut prepare_sent, true);
                 // Keeps playing at full volume until the next song starts (see `Start`).
                 // Left: of its music, in real time, at the speed it's playing.
-                let (pos, known) = (song_pos(&song_ms), tail_known(&tail));
+                let (pos, known_scan) = (song_pos(&song_ms), tail_known(&tail));
+                let known = known_scan.map(|s| s.tail);
                 let end = music_end(length, known);
                 let left = end.map(|e| e.saturating_sub(pos).div_f32(status.speed()));
                 let outro = known.zip(end).is_some_and(|(t, e)| t.outro(e.saturating_sub(pos)));
                 log::debug!("audio: handing off from generation {current}, {left:?} left (ends {known:?}, in its outro: {outro})");
                 let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
-                fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), waiting: Some((Instant::now(), left)), outro });
+                fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), waiting: Some((Instant::now(), left)), outro, beat: known_scan.map(|s| s.beat) });
                 current = 0;
                 prepared_seek = Prepared::default();
                 status.playing.store(false, Ordering::Relaxed);
@@ -2284,7 +2408,7 @@ fn run(
                     if current != 0 && !player.is_paused() && !player.empty() {
                         fade_out.store(QUICK_FADE_MS, Ordering::Relaxed);
                         let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
-                        fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), waiting: None, outro: false });
+                        fading.push(Fading { player: old, shared: shared.take(), norm: norm.clone(), out: fade_out.clone(), waiting: None, outro: false, beat: None });
                     } else {
                         clear(&mut player, &output);
                     }
@@ -2629,15 +2753,24 @@ fn run(
                     }
                 });
             }
+            let style = CrossfadeStyle::from_bits(status.crossfade_style.load(Ordering::Relaxed));
+            let known_scan = tail_known(&tail);
+            let trigger_fade = if style == CrossfadeStyle::Automix
+                && let Some(d) = length
+            {
+                automix::plan_trigger_lead(crossfade, known_scan.map(|s| s.beat), d)
+            } else {
+                crossfade
+            };
             if !ending_sent
                 && fades
                 && !status.hushed.load(Ordering::Relaxed)
                 && !status.stop_at_end.load(Ordering::Relaxed)
                 // A song with hardly any music before its silence crossfades from its
                 // end, as before.
-                && let Some(end) = music_end(length, tail_known(&tail)).filter(|e| *e > crossfade * 2).or(length)
-                && end > crossfade * 2
-                && pos + crossfade >= end
+                && let Some(end) = music_end(length, known_scan.map(|s| s.tail)).filter(|e| *e > trigger_fade * 2).or(length)
+                && end > trigger_fade * 2
+                && pos + trigger_fade >= end
             {
                 ending_sent = true;
                 let _ = events.send(AudioEvent::Ending { generation: current });
@@ -3038,7 +3171,7 @@ mod tests {
         use std::num::NonZero;
         let ones = || rodio::buffer::SamplesBuffer::new(NonZero::new(1).unwrap(), NonZero::new(8000).unwrap(), vec![1.0; 8100]);
 
-        for (style, expected_at_quarter) in [(CrossfadeStyle::Smooth, 0.15625), (CrossfadeStyle::BassSwap, 0.0)] {
+        for (style, expected_at_quarter) in [(CrossfadeStyle::Smooth, 0.15625), (CrossfadeStyle::BassSwap, 0.0), (CrossfadeStyle::Automix, 0.0)] {
             let status = Arc::new(AudioStatus::default());
             let mut incoming = Meter::new(ones(), status.clone(), 0, Arc::new(AtomicU32::new(0))).with_fade_in(1000, style);
             let mut outgoing = Meter::new(ones(), status, 0, Arc::new(AtomicU32::new(1000 | style as u32)));
@@ -3046,13 +3179,35 @@ mod tests {
                 let a = incoming.next().unwrap();
                 let b = outgoing.next().unwrap();
                 assert!((a + b - 1.0).abs() < 1e-5, "{style:?} at {at}: {a} + {b}");
-                if at == 2000 {
+                if at == 2000 && style != CrossfadeStyle::Automix {
                     assert!((a - expected_at_quarter).abs() < 1e-5, "{style:?}: {a}");
                 }
             }
             assert_eq!(incoming.next(), Some(1.0));
             assert_eq!(outgoing.next(), None);
         }
+    }
+
+    #[test]
+    fn automix_3band_eq_holds_bass_for_middle_swap_and_preserves_bit_flags() {
+        use std::num::NonZero;
+        // 16 kHz stereo: 1.0 DC bass on left, 4 kHz (> 3 kHz high crossover) on right.
+        let frames = (0..16_000).flat_map(|i| [1.0, (i as f32 * std::f32::consts::FRAC_PI_2).sin()]);
+        let signal = rodio::buffer::SamplesBuffer::new(NonZero::new(2).unwrap(), NonZero::new(16_000).unwrap(), frames.collect::<Vec<_>>());
+        let status = Arc::new(AudioStatus::default());
+        let mut inc = Meter::new(signal, status, 0, Arc::new(AtomicU32::new(0))).with_fade_in(1000, CrossfadeStyle::Automix);
+        // At 25% into the fade (4000 stereo frames = 8000 samples): left DC bass stays silent while right 4 kHz highs enter.
+        let sample_l = inc.nth(8000).unwrap();
+        assert!(sample_l.abs() < 1e-4, "bass entered too early: {sample_l}");
+        let mut right_peak = 0.0f32;
+        for _ in 0..8 {
+            let r = inc.next().unwrap();
+            right_peak = right_peak.max(r.abs());
+            let _l = inc.next().unwrap();
+        }
+        assert!(right_peak > 0.08, "highs didn't enter smoothly: peak={right_peak}");
+        assert_eq!(CrossfadeStyle::from_bits(5000 | CrossfadeStyle::Automix as u32), CrossfadeStyle::Automix);
+        assert_eq!(CrossfadeStyle::from_bits(5000 | CrossfadeStyle::Automix as u32 | HOLD), CrossfadeStyle::Automix);
     }
 
     #[test]
@@ -3224,6 +3379,7 @@ mod tests {
             out: Arc::new(AtomicU32::new(0)),
             waiting: Some((Instant::now(), Some(Duration::from_secs(left)))),
             outro,
+            beat: None,
         };
         // (Less a moment: the time since the handoff.)
         let about = |ms: u32| ms - 100..=ms;
@@ -3370,8 +3526,10 @@ mod tests {
         mixer.add(rodio::buffer::SamplesBuffer::new(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap(), samples.clone()));
         let slot = Arc::new(std::sync::Mutex::new(None));
         let (eq, stereo, limiter) = (eq::Eq::new(status.eq.clone(), 48_000, 2), Some(stereo::Stereo::new(status.stereo.clone(), 48_000)), limiter::Limiter::new(status.limit.clone(), 48_000, 2));
+        let ai_sound = ai_sound::AiSound::new(status.ai_sound.clone(), 48_000);
         let reverb = reverb::Reverb::new(status.reverb.clone(), 48_000);
-        let bridge = Bridge { inner: Some(source), slot: slot.clone(), frame: vec![0.0; 2], at: 0, eq, reverb, stereo, limiter };
+        let spatial = Some(spatial::Spatial::new(status.spatial.clone(), 48_000));
+        let bridge = Bridge { inner: Some(source), slot: slot.clone(), frame: vec![0.0; 2], at: 0, eq, ai_sound, reverb, spatial, stereo, limiter };
         let (mut eq, mut limiter) = (eq::Eq::new(status.eq.clone(), 48_000, 2), limiter::Limiter::new(status.limit.clone(), 48_000, 2));
         let want = samples.iter().enumerate().map(|(n, s)| limiter.process(eq.process(*s, n % 2), n % 2));
         assert!(bridge.take(samples.len()).map(f32::to_bits).eq(want.map(f32::to_bits)));

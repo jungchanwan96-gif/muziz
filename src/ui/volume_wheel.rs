@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 //! The mouse wheel over the cover, in Now playing and the mini player, sets the volume, as
 //! over the volume itself.
 //!
@@ -54,14 +55,6 @@ impl Default for VolumeWheel {
 }
 
 impl VolumeWheel {
-    /// A cover drawn at `rect` in `ui`, a disc if `round`: pointed at, the wheel over it
-    /// sets the volume next frame. Not while it's disabled (fading in or out).
-    pub(super) fn cover(&mut self, ui: &egui::Ui, rect: Rect, round: bool) {
-        if ui.is_enabled() && ui.rect_contains_pointer(rect) {
-            self.pointed(rect, round.then(|| (rect.center(), rect.width().min(rect.height()) / 2.0)));
-        }
-    }
-
     /// The same, for a cover whose hit area (`rect`) and disc are already known to be pointed at.
     pub(super) fn pointed(&mut self, rect: Rect, disc: Option<(Pos2, f32)>) {
         self.over = Some(Cover { rect, disc });

@@ -52,7 +52,6 @@ player-nothing-playing = कुछ भी नहीं चल रहा है
 player-full-window = पूर्ण विंडो
 player-more = और अधिक
 player-less = कम
-player-volume-level = वॉल्यूम { $percent }%
 player-speed-pitch-details = { $name } · { $details }
 player-pitch-semitones = { $count ->
     [one] { $pitch } सेमीटोन
@@ -76,7 +75,6 @@ player-next-song = अगला गाना
 player-previous-song = पिछला गाना
 player-added-by = { $name } द्वारा जोड़ा गया
 player-play-next = अगला खेलें
-player-start-radio = रेडियो प्रारंभ करें
 player-go-to-album = एल्बम पर जाएँ
 player-go-to-artist = कलाकार के पास जाएँ
 player-sleep-timer = स्लीप टाइमर

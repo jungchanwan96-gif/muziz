@@ -106,8 +106,6 @@ const SWIPE_LEAD: f64 = 0.1;
 const SWIPE_DURATION: f64 = 1.6;
 const SWIPE_START: (f32, f32) = (-0.2, 1.4);
 const SWIPE_END: (f32, f32) = (-0.1, 1.5);
-const GLOW_RATIO: f64 = 1.2;
-const GLOW_MIN: f64 = 1.2;
 const FADE_OUT: f64 = 0.5;
 const LETTER_WAVE_CREST: f32 = 0.4;
 /// `blyrics-long-word-threshold` (ms → s): held words swell their letters.
@@ -210,9 +208,12 @@ struct Cfg {
     word_rest_scale: f32,
     word_gap: f32,
     word_shadow: Option<[f32; 2]>,
+    #[allow(dead_code)]
     sweep_lead: f64,
     sweep_ratio: f64,
+    #[allow(dead_code)]
     glow_ratio: f64,
+    #[allow(dead_code)]
     glow_min: f64,
     bg_alpha: f32,
     bg_weight: Weight,
@@ -238,7 +239,9 @@ struct Cfg {
     hover_box_line: f32,
     hover_box_pop: Option<[f32; 2]>,
     marker_hover: f32,
+    #[allow(dead_code)]
     glow_ease: Bezier,
+    #[allow(dead_code)]
     glow_fade: f64,
     bg_gap: f32,
     bg_sung: Option<f32>,
@@ -338,7 +341,8 @@ impl Cfg {
             rem,
             active: ink.unwrap_or_else(|| theme::with_alpha(crate::preset::paint(&s.sung_color, accent), s.active_alpha)),
             ink,
-            dim_alpha: s.dim_alpha,
+            // Match Figma's #ffffff80 dimmed base contrast when painting bright white lyrics.
+            dim_alpha: if ink.is_none() && s.sung_color == "white" { s.dim_alpha.max(0.50) } else { s.dim_alpha },
             glow: ink.unwrap_or_else(|| crate::preset::paint(&s.glow_color, accent)),
             glow_rem: s.glow_rem,
             scale: s.rest_scale,
@@ -1641,7 +1645,7 @@ impl View {
         let user = f.now < self.user_until;
 
         // Scroll animations: per line, eased from where it was.
-        self.scrolls.retain(|a| f.now - a.start < 2.0);
+        self.scrolls.retain(|a| f.now - a.start < 3.0);
         animating |= !self.scrolls.is_empty();
         for s in &mut self.shifts {
             s.retain(|a| f.now - a.start < DECO_ENTRY);
@@ -1649,7 +1653,9 @@ impl View {
         }
 
         // ---- paint
-        let painter = ui.painter_at(rect);
+        // Expand horizontal clip slightly so active glow halos never chop at the left/right edges
+        // while keeping `fade_edges` intact vertically along `rect`.
+        let painter = ui.painter_at(rect.expand2(vec2(28.0, 0.0)));
         let origin_y = rect.top() - self.scroll_top + layout.pad_top;
         let x0 = rect.left() + cfg.pad.0;
         let line_w = rect.width() - cfg.pad.0 - cfg.pad.1;
@@ -2034,7 +2040,7 @@ impl View {
                 }
                 if sharp > 0.0 {
                     let opacity = opacity * sharp;
-                    let mut lit = LitState::new(&cfg, st, t, f.now, sung_now || st.selected, b.start);
+                    let mut lit = LitState::new(&cfg, st, t, f.now, sung_now || st.selected, b.start, b.dur);
                     if let Some(c) = f.lyrics.lines[li].agent.as_deref().and_then(|a| a.strip_prefix('v')?.parse::<usize>().ok()).and_then(|n| cfg.agent_glow.get(n.checked_sub(1)?)) {
                         lit.glow = *c;
                     }
@@ -2102,7 +2108,10 @@ impl View {
         // Glows (drop-shadows of the lit text) were queued while painting; draw them under
         // the lit text they belong to by inserting at the recorded positions.
         self.glow.finish(&ctx, &painter, glow_work, atlas, ppp);
-        fade_edges(&ctx, painter.layer_id(), first_shape, rect, cfg.size);
+        let visible = rect.intersect(painter.clip_rect());
+        if visible.is_positive() {
+            fade_edges(&ctx, painter.layer_id(), first_shape, visible, cfg.size, f.own.active_row);
+        }
         self.menu_open = menu_open;
         Out { seek, animating, user_scrolling: user, active_h, copied }
     }
@@ -2258,8 +2267,14 @@ impl Xf {
 /// there. Geometry crossing an edge zone is sliced into thin horizontal bands, each
 /// dimmed by its own height, so the fade is smooth and reaches zero exactly at the edge
 /// (per-vertex alpha alone interpolates across a glyph and leaves a visible cut).
-fn fade_edges(ctx: &egui::Context, layer: egui::LayerId, from: ShapeIdx, rect: Rect, size: f32) {
-    let zone = (size * 1.6).min(rect.height() * 0.15).max(1.0);
+fn fade_edges(ctx: &egui::Context, layer: egui::LayerId, from: ShapeIdx, rect: Rect, size: f32, compact: bool) {
+    let narrow = compact || rect.height() <= 96.0;
+    let rect = if narrow && rect.height() > 6.0 { rect.shrink2(vec2(0.0, 1.5)) } else { rect };
+    let zone = if narrow {
+        (rect.height() * 0.36).min(rect.height() * 0.44).max(1.0)
+    } else {
+        (size * 1.6).min(rect.height() * 0.15).max(1.0)
+    };
     let edge = EdgeFade { rect, zone };
     ctx.graphics_mut(|g| {
         let list = g.entry(layer);
@@ -2397,24 +2412,64 @@ struct LitState {
     /// Exit: wall time since it started, and the song time it happened at.
     exit: Option<(f32, f64)>,
     t: f64,
-    /// When the line starts, song time.
+    /// When the line starts and how long it runs, song time.
     line_start: f64,
+    line_dur: f64,
     fill: Fill,
     /// This line's glow colour.
     glow: Color32,
 }
 
 impl LitState {
-    fn new(cfg: &Cfg, st: LineState, t: f64, now: f64, live: bool, line_start: f64) -> Self {
-        Self { live: live && st.exit.is_none(), exit: st.exit.map(|e| ((now - e) as f32, st.exit_t)), t, line_start, fill: cfg.fill, glow: cfg.glow }
+    fn new(cfg: &Cfg, st: LineState, t: f64, now: f64, live: bool, line_start: f64, line_dur: f64) -> Self {
+        Self { live: live && st.exit.is_none(), exit: st.exit.map(|e| ((now - e) as f32, st.exit_t)), t, line_start, line_dur, fill: cfg.fill, glow: cfg.glow }
     }
 
     fn animating(&self, b: &Block, t: f64) -> bool {
         if self.exit.is_some() {
             return true;
         }
-        self.live && b.words.iter().any(|w| t >= w.start - 0.5 && t < w.start + w.dur.max(0.0) * SWIPE_DURATION + GLOW_MIN.max(w.dur * GLOW_RATIO) + 1.0)
+        if !self.live {
+            return false;
+        }
+        if b.words.iter().any(|w| w.line_synced) {
+            let span = line_sweep_span(&b.words, b.dur);
+            return t >= b.start - 0.1 && t < b.start + span + 0.5;
+        }
+        b.words.iter().any(|w| {
+            let sd = (w.dur.max(0.0) * SWIPE_DURATION).max(0.26);
+            t >= w.start - 0.5 && t < w.start + sd + 0.5
+        })
     }
+}
+
+/// Duration (seconds) over which a line-synced lyric sweeps cleanly left-to-right.
+fn line_sweep_span(words: &[Word], line_dur: f64) -> f64 {
+    let total_w: f32 = words.iter().filter(|w| !w.text.trim().is_empty()).map(|w| w.w).sum::<f32>().max(1.0);
+    if line_dur > 0.25 {
+        (line_dur * 0.90).clamp(0.45, 8.5)
+    } else {
+        (total_w as f64 / 140.0).clamp(0.8, 3.0)
+    }
+}
+
+/// Distributes a line-synced lyric's smooth kara sweep across non-space words proportionally by width.
+fn line_synced_sweep_times(words: &[Word], line_start: f64, line_dur: f64) -> Vec<(f64, f64)> {
+    let span = line_sweep_span(words, line_dur);
+    let total_w: f32 = words.iter().filter(|w| !w.text.trim().is_empty()).map(|w| w.w).sum::<f32>().max(1.0);
+    let mut acc = 0.0f32;
+    words
+        .iter()
+        .map(|w| {
+            if w.text.trim().is_empty() {
+                return (line_start + (acc / total_w) as f64 * span, 0.0);
+            }
+            let start = line_start + (acc / total_w) as f64 * span;
+            acc += w.w;
+            let dur = ((w.w / total_w) as f64 * span).max(0.14);
+            (start, dur)
+        })
+        .collect()
 }
 
 /// What a word looks like this frame.
@@ -2430,47 +2485,57 @@ struct WordLook {
     glow_alpha: f32,
 }
 
+/// Soft gradient feather width (in normalized word units) matching Figma's `via-[82.7%] -> transparent` fade.
+fn figma_feather(w: &Word) -> f32 {
+    let px = (w.font.size * 1.45).max(16.0);
+    (px / w.w.max(w.font.size * 0.45)).clamp(0.45, 2.5)
+}
+
+/// Constant soft white blur radius behind lit lyrics (Figma `blur-[24.85px]` scaled to font size).
+fn figma_glow_radius(w: &Word, cfg: &Cfg) -> f32 {
+    (w.font.size * 0.62).max(cfg.glow_rem * cfg.rem() * 0.9).clamp(6.0, 26.0)
+}
+
+#[cfg(test)]
 fn word_look(w: &Word, lit: &LitState, cfg: &Cfg) -> WordLook {
-    let glow_alpha = if w.long { cfg.long_glow_alpha } else { cfg.glow_alpha };
-    let none = WordLook { opacity: 0.0, start: SWIPE_START.0, end: SWIPE_END.0, glow: 0.0, glow_alpha };
-    let full = |opacity: f32| WordLook { opacity, start: SWIPE_START.1, end: SWIPE_END.1, glow: 0.0, glow_alpha };
+    word_look_timed(w, w.start, w.dur, lit, cfg)
+}
+
+fn word_look_timed(w: &Word, word_start: f64, word_dur: f64, lit: &LitState, cfg: &Cfg) -> WordLook {
+    let glow_alpha = if w.long { cfg.long_glow_alpha } else { cfg.glow_alpha }.max(0.55);
+    let feather = figma_feather(w);
+    let glow_r = figma_glow_radius(w, cfg);
+    let none = WordLook { opacity: 0.0, start: -feather, end: 0.0, glow: 0.0, glow_alpha };
+    let full = |opacity: f32, glow: f32| WordLook { opacity, start: 1.0, end: 1.0 + feather, glow, glow_alpha };
     if let Some((since, exit_t)) = lit.exit {
-        // Words already sung fade back over 0.5 s; the rest were reset.
-        if exit_t < w.start {
+        // Words already sung fade back cleanly with their cached aura; unsung ones stay dim.
+        if exit_t < word_start {
             return none;
         }
         let end = cfg.sung_fade.map_or(0.0, |f| f[0]);
         let p = ((since as f64 - cfg.exit_fade.1).max(0.0) / cfg.exit_fade.0) as f32;
-        let mut look = full(lerp(1.0, end, EASE.at(p)).min(1.0));
-        // The glow running out instead of stopping with the line.
-        if cfg.glow_fade > 0.0 && glow_alpha >= GLOW_INVISIBLE {
-            let gone = (exit_t - w.start) + since as f64;
-            look.glow = glow_radius(gone, (w.dur.max(0.0) * cfg.glow_ratio).max(cfg.glow_min).min(cfg.glow_fade + (exit_t - w.start)), cfg.glow_rem * cfg.rem(), cfg.glow_ease);
-        }
-        return look;
+        return full(lerp(1.0, end, EASE.at(p)).min(1.0), glow_r);
     }
     if !lit.live {
         return none;
     }
-    // The whole line lights at once, whatever its words' timing.
-    let e = lit.t - if lit.fill == Fill::Line { lit.line_start } else { w.start };
+    // The whole line lights when `Fill::Line` is requested; otherwise each syllable/word sweeps smoothly.
+    let e = lit.t - if lit.fill == Fill::Line { lit.line_start } else { word_start };
     if e < 0.0 {
         return none;
     }
-    // `resolveLineGlowSuppression`: a glow colour too faint to see isn't animated at all.
-    let glow_rem = if glow_alpha < GLOW_INVISIBLE { 0.0 } else if w.letters && cfg.wave.glow_rem > 0.0 { cfg.wave.glow_rem * cfg.rem() } else { cfg.glow_rem * cfg.rem() };
     // Sung words settling to their resting alpha.
     let rest = |look: WordLook| match cfg.sung_fade {
-        Some([alpha, secs]) if e > w.dur.max(0.0) => WordLook { opacity: lerp(look.opacity, alpha, EASE.at(((e - w.dur.max(0.0)) / secs.max(0.01) as f64) as f32)), ..look },
+        Some([alpha, secs]) if e > word_dur.max(0.0) => WordLook { opacity: lerp(look.opacity, alpha, EASE.at(((e - word_dur.max(0.0)) / secs.max(0.01) as f64) as f32)), ..look },
         _ => look,
     };
     // Background vocals dimming once they've been sung.
-    let rest = |look: WordLook| match cfg.bg_sung.filter(|_| w.bg && e > w.dur.max(0.0)) {
-        Some(alpha) => WordLook { opacity: lerp(look.opacity, alpha, EASE.at(((e - w.dur.max(0.0)) / 0.3) as f32)), ..rest(look) },
+    let rest = |look: WordLook| match cfg.bg_sung.filter(|_| w.bg && e > word_dur.max(0.0)) {
+        Some(alpha) => WordLook { opacity: lerp(look.opacity, alpha, EASE.at(((e - word_dur.max(0.0)) / 0.3) as f32)), ..rest(look) },
         None => rest(look),
     };
     // Background vocals held back while they're being sung.
-    let rest = |look: WordLook| match cfg.bg_lit.filter(|_| w.bg && e <= w.dur.max(0.0)) {
+    let rest = |look: WordLook| match cfg.bg_lit.filter(|_| w.bg && e <= word_dur.max(0.0)) {
         Some(alpha) => {
             let r = rest(look);
             WordLook { opacity: r.opacity * alpha, ..r }
@@ -2488,40 +2553,28 @@ fn word_look(w: &Word, lit: &LitState, cfg: &Cfg) -> WordLook {
     };
     rest(match lit.fill {
         Fill::Line | Fill::Word => {
-            // Word: a colour flip with a short transition (`data-word-state`);
-            // Line: the line-synced fade.
             let d = if lit.fill == Fill::Word { 0.18 } else { cfg.line_fade };
             let p = EASE.at((e / d) as f32);
-            WordLook { glow: glow_radius(e, cfg.glow_min, glow_rem, cfg.glow_ease), ..full(p) }
-        }
-        Fill::Sweep if w.line_synced => {
-            let p = EASE.at((e / cfg.line_fade) as f32);
-            WordLook { glow: glow_radius(e, cfg.glow_min, glow_rem, cfg.glow_ease), ..full(p) }
+            full(p, glow_r)
         }
         Fill::Sweep => {
-            let d = w.dur.max(0.0);
-            let sd = d * cfg.sweep_ratio;
-            let p = if sd <= 0.0 { 1.0 } else { ((e + d * cfg.sweep_lead) / sd).clamp(0.0, 1.0) as f32 };
+            let d = word_dur.max(0.0);
+            let sd = (d * cfg.sweep_ratio).max(0.26);
+            let p = (e / sd).clamp(0.0, 1.0) as f32;
+            let start = lerp(-feather, 1.0, p);
+            let end = match cfg.sweep_soft {
+                Some(soft) => start + soft.max(feather),
+                None => start + feather,
+            };
             WordLook {
                 opacity: 1.0,
-                start: lerp(SWIPE_START.0, cfg.sweep_end.0, p),
-                end: match cfg.sweep_soft {
-                    Some(soft) => lerp(SWIPE_START.0, cfg.sweep_end.0, p) + soft,
-                    None => lerp(SWIPE_END.0, cfg.sweep_end.1, p),
-                },
-                glow: glow_radius(e, (d * cfg.glow_ratio).max(cfg.glow_min), glow_rem, cfg.glow_ease),
+                start,
+                end,
+                glow: glow_r,
                 glow_alpha,
             }
         }
     })
-}
-
-/// `drop-shadow` radius: 0.8rem → 0 with `ease`, then gone.
-fn glow_radius(e: f64, dur: f64, from: f32, ease: Bezier) -> f32 {
-    if e < 0.0 || e >= dur {
-        return 0.0;
-    }
-    from * (1.0 - ease.at((e / dur) as f32))
 }
 
 /// A word's bump lasts this long.
@@ -2813,8 +2866,10 @@ fn paint_words(
             words.iter().filter(|w| !w.line_synced && !w.bg && (w.pos.y - row).abs() <= 0.5).map(|w| w.start).fold(f64::INFINITY, f64::min)
         })
         .filter(|start| start.is_finite());
+    let line_timings = words.iter().any(|w| w.line_synced && lit.fill == Fill::Sweep).then(|| line_synced_sweep_times(words, lit.line_start, lit.line_dur));
     for (wi, (w, (quads, wob))) in words.iter().zip(per_word).enumerate() {
-        let look = word_look(w, lit, cfg);
+        let (eff_start, eff_dur) = line_timings.as_ref().filter(|_| w.line_synced).and_then(|v| v.get(wi)).copied().unwrap_or((w.start, w.dur));
+        let look = word_look_timed(w, eff_start, eff_dur, lit, cfg);
         // The pill's background vocals stay on the dim layer for the line's whole life.
         // Gating only the sung rows left them briefly lit while their line exited, which
         // showed up as a flash as the row scrolled up.
@@ -3105,7 +3160,7 @@ impl Glow {
                 let (slot, rect) = match self.textures.remove(&j.key) {
                     // The same picture, wherever the word has moved to.
                     Some((s, _)) if s.source == source => {
-                        let pad = ((j.radius * 0.5 * ppp).max(0.3) * 3.0).ceil() + 2.0;
+                        let pad = glow_pad(j.radius, ppp);
                         let rect = Rect::from_min_size(bounds.min - Vec2::splat(pad / ppp), vec2(s.used[0] as f32, s.used[1] as f32) / ppp);
                         (s, rect)
                     }
@@ -3274,12 +3329,24 @@ fn glyph_blank(a: &Coverage, uv: Rect) -> bool {
     true
 }
 
+#[inline]
+fn glow_pad(radius: f32, ppp: f32) -> f32 {
+    let sigma = (radius * 0.5 * ppp).max(0.3);
+    (sigma * 4.4).ceil() + 4.0
+}
+
+#[inline]
+fn smooth_rim(d: f32, rim: f32) -> f32 {
+    let t = (d / rim.max(1.0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// The lit glyph pixels (coverage × gradient) blurred: CSS `drop-shadow(0 0 r color)`
 /// is a Gaussian with σ = r / 2 of the element's alpha, drawn under it. `ppp`: bitmap
 /// pixels per unit of the quads' coordinates.
 fn rasterize_glow(atlas: &Coverage, j: &GlowJob, ppp: f32, scratch: &mut Vec<f32>) -> Option<(ColorImage, Rect)> {
     let sigma = (j.radius * 0.5 * ppp).max(0.3);
-    let pad = (sigma * 3.0).ceil() + 2.0;
+    let pad = glow_pad(j.radius, ppp);
     let bounds = j.quads.iter().map(|q| q.0).chain(j.pills.iter().map(|p| p.0)).fold(Rect::NOTHING, |a, r| a.union(r));
     if !bounds.is_positive() {
         return None;
@@ -3340,13 +3407,23 @@ fn rasterize_glow(atlas: &Coverage, j: &GlowJob, ppp: f32, scratch: &mut Vec<f32
         }
     }
     gaussian(scratch, w, h, sigma);
-    let pixels = scratch
-        .iter()
-        .map(|v| {
-            let a = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-            Color32::from_rgba_premultiplied(a, a, a, a)
-        })
-        .collect();
+    // Feather the outer rim to exact zero inside the outermost texel ring so no GPU
+    // quad boundary or faint box halo is ever visible around lit words or lines.
+    let rim = (pad * 0.36).max(3.0);
+    let mut pixels = Vec::with_capacity(w * h);
+    for y in 0..h {
+        let edge_y = y == 0 || y + 1 == h;
+        let dy = y.min(h - 1 - y) as f32;
+        let fy = if edge_y { 0.0 } else { smooth_rim(dy, rim) };
+        let row = &scratch[y * w..(y + 1) * w];
+        for (x, &v) in row.iter().enumerate() {
+            let edge_x = x == 0 || x + 1 == w;
+            let dx = x.min(w - 1 - x) as f32;
+            let fx = if edge_x { 0.0 } else { smooth_rim(dx, rim) };
+            let a = (v.clamp(0.0, 1.0) * fx * fy * 255.0).round() as u8;
+            pixels.push(Color32::from_rgba_premultiplied(a, a, a, a));
+        }
+    }
     let img = ColorImage { size: [w, h], source_size: vec2(w as f32, h as f32), pixels };
     Some((img, Rect::from_min_size(origin, vec2(w as f32, h as f32) / ppp)))
 }
@@ -4232,6 +4309,70 @@ mod tests {
     }
 
     #[test]
+    fn figma_kara_sweep_brightens_gradually_with_persistent_glow() {
+        let style = crate::preset::get(crate::preset::DEFAULT_ID).lyrics.clone();
+        let cfg = Cfg::new(&style, Color32::WHITE, 800.0, 1000.0, 800.0, false, Own::default(), false);
+        assert!(cfg.dim_alpha >= 0.49);
+        let word = Word {
+            text: "Lorem".into(),
+            start: 1.0,
+            dur: 0.8,
+            w: 110.0,
+            h: 40.0,
+            font: FontId::proportional(32.0),
+            pos: Pos2::ZERO,
+            group: 0,
+            bg: false,
+            line_synced: false,
+            long: false,
+            letters: false,
+            rtl: false,
+            spacing: 0.0,
+        };
+        let mut lit = LitState { live: true, exit: None, t: 0.9, line_start: 1.0, line_dur: 3.0, fill: Fill::Sweep, glow: Color32::WHITE };
+        let before = word_look(&word, &lit, &cfg);
+        assert_eq!(before.opacity, 0.0);
+
+        lit.t = 1.0;
+        let at_start = word_look(&word, &lit, &cfg);
+        assert_eq!(at_start.end, 0.0);
+        assert!(at_start.glow > 0.0);
+
+        lit.t = 1.5;
+        let mid = word_look(&word, &lit, &cfg);
+        assert!(mid.end - mid.start >= 0.45);
+        assert!(mid.glow > 0.0);
+
+        lit.t = 3.5;
+        let lit_done = word_look(&word, &lit, &cfg);
+        assert!(lit_done.start >= 1.0 && lit_done.glow > 0.0);
+    }
+
+    #[test]
+    fn line_synced_sweep_distributes_across_words() {
+        let mk = |text: &str, w: f32| Word {
+            text: text.into(),
+            start: 1.0,
+            dur: 0.0,
+            w,
+            h: 40.0,
+            font: FontId::proportional(32.0),
+            pos: Pos2::ZERO,
+            group: 0,
+            bg: false,
+            line_synced: true,
+            long: false,
+            letters: false,
+            rtl: false,
+            spacing: 0.0,
+        };
+        let words = vec![mk("Lorem", 100.0), mk(" ", 10.0), mk("ipsum", 100.0)];
+        let times = line_synced_sweep_times(&words, 1.0, 2.0);
+        assert!((times[0].0 - 1.0).abs() < 1e-6);
+        assert!(times[2].0 > times[0].0 + 0.5 && times[2].1 > 0.5);
+    }
+
+    #[test]
     fn letter_waves_crest_when_lit() {
         // A 1 s word with 4 letters: the last letter starts later than the first.
         let w = letter_waves(4, 1.0, 0.9);
@@ -4283,5 +4424,34 @@ mod tests {
         assert!(p.len() > 20);
         assert!(point_in_polygon(p, pos2(10.0, 17.0)));
         assert!(!point_in_polygon(p, pos2(2.0, 2.0)));
+    }
+
+    #[test]
+    fn glow_raster_edge_ring_is_completely_transparent() {
+        let atlas = Coverage { size: [8, 8], alpha: vec![255; 64] };
+        let word = Rect::from_min_size(pos2(20.0, 20.0), vec2(24.0, 24.0));
+        let job = GlowJob {
+            key: (0, 0, 0, 0),
+            quads: vec![(word, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), 0, 1, 1.0)],
+            word,
+            look: WordLook { opacity: 1.0, start: 2.0, end: 3.0, glow: 24.0, glow_alpha: 0.85 },
+            by_letter: false,
+            rtl: false,
+            radius: 24.0,
+            pills: Vec::new(),
+            color: Color32::WHITE,
+            layer: ShapeIdx(0),
+        };
+        let mut scratch = Vec::new();
+        let (img, _) = rasterize_glow(&atlas, &job, 2.0, &mut scratch).unwrap();
+        let [w, h] = img.size;
+        for x in 0..w {
+            assert_eq!(img.pixels[x], Color32::TRANSPARENT);
+            assert_eq!(img.pixels[(h - 1) * w + x], Color32::TRANSPARENT);
+        }
+        for y in 0..h {
+            assert_eq!(img.pixels[y * w], Color32::TRANSPARENT);
+            assert_eq!(img.pixels[y * w + (w - 1)], Color32::TRANSPARENT);
+        }
     }
 }

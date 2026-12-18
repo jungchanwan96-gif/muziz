@@ -95,7 +95,7 @@
     "row_look": { "height": 64, "radius": 6, "hover": 0.1, "current": 0.1, "current_bar": 4, "hover_scale": 1.02 },
     "card_look": { "image_zoom": 0.04, "image_dim": 0.5, "play_color": "#ffffff", "play_glyph_color": "#000000" },
     "controls": { "button_fill": 0.05, "button_hover": 0.05, "press_fill": 0.3, "shadow": [3, 7, 0.1], "play_hover_scale": 1.1, "spring": true },
-    "text_dim": "#bcbcbc",
+    "text_dim": "#ffffff99",
     "search_radius": 6,
     "search_alpha": 0.1,
     "header_gradient": [0, 1],

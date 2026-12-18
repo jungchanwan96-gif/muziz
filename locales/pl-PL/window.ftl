@@ -1,7 +1,5 @@
 ### App interface.
 
-window-update-ready = Aktualizacja gotowa
-
 ui-off = Wył.
 ui-none = Brak
 ui-normal = Normalny
@@ -23,27 +21,7 @@ window-restore = Przywróć
 window-tray-hide = Ukryj YT Music
 window-tray-show = Pokaż YT Music
 window-quit = Zakończ
-window-update-available = Dostępna aktualizacja
-window-release-available = Wydano ytm-rs { $version }
-window-update-to = Uruchom ponownie, aby zaktualizować do ytm-rs { $version }
-window-release-notes-github = Pełne informacje o wydaniu na GitHubie
-window-current-version = Aktualnie używana wersja.
-window-loading-notes = Wczytywanie informacji o wydaniu…
-window-later = Później
-window-updated = Zaktualizowano do { $version }
-window-what-changed = Oto zmiany.
 # Last in the card shown after updating, for the changes it leaves out.
-window-more-changes = { $count ->
-    [one] + { $count } kolejna zmiana
-    [few] + { $count } kolejne zmiany
-    [many] + { $count } kolejnych zmian
-   *[other] + { $count } kolejnej zmiany
-}
-window-dismiss = Zamknij
-window-all-notes = Zobacz wszystkie informacje
-window-got-it = Rozumiem
-window-installed-when-closed = Wersja { $version } jest gotowa. Zainstaluje się po zamknięciu aplikacji.
-window-notes-status = Używasz wersji { $version }. { $step }
 window-package-instructions = Pobierz nowy pakiet i zainstaluj go poleceniem sudo pacman -U.
 window-package-download = Pobierz i otwórz nowy plik .deb, aby go zainstalować.
 window-package-rpm = Pobierz nowy pakiet .rpm i zainstaluj go nad tym, używając sudo dnf install w Fedorze lub sudo zypper install --oldpackage --allow-unsigned-rpm w openSUSE.

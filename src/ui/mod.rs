@@ -12,19 +12,24 @@ mod bar_swipe;
 mod collections;
 mod colorpick;
 mod comments;
+mod delete_icon;
 mod related;
 mod dev;
 mod dialogs;
+mod explore_cards;
 mod find;
 mod hotkeys;
 mod integrations;
 mod jam;
 mod karaoke;
 mod lists;
+mod dissolve;
+mod fly_player;
+mod heart_fx;
 mod lyric_prefs;
+mod mascot;
 mod mini;
 mod notes;
-mod presence;
 mod nowplaying;
 mod offline_playlists;
 mod pace;
@@ -40,9 +45,14 @@ mod row_drag;
 mod saved;
 mod settings_file;
 mod seek_wheel;
+mod shazam_icon;
+mod spatial_icon;
+mod svg_icon;
 mod shell;
 mod shuffle;
 mod titlebar;
+mod shelf3d;
+mod turntable;
 mod volume_wheel;
 pub use titlebar::{custom as custom_titlebar, init as init_titlebar, inset as titlebar_inset, set_hwnd as set_titlebar_hwnd};
 #[cfg(target_os = "macos")]
@@ -51,6 +61,7 @@ mod transfer;
 mod recognize;
 mod undo;
 mod vector;
+mod vinyl;
 mod wheel;
 mod widgets;
 
@@ -78,6 +89,10 @@ use shuffle::{shuffle, shuffle_to_play};
 use dev::{dev_screenshot, dev_var};
 use dialogs::text_field;
 pub use queue::Repeat;
+
+/// Maximum number of recent search queries saved locally and shown when the search box is empty.
+const MAX_RECENT_SEARCHES: usize = 5;
+const LOCAL_FORGET_PREFIX: &str = "local:";
 
 #[derive(Clone, PartialEq, Hash, Debug)]
 pub enum Page {
@@ -254,8 +269,10 @@ pub enum Action {
     OpenLink(Link, bool),
     PlayNext(Track),
     Enqueue(Track),
+    #[allow(dead_code)]
     Radio(Track),
     /// An album's, playlist's or artist's own mix: its first song, then the mix.
+    #[allow(dead_code)]
     Mix(Track, String),
     /// Its length and credits, in a dialog.
     SongInfo(Track),
@@ -339,6 +356,8 @@ pub enum Action {
     OpenNowPlaying(bool),
     /// Into the mini player (true) or back to the full window.
     Mini(bool),
+    /// Leave the mini player (if active) and open full-screen video.
+    VideoFullscreen,
     /// Play/pause what's already loaded (a card's button on the playing item).
     TogglePlay,
     /// A song chosen on the search page as the Spotify transfer's match.
@@ -486,6 +505,8 @@ pub struct App {
     media: Option<Media>,
     /// Keeps the computer awake while playing.
     awake: Option<crate::awake::Awake>,
+    /// Monitors external desktop audio streams and enforces exclusive playback.
+    audio_focus: Option<crate::audio_focus::AudioFocus>,
     discord: Option<crate::discord::Discord>,
     discord_enabled: bool,
     /// Last state sent to Discord, to send only real changes.
@@ -592,6 +613,10 @@ pub struct App {
     /// How long until the check after that, doubling each time up to [`ONLINE_WAIT_MOST`].
     online_wait: f64,
     search_text: String,
+    /// Up to `MAX_RECENT_SEARCHES` latest queries searched in the app (most recent first).
+    recent_searches: Vec<String>,
+    /// Queries removed during this session so delayed server suggestions don't restore them.
+    dismissed_recent: HashSet<String>,
     /// What was typed, the search terms for it, and the songs, artists and albums it
     /// most likely means.
     suggestions: (String, Vec<crate::ytm::Suggestion>, Vec<Card>),
@@ -610,10 +635,17 @@ pub struct App {
     home_loading: bool,
     /// The Home last asked for is a mood's, not the plain feed (kept for the next launch).
     home_mood: bool,
+    home_fetched_at: Option<std::time::Instant>,
     explore: Option<Explore>,
+    explore_fetched_at: Option<std::time::Instant>,
+    explore_prefetched: bool,
     /// The Moods & genres category last opened.
     mood: Option<crate::ytm::MoodPage>,
+    mood_fetched_at: Option<std::time::Instant>,
+    mood_cache: Vec<(String, std::time::Instant, crate::ytm::MoodPage)>,
     search: Option<SearchResults>,
+    search_fetched_at: Option<std::time::Instant>,
+    search_cache: Vec<(String, std::time::Instant, SearchResults)>,
     /// The search tab picked (YT Music, Library, Uploads) and the search it was picked on:
     /// another search starts on YT Music.
     search_scope: (String, Scope),
@@ -628,13 +660,30 @@ pub struct App {
     /// Playlists a sort was asked of, until they load in that order (or it fails).
     sorting: HashMap<String, lists::SortWait>,
     artist: Option<ArtistPage>,
+    artist_fetched_at: Option<std::time::Instant>,
+    artist_cache: Vec<(String, std::time::Instant, ArtistPage)>,
     /// Subscribes and unsubscribes: the one under way, and what they settled.
     subscriptions: actions::Subscriptions,
+    /// Optimistic Save-to-Library / Remove-from-Library overrides shielding against stale server reloads.
+    library_saves: actions::LibrarySaves,
+    /// Interactive Mochi Neon mascot perched on the floating player dock.
+    mascot: mascot::MascotState,
+    /// Liner-style YouTube integration preferences (persisted).
+    yt_play_through_account: bool,
+    yt_ask_sign_in: bool,
+    yt_sync_library: bool,
+    yt_sign_out_with_app: bool,
+    /// Albums/playlists from non-YTM sources (Apple Music, Spotify, Deezer, SoundCloud, Zing MP3)
+    /// saved locally so they persist in Library & Sidebar across restarts.
+    saved_external: Vec<Card>,
     library: Option<Library>,
+    library_fetched_at: Option<std::time::Instant>,
     /// When the library was last requested; the sidebar spinner gives up after a while.
     library_requested: std::time::Instant,
     history: Option<Vec<Track>>,
+    history_fetched_at: Option<std::time::Instant>,
     uploads: Option<Vec<Track>>,
+    uploads_fetched_at: Option<std::time::Instant>,
     /// Library › Downloads, read from the download index when the tab opens.
     downloads: Option<Vec<Track>>,
     /// How many of this session's saves `downloads` has (`downloads::saved_since`).
@@ -702,6 +751,8 @@ pub struct App {
     left_lists: resume::Lists,
     /// The track playing, once it has started, for where it's left to be noted when another starts.
     left_from: Option<String>,
+    /// Track corresponding to `left_from`, so `TasteProfile` attributes listens/skips accurately.
+    last_played_track: Option<Track>,
     /// The track about to start was picked (clicked, a list played, one jumped to in the
     /// queue), rather than come to by Next, the queue running on or radio: only then
     /// does a long one pick up where it was left.
@@ -730,6 +781,8 @@ pub struct App {
     skip_silence: bool,
     /// Music keeps the screen on and unlocked too, not only a video.
     keep_screen_on: bool,
+    /// Stop external audio sources when Muziz plays, and pause Muziz when another app plays audio.
+    exclusive_audio: bool,
     high_quality: bool,
     backup_stream: bool,
     /// Settings › Playback › Find speakers on your network, which network speakers need.
@@ -816,6 +869,7 @@ pub struct App {
     /// `art_key`'s song got no cover: asked again next time, in case it was the network.
     art_uncovered: bool,
     art_changed: f64,
+    cover_flip: CoverFlip,
     art_brightness: f32,
     accent: Color32,
     /// Selected theme (see `preset.rs`).
@@ -859,6 +913,8 @@ pub struct App {
     seek_knob_always: bool,
     /// Center the search box in the top bar when there is room.
     centered_search_bar: bool,
+    /// Show the interactive Mochi Neon mascot perched on top of the player bar (Settings › Appearance).
+    mascot_enabled: bool,
     /// The time left in place of the song's length beside a running time (click the time).
     time_left: bool,
     /// Skip the parts of music videos SponsorBlock marks as not music.
@@ -871,12 +927,18 @@ pub struct App {
     crossfade_style: crate::audio::CrossfadeStyle,
     /// Also crossfade when skipping or picking a song.
     crossfade_skips: bool,
-    /// The equalizer: whether it's on, its bands (dB) and whether it keeps clear of clipping.
+    /// The equalizer: whether it's on, its bands (dB), anti-clipping, and saved Liner-style presets.
     eq_on: bool,
     eq_gains: crate::audio::eq::Gains,
     eq_no_clip: bool,
+    eq_custom_presets: Vec<crate::audio::eq::CustomPreset>,
+    eq_tab: crate::audio::eq::PresetCategory,
+    eq_new_preset_name: String,
     /// Crossfeed, mono and balance.
     stereo: crate::audio::stereo::Settings,
+    /// Real-time Spatial Audio (Mid/Side + Haas + Binaural HRTF + Early Reflections).
+    spatial: crate::audio::spatial::Settings,
+    ai_sound: crate::audio::ai_sound::Settings,
     /// Playback speed: whether it's on (saved, and it puts a button in the player bar),
     /// and the speed (not saved: 1× each launch).
     tempo_on: bool,
@@ -946,6 +1008,8 @@ pub struct App {
     fullscreen: bool,
     /// Full screen is the video alone, its controls showing while the pointer moves.
     video_full: bool,
+    /// Enter full-screen video as soon as leaving mini player finishes settling.
+    pending_video_fullscreen: bool,
     /// The mini player: the window shrunk to a strip.
     mini: mini::Mini,
     /// Every source's lyrics for the current song (by video ID).
@@ -964,6 +1028,7 @@ pub struct App {
     full_rate_frame: bool,
     lyric_prefs: lyric_prefs::Prefs,
     lyric_view: karaoke::View,
+    video_lyric_view: karaoke::View,
     lyric_clock: lyric_prefs::Clock,
     /// Rotation of a "record" cover (radians); advances only while playing.
     record_angle: f64,
@@ -987,24 +1052,8 @@ pub struct App {
     /// What the toast up now can undo.
     undo: Option<undo::Undo>,
 
-    // updates
-    updater: Option<crate::update::Updater>,
     /// The cache Settings › Storage measures and clears.
     storage: crate::cache::Storage,
-    auto_update: bool,
-    /// Updates from the nightly channel rather than stable.
-    update_nightly: bool,
-    /// When the last automatic update check ran (app time, s).
-    update_checked: Option<f64>,
-    update_announced: bool,
-    /// The last version a packaged copy said was out, so it says so once per version.
-    update_seen: Option<String>,
-    /// Release notes dialog (update ready, or "See all notes").
-    notes_dialog: Option<notes::NotesDialog>,
-    /// Version whose "Updated to" card is showing, on the first launch after an update.
-    whats_new: Option<String>,
-    /// The user picked "Restart to update": install on exit, then relaunch.
-    restart_for_update: bool,
     /// Settings › Network: the saved proxy setting (`proxy::active()` is this run's),
     /// the mode picked on the page, the custom address being typed, its error, and
     /// the last connection test (`Some(None)` while one runs).
@@ -1032,6 +1081,7 @@ pub struct App {
     /// (Windows and macOS: on Linux a click always opens the icon's menu).
     tray_click_plays: bool,
     /// When a tray click that plays or pauses came, while it may still turn out a double-click.
+    #[allow(dead_code)]
     tray_click: Option<std::time::Instant>,
     /// Linux, Wayland session: an X11 window from the next start, so the mini player can
     /// stay above other windows.
@@ -1055,9 +1105,11 @@ pub struct App {
     /// The playback generation last looked at for a notification, and its song.
     notified: Option<(u64, String)>,
     /// The tray icon couldn't be made (e.g. no GTK): don't try again, × quits.
+    #[allow(dead_code)]
     tray_failed: bool,
     /// Why the tray can't work on this system (`tray::Unsupported`), shown under the
     /// setting, which turned itself off.
+    #[allow(dead_code)]
     tray_error: Option<String>,
     /// × has hidden the window behind the tray icon.
     in_tray: bool,
@@ -1103,16 +1155,16 @@ fn parse_gains(s: &str) -> Option<crate::audio::eq::Gains> {
 }
 
 impl App {
-    /// Keep the audio thread's spectrum work tied to the one surface that shows it: now
-    /// playing's visualizer. The playing row's bars are drawn without it.
+    /// Keep the audio thread's spectrum work tied to the surfaces that show it: now
+    /// playing's visualizer and the mini player pill/card waveform.
     fn sync_spectrum(&mut self) {
+        let mini_waveform = self.mini.pill_showing();
         let running = !self.window_hidden
-            && !self.mini.busy()
             && self.playing()
-            && self.np_open
             && self.current().is_some()
-            && self.visualizer
-            && self.shown_video().is_none();
+            && (self.mascot_enabled
+                || mini_waveform
+                || (!self.mini.busy() && self.np_open && self.visualizer && self.shown_video().is_none()));
         if running != self.spectrum_running || self.visualizer != self.spectrum_setting {
             self.audio.set_spectrum(running);
             self.spectrum_running = running;
@@ -1186,12 +1238,21 @@ impl App {
             crate::transfer::Transfer::new(backend.data_dir(), Arc::new(move || b.wake()))
         };
         let hotkeys = hotkeys::State::new(backend.data_dir());
+        let focus_wake = backend.clone();
+        let focus_suppress = media.as_ref().map(|m| m.suppress_pause_flag()).unwrap_or_default();
+        let exclusive_audio = get("exclusive_audio").is_none_or(|v| v == "1");
+        let audio_focus = if cfg!(test) {
+            None
+        } else {
+            crate::audio_focus::AudioFocus::spawn(move || focus_wake.wake(), audio.clone(), exclusive_audio, focus_suppress)
+        };
         let mut app = Self {
             backend,
             audio,
             ch,
             media,
             awake: crate::awake::Awake::spawn(),
+            audio_focus,
             discord: discord_enabled.then(crate::discord::Discord::spawn).flatten(),
             discord_enabled,
             discord_sent: None,
@@ -1249,6 +1310,12 @@ impl App {
             online_check: None,
             online_wait: ONLINE_WAIT_FIRST,
             search_text: String::new(),
+            recent_searches: {
+                let mut list: Vec<String> = get("recent_searches").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+                list.truncate(MAX_RECENT_SEARCHES);
+                list
+            },
+            dismissed_recent: HashSet::new(),
             suggestions: Default::default(),
             suggest_sel: None,
             suggest_round: 0,
@@ -1256,20 +1323,39 @@ impl App {
             suggest_due: None,
             home: None,
             home_loading: true,
+            home_fetched_at: None,
             explore: None,
+            explore_fetched_at: None,
+            explore_prefetched: false,
             mood: None,
+            mood_fetched_at: None,
+            mood_cache: Vec::new(),
             search: None,
+            search_fetched_at: None,
+            search_cache: Vec::new(),
             search_scope: Default::default(),
             scoped: Vec::new(),
             search_all: None,
             lists: Lists::default(),
             sorting: HashMap::new(),
             artist: None,
+            artist_fetched_at: None,
+            artist_cache: Vec::new(),
             subscriptions: actions::Subscriptions::default(),
+            library_saves: actions::LibrarySaves::default(),
+            mascot: mascot::MascotState::new(get("mascot_auto_idle").is_none_or(|v| v != "0")),
+            yt_play_through_account: get("yt_play_through_account").is_none_or(|v| v != "0"),
+            yt_ask_sign_in: get("yt_ask_sign_in").is_none_or(|v| v != "0"),
+            yt_sync_library: get("yt_sync_library").is_none_or(|v| v != "0"),
+            yt_sign_out_with_app: get("yt_sign_out_with_app").is_some_and(|v| v == "1"),
+            saved_external: get("saved_external_library").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             library: None,
+            library_fetched_at: None,
             library_requested: std::time::Instant::now(),
             history: None,
+            history_fetched_at: None,
             uploads: None,
+            uploads_fetched_at: None,
             downloads: None,
             downloads_seen: 0,
             offline_playlists,
@@ -1306,6 +1392,7 @@ impl App {
             resume: get("resume_points").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             left_lists: get("playlist_left_at").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default(),
             left_from: None,
+            last_played_track: None,
             picked: false,
             queue: Queue::new(match get("repeat").as_deref() {
                 Some("all") => Repeat::All,
@@ -1325,6 +1412,7 @@ impl App {
             pause_fade: get("pause_fade").is_none_or(|v| v == "1"),
             skip_silence: get("skip_silence").is_some_and(|v| v == "1"),
             keep_screen_on: get("keep_screen_on").is_some_and(|v| v == "1"),
+            exclusive_audio,
             high_quality: get("high_quality").is_none_or(|v| v == "1"),
             backup_stream,
             local_network: get("local_network").is_some_and(|v| v == "1"),
@@ -1357,16 +1445,8 @@ impl App {
             destination_name: get("output_device_name").unwrap_or_default(),
             output_devices: Vec::new(),
             language,
-            updater: None,
             storage: Default::default(),
-            auto_update: get("auto_update").is_none_or(|v| v == "1"),
-            update_nightly: crate::update::launch_nightly(
-                get("update_channel").as_deref(),
-                get("last_version").as_deref(),
-                &crate::update::build_version(),
-                crate::update::flatpak(),
-            ),
-            close_to_tray: get("close_to_tray").is_some_and(|v| v == "1"),
+            close_to_tray: false,
             autostart: crate::autostart::Start::from_key(&get("autostart").unwrap_or_default()),
             autostart_error: None,
             start_hidden: Some(crate::autostart::Start::from_key(&get("autostart").unwrap_or_default()))
@@ -1378,9 +1458,9 @@ impl App {
             disable_rtss,
             app_icon,
             tray: None,
-            window_title: "YT Music".to_owned(),
+            window_title: "Muziz".to_owned(),
             song_notifications: get("song_notifications").is_some_and(|v| v == "1"),
-            media_controls: get("media_controls").is_none_or(|v| v == "1"),
+            media_controls: get("media_controls").is_none_or(|v| v == "1") || get("lockscreen_now_playing_v1").is_none(),
             notifier: None,
             notified: None,
             tray_failed: false,
@@ -1393,18 +1473,6 @@ impl App {
             trim: Trim::No,
             good_window: get("window"),
             sidebar_collapsed: get("sidebar_collapsed").is_some_and(|v| v == "1"),
-            update_checked: None,
-            update_announced: false,
-            update_seen: get("update_seen"),
-            notes_dialog: None,
-            // First launch of a newer version than last time: show what changed.
-            // YTM_WHATS_NEW=1 shows the card for this version regardless.
-            whats_new: {
-                let current = crate::update::current_version();
-                let last = get("last_version");
-                (std::env::var_os("YTM_WHATS_NEW").is_some() || last.is_some_and(|v| crate::update::newer(&current, &v))).then_some(current)
-            },
-            restart_for_update: false,
             proxy_saved: crate::proxy::active().clone(),
             proxy_mode: crate::proxy::active().clone(),
             proxy_url: match crate::proxy::active() {
@@ -1428,11 +1496,11 @@ impl App {
             art_key: None,
             art_uncovered: false,
             art_changed: -10.0,
+            cover_flip: CoverFlip::default(),
             art_brightness: 0.0,
             accent: theme::RED,
-            // Dev hook: YTM_THEME=<preset id> tries a theme without saving it.
-            // The old "Classic theme" switch is the Classic theme now.
-            theme_id: std::env::var("YTM_THEME").ok().or_else(|| get("default_theme").filter(|v| v == "1").map(|_| "classic".to_owned())).or_else(|| get("theme")).unwrap_or_else(|| crate::preset::DEFAULT_ID.to_owned()),
+            // Locked default theme: Dynamic Background (`dynamic-background`).
+            theme_id: "dynamic-background".to_owned(),
             chrome_applied: None,
             // Dev hook: YTM_APPEARANCE=light|dark|system tries a mode without saving it.
             appearance: theme::Appearance::from_key(&dev_var("YTM_APPEARANCE").map(str::to_owned).or_else(|| get("appearance")).unwrap_or_default()),
@@ -1455,6 +1523,7 @@ impl App {
             rubber_band: get("rubber_band").is_none_or(|v| v == "1"),
             seek_knob_always: get("seek_knob_always").is_some_and(|v| v == "1"),
             centered_search_bar: get("centered_search_bar").is_some_and(|v| v == "1"),
+            mascot_enabled: get("mascot_enabled").is_none_or(|v| v != "0"),
             time_left: get("time_left").is_some_and(|v| v == "1"),
             sponsorblock: get("sponsorblock").is_some_and(|v| v == "1"),
             gapless: get("gapless").is_none_or(|v| v == "1"),
@@ -1467,10 +1536,31 @@ impl App {
             eq_on: get("eq").is_some_and(|v| v == "1"),
             eq_gains: get("eq_gains").and_then(|v| parse_gains(&v)).unwrap_or_default(),
             eq_no_clip: get("eq_no_clip").is_none_or(|v| v == "1"),
+            eq_custom_presets: get("eq_custom_presets")
+                .and_then(|v| serde_json::from_str::<Vec<crate::audio::eq::CustomPreset>>(&v).ok())
+                .map(|mut v| {
+                    v.truncate(crate::audio::eq::MAX_CUSTOM_PRESETS);
+                    v
+                })
+                .unwrap_or_default(),
+            eq_tab: crate::audio::eq::PresetCategory::Enhance,
+            eq_new_preset_name: String::new(),
             stereo: crate::audio::stereo::Settings {
                 crossfeed: get("crossfeed").map(|v| crate::audio::stereo::Crossfeed::from_key(&v)).unwrap_or_default(),
                 mono: get("mono").is_some_and(|v| v == "1"),
                 balance: get("balance").and_then(|v| v.parse::<i8>().ok()).unwrap_or(0).clamp(-100, 100),
+            },
+            spatial: crate::audio::spatial::Settings {
+                enabled: get("spatial_audio").is_some_and(|v| v == "1"),
+                mode: get("spatial_mode").as_deref().map(crate::audio::spatial::SpatialMode::from_key).unwrap_or_default(),
+            },
+            ai_sound: crate::audio::ai_sound::Settings {
+                enabled: get("ai_sound").is_some_and(|v| v == "1"),
+                intensity: get("ai_sound_intensity")
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .map(|v| v.clamp(0.0, 1.0))
+                    .unwrap_or(crate::audio::ai_sound::DEFAULT_INTENSITY),
+                mode: get("ai_sound_mode").as_deref().map(crate::audio::ai_sound::AiSoundMode::from_key).unwrap_or_default(),
             },
             tempo_on: get("tempo").is_some_and(|v| v == "1"),
             speed: 1.0,
@@ -1509,6 +1599,7 @@ impl App {
             // Dev hook: the full screen layout, leaving the window where it is.
             fullscreen: dev_var("YTM_FAKE_FULLSCREEN").is_some(),
             video_full: false,
+            pending_video_fullscreen: false,
             mini: mini::Mini::load(get),
             lyrics: None,
             lyrics_extras: None,
@@ -1525,6 +1616,7 @@ impl App {
                 p
             },
             lyric_view: Default::default(),
+            video_lyric_view: Default::default(),
             lyric_clock: Default::default(),
             record_angle: 0.0,
             logged_in,
@@ -1639,6 +1731,16 @@ impl App {
             app.account_avatar = c.avatar;
             app.sidebar_cache = Some(c.playlists).filter(|p| !p.is_empty());
         }
+        // Populate the external saved index and ensure startup sidebar includes saved external albums/playlists.
+        app.sync_saved_external_index();
+        if !app.saved_external.is_empty() {
+            let cache = app.sidebar_cache.get_or_insert_with(Vec::new);
+            for c in &app.saved_external {
+                if !cache.iter().any(|x| x.target == c.target) {
+                    cache.push(c.clone());
+                }
+            }
+        }
         // Last launch's Home, so it shows at once; the request above replaces it.
         if let Some(c) = std::fs::read(app.backend.data_dir().join(HOME_CACHE))
             .ok()
@@ -1661,6 +1763,8 @@ impl App {
         app.audio.set_skip_silence(app.skip_silence);
         app.set_eq();
         app.audio.set_stereo(app.stereo);
+        app.sync_spatial();
+        app.sync_ai_sound();
         // The entry starts the copy that wrote it: point it at this one, in case it moved.
         if app.autostart != crate::autostart::Start::Off
             && crate::autostart::supported()
@@ -1694,12 +1798,16 @@ impl App {
             return;
         }
         self.settings_open = false;
-        if matches!(page, Page::Search(_)) {
+        if let Page::Search(q) = &page {
             self.search_all = None;
+            if self.smoke.as_deref() != Some(q.as_str()) {
+                self.record_recent_search(q);
+            }
         }
         if page == self.page {
-            // Clicking the page you're on refreshes it.
-            self.refresh();
+            // Apple Music behavior: clicking the already-active tab stays rock-solid instead of
+            // triggering an unwanted full reload (Cmd+R / Refresh still force-reloads when desired).
+            self.search_all = None;
             return;
         }
         let prev = std::mem::replace(&mut self.page, page);
@@ -1744,14 +1852,14 @@ impl App {
         // The search tab shown; one not in yet is asked for by the page's load.
         if let Page::Search(q) = &self.page {
             match self.scope_for(q) {
-                Scope::Everywhere if self.search.as_ref().is_some_and(|s| &s.query == q) => self.backend.request(self.search_req(q)),
-                Scope::Everywhere => {}
+                Scope::Everywhere | Scope::Video if self.search.as_ref().is_some_and(|s| &s.query == q) => self.backend.request(self.search_req(q)),
+                Scope::Everywhere | Scope::Video => {}
                 scope if self.scoped.iter().any(|r| &r.query == q && r.scope == scope) => self.backend.request(Req::SearchIn { query: q.clone(), scope }),
                 _ => {}
             }
         }
         let changed = self.page_changed;
-        self.page_loaded();
+        self.page_loaded_inner(true);
         self.page_changed = changed;
     }
 
@@ -1765,10 +1873,97 @@ impl App {
         self.suggest_sel = None;
     }
 
-    /// Start the page transition and (re)load the page's data. Every page refreshes on
-    /// each visit (things change outside the app: likes, other devices, new releases),
-    /// showing the cached copy meanwhile.
+    /// Zero-copy LRU cache helpers for Mood, Artist, and Search pages so Back/Forward and
+    /// repeat visits render instantaneously at 0ms without skeleton reloads.
+    pub(super) fn park_artist(&mut self) {
+        if let Some(a) = self.artist.take() {
+            let at = self.artist_fetched_at.take().unwrap_or_else(std::time::Instant::now);
+            self.artist_cache.retain(|(id, _, _)| id != &a.id);
+            self.artist_cache.insert(0, (a.id.clone(), at, a));
+            self.artist_cache.truncate(16);
+        }
+    }
+
+    fn restore_artist(&mut self, id: &str) -> Option<std::time::Duration> {
+        if self.artist.as_ref().is_some_and(|a| a.id == id) {
+            return self.artist_fetched_at.map(|t| t.elapsed());
+        }
+        if let Some(pos) = self.artist_cache.iter().position(|(k, _, _)| k == id) {
+            self.park_artist();
+            let (_, at, page) = self.artist_cache.remove(pos);
+            self.artist = Some(page);
+            self.artist_fetched_at = Some(at);
+            return Some(at.elapsed());
+        }
+        None
+    }
+
+    pub(super) fn park_mood(&mut self) {
+        if let Some(m) = self.mood.take() {
+            let at = self.mood_fetched_at.take().unwrap_or_else(std::time::Instant::now);
+            self.mood_cache.retain(|(p, _, _)| p != &m.params);
+            self.mood_cache.insert(0, (m.params.clone(), at, m));
+            self.mood_cache.truncate(16);
+        }
+    }
+
+    fn restore_mood(&mut self, params: &str) -> Option<std::time::Duration> {
+        if self.mood.as_ref().is_some_and(|m| m.params == params) {
+            return self.mood_fetched_at.map(|t| t.elapsed());
+        }
+        if let Some(pos) = self.mood_cache.iter().position(|(k, _, _)| k == params) {
+            self.park_mood();
+            let (_, at, page) = self.mood_cache.remove(pos);
+            self.mood = Some(page);
+            self.mood_fetched_at = Some(at);
+            return Some(at.elapsed());
+        }
+        None
+    }
+
+    pub(super) fn park_search(&mut self) {
+        if let Some(s) = self.search.take() {
+            let at = self.search_fetched_at.take().unwrap_or_else(std::time::Instant::now);
+            self.search_cache.retain(|(q, _, _)| q != &s.query);
+            self.search_cache.insert(0, (s.query.clone(), at, s));
+            self.search_cache.truncate(16);
+        }
+    }
+
+    fn restore_search(&mut self, query: &str) -> Option<std::time::Duration> {
+        if self.search.as_ref().is_some_and(|s| s.query == query) {
+            return self.search_fetched_at.map(|t| t.elapsed());
+        }
+        if let Some(pos) = self.search_cache.iter().position(|(k, _, _)| k == query) {
+            self.park_search();
+            let (_, at, res) = self.search_cache.remove(pos);
+            self.search = Some(res);
+            self.search_fetched_at = Some(at);
+            return Some(at.elapsed());
+        }
+        None
+    }
+
+    /// Apple-style Stale-While-Revalidate navigation:
+    /// - Fresh cached pages render instantaneously with ZERO network reload.
+    /// - Stale cached pages render instantaneously while silently revalidating in the background.
+    /// - Uncached pages load cleanly with a loading indicator.
     fn page_loaded(&mut self) {
+        self.page_loaded_inner(false);
+    }
+
+    fn page_loaded_inner(&mut self, force: bool) {
+        use std::time::Duration;
+        const HOME_TTL: Duration = Duration::from_secs(8 * 60);
+        const EXPLORE_TTL: Duration = Duration::from_secs(10 * 60);
+        const MOOD_TTL: Duration = Duration::from_secs(12 * 60);
+        const ARTIST_TTL: Duration = Duration::from_secs(10 * 60);
+        const SEARCH_TTL: Duration = Duration::from_secs(10 * 60);
+        const LIBRARY_TTL: Duration = Duration::from_secs(5 * 60);
+        const HISTORY_TTL: Duration = Duration::from_secs(90);
+
+        let is_fresh = |at: Option<std::time::Instant>, ttl: Duration| !force && at.is_some_and(|t| t.elapsed() < ttl);
+
         self.offline_play_pending = None;
         self.page_changed = -1.0; // stamped with the frame time on the next pass
         // Its marker was over the page that went.
@@ -1790,20 +1985,63 @@ impl App {
         }
         let req = match &self.page.clone() {
             Page::Home if !self.home_loading => {
-                self.home_loading = true;
-                self.home_mood = false;
-                Some(Req::Home(None))
+                if !self.home_mood && self.home.is_some() && is_fresh(self.home_fetched_at, HOME_TTL) {
+                    None
+                } else {
+                    self.home_loading = true;
+                    self.home_mood = false;
+                    Some(Req::Home(None))
+                }
             }
-            Page::Explore => Some(Req::Explore(self.preferred_artist_ids())),
-            Page::Mood(p) if self.mood.as_ref().is_none_or(|m| &m.params != p) => Some(Req::Mood(p.clone())),
-            Page::Search(q) if self.search.as_ref().is_none_or(|s| &s.query != q) => Some(self.search_req(q)),
+            Page::Explore => {
+                if self.explore.is_some() && is_fresh(self.explore_fetched_at, EXPLORE_TTL) {
+                    None
+                } else {
+                    Some(Req::Explore(self.preferred_artist_ids()))
+                }
+            }
+            Page::Mood(p) => {
+                let age = self.restore_mood(p);
+                if !force && age.is_some_and(|d| d < MOOD_TTL) {
+                    None
+                } else {
+                    Some(Req::Mood(p.clone()))
+                }
+            }
+            Page::Search(q) => {
+                let age = self.restore_search(q);
+                if !force && age.is_some_and(|d| d < SEARCH_TTL) {
+                    None
+                } else {
+                    Some(self.search_req(q))
+                }
+            }
             Page::Album(id) | Page::Playlist(id) => {
                 self.visit_list(id, matches!(self.page, Page::Album(_)));
                 None
             }
-            Page::Artist(id) => Some(Req::Artist(id.clone())),
-            Page::Library(LibTab::History) if self.logged_in => Some(Req::History),
-            Page::Library(LibTab::Uploads) if self.logged_in => Some(Req::Uploads),
+            Page::Artist(id) => {
+                let age = self.restore_artist(id);
+                if !force && age.is_some_and(|d| d < ARTIST_TTL) {
+                    None
+                } else {
+                    Some(Req::Artist(id.clone()))
+                }
+            }
+            Page::Library(LibTab::History) if self.logged_in => {
+                if self.history.is_some() && is_fresh(self.history_fetched_at, HISTORY_TTL) {
+                    None
+                } else {
+                    Some(Req::History)
+                }
+            }
+            Page::Library(LibTab::Uploads) if self.logged_in => {
+                if self.uploads.is_some() && is_fresh(self.uploads_fetched_at, LIBRARY_TTL) {
+                    None
+                } else {
+                    Some(Req::Uploads)
+                }
+            }
             Page::Library(LibTab::Songs) => {
                 if self.logged_in {
                     self.visit_list(LIKED_MUSIC, false);
@@ -1822,7 +2060,13 @@ impl App {
                 self.all_downloaded.clear();
                 None
             }
-            Page::Library(_) if self.logged_in => Some(Req::Library),
+            Page::Library(_) if self.logged_in => {
+                if self.library.is_some() && is_fresh(self.library_fetched_at, LIBRARY_TTL) {
+                    None
+                } else {
+                    Some(Req::Library)
+                }
+            }
             _ => None,
         };
         // The spinner is only for a page with nothing to show yet.
@@ -1830,6 +2074,7 @@ impl App {
             Page::Home => self.home.is_some(),
             Page::Explore => self.explore.is_some(),
             Page::Mood(p) => self.mood.as_ref().is_some_and(|m| &m.params == p),
+            Page::Search(q) => self.search.as_ref().is_some_and(|s| &s.query == q),
             Page::Album(id) | Page::Playlist(id) => self.opened(id).is_some(),
             Page::Artist(id) => self.artist.as_ref().is_some_and(|a| &a.id == id),
             Page::Library(LibTab::History) => self.history.is_some(),
@@ -1861,9 +2106,16 @@ impl App {
             let q = q.clone();
             self.scoped.retain(|r| r.query == q);
             let scope = self.scope_for(&q);
-            if scope != Scope::Everywhere && !self.scoped.iter().any(|r| r.scope == scope) {
-                self.loading = true;
-                self.backend.request_load(Req::SearchIn { query: q, scope }, self.page_load);
+            match scope {
+                Scope::Library | Scope::Uploads if !self.scoped.iter().any(|r| r.scope == scope) => {
+                    self.loading = true;
+                    self.backend.request_load(Req::SearchIn { query: q, scope }, self.page_load);
+                }
+                Scope::Video if !self.search.as_ref().is_some_and(|r| r.query == q) => {
+                    self.loading = true;
+                    self.backend.request_load(self.search_req(&q), self.page_load);
+                }
+                _ => {}
             }
         }
     }
@@ -1910,10 +2162,152 @@ impl App {
         if self.xfer.signed_out_query.as_deref() == Some(q) { Req::SearchSignedOut(q.to_owned()) } else { Req::Search(q.to_owned()) }
     }
 
-    /// The search tab shown for the search `q`: the one picked on it, while signed in.
+    pub(super) fn record_recent_search(&mut self, query: &str) {
+        push_recent_search(&mut self.recent_searches, &mut self.dismissed_recent, query);
+    }
+
+    pub(super) fn merge_empty_suggestions(&self, server_terms: &[crate::ytm::Suggestion]) -> Vec<crate::ytm::Suggestion> {
+        build_empty_suggestions(&self.recent_searches, &self.dismissed_recent, server_terms)
+    }
+
+    pub(super) fn sync_empty_suggestions(&mut self) {
+        if self.search_text.trim().is_empty() {
+            let prev = if self.suggestions.0.is_empty() { std::mem::take(&mut self.suggestions.1) } else { Vec::new() };
+            let merged = self.merge_empty_suggestions(&prev);
+            self.suggestions = (String::new(), merged, Vec::new());
+            self.suggest_sel = None;
+        }
+    }
+
+    /// Instant 0ms local predictive autocomplete from recent searches, loaded Home shelves,
+    /// and the current Queue so suggestions appear immediately while network sources load.
+    pub(super) fn prefill_local_suggestions(&mut self) {
+        let q = self.search_text.trim().to_owned();
+        if q.is_empty() || crate::link::parse(&q).is_some() {
+            return;
+        }
+        let qf = crate::recommend::fold_vi_ascii(&q);
+        if qf.is_empty() {
+            return;
+        }
+
+        let mut term_scored: Vec<(crate::ytm::Suggestion, f32)> = Vec::new();
+        let mut seen_terms: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut add_term = |text: &str, forget: Option<String>, bonus: f32| {
+            let folded = crate::recommend::fold_vi_ascii(text);
+            if folded.is_empty() || !seen_terms.insert(folded.clone()) {
+                return;
+            }
+            let s = crate::recommend::fuzzy_match_score(&qf, &folded);
+            if s > 0.0 {
+                term_scored.push((crate::ytm::Suggestion { text: text.to_owned(), forget }, s + bonus));
+            }
+        };
+
+        // 1. Recent local searches matching the typed prefix/fuzzy query.
+        for r in &self.recent_searches {
+            add_term(r, Some(format!("local:{r}")), 5.0);
+        }
+        // 2. Keep still-matching network predictions already shown so typing never flashes empty.
+        for s in &self.suggestions.1 {
+            add_term(&s.text, s.forget.clone(), 2.5);
+        }
+
+        // 3. Matching tracks/cards already loaded in Queue & Home shelves.
+        let mut hit_scored: Vec<(Card, f32)> = Vec::new();
+        let mut seen_hits: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut consider_track = |t: &Track, bonus: f32| {
+            if self.hide_explicit && t.explicit {
+                return;
+            }
+            let title_f = crate::recommend::fold_vi_ascii(&t.title);
+            let artist_line = t.artist_line();
+            let artist_f = crate::recommend::fold_vi_ascii(&artist_line);
+            let st = crate::recommend::fuzzy_match_score(&qf, &title_f);
+            let sa = crate::recommend::fuzzy_match_score(&qf, &artist_f);
+            let score = st.max(sa);
+            if score <= 0.0 {
+                return;
+            }
+            if sa > 0.0 && !artist_line.is_empty() {
+                add_term(&artist_line, None, 1.5);
+            }
+            if st > 0.0 {
+                add_term(&t.title, None, 1.0);
+            }
+            let hk = format!("{title_f}|{artist_f}");
+            if seen_hits.insert(hk) {
+                let sub = if artist_line.is_empty() {
+                    crate::tr!("ui-song").to_owned()
+                } else {
+                    format!("{} • {artist_line}", crate::tr!("ui-song"))
+                };
+                hit_scored.push((
+                    Card {
+                        title: t.title.clone(),
+                        subtitle: sub,
+                        thumbs: t.thumbs.clone(),
+                        target: Target::Song(t.clone()),
+                        round: false,
+                        links: Vec::new(),
+                        album: None,
+                        wide: false,
+                    },
+                    score + bonus,
+                ));
+            }
+        };
+
+        for e in &self.queue.entries {
+            consider_track(&e.track, 2.0);
+        }
+        let mut extra_card_titles: Vec<String> = Vec::new();
+        if let Some(h) = &self.home {
+            for s in &h.shelves {
+                match &s.kind {
+                    crate::model::ShelfKind::Songs { tracks, .. } => {
+                        for t in tracks.iter().take(40) {
+                            consider_track(t, 1.0);
+                        }
+                    }
+                    crate::model::ShelfKind::Cards(cards) => {
+                        for c in cards.iter().take(30) {
+                            if let Target::Song(t) = &c.target {
+                                consider_track(t, 1.0);
+                            } else {
+                                extra_card_titles.push(c.title.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        drop(consider_track);
+        for title in &extra_card_titles {
+            add_term(title, None, 0.8);
+        }
+
+        term_scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+        hit_scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let terms: Vec<crate::ytm::Suggestion> = term_scored.into_iter().take(6).map(|(s, _)| s).collect();
+        let hits: Vec<Card> = hit_scored.into_iter().take(4).map(|(c, _)| c).collect();
+        if !terms.is_empty() || !hits.is_empty() {
+            self.suggestions = (q, terms, hits);
+            self.suggest_sel = None;
+        }
+    }
+
+    pub(super) fn remove_recent_search(&mut self, term: &str, token: &str) {
+        if let Some(tok) = delete_recent_search(&mut self.recent_searches, &mut self.dismissed_recent, term, token) {
+            self.forgets_pending += 1;
+            self.backend.request(Req::ForgetSearch(tok));
+        }
+    }
+
+    /// The search tab shown for the search `q`: YT Music or Video.
     fn scope_for(&self, q: &str) -> Scope {
         match &self.search_scope {
-            (on, scope) if on == q && self.logged_in => *scope,
+            (on, Scope::Video) if on == q => Scope::Video,
             _ => Scope::Everywhere,
         }
     }
@@ -2015,6 +2409,88 @@ impl App {
         self.art_changed = now;
     }
 
+    /// Synchronize the randomized track-change transition across all player views whenever
+    /// the active track changes (via Next, Prev, picking a song, or queue/AutoMix progression).
+    fn sync_cover_flip(&mut self, now: f64) {
+        self.cover_flip.now = now;
+        let Some(track) = self.current() else { return };
+        let id = track.id.clone();
+        let thumbs = track.thumbs.clone();
+        let live_palette = self.cover_colours().map(|a| a.mini_bg);
+        if self.cover_flip.cur_id.is_empty() {
+            self.cover_flip.cur_id = id;
+            self.cover_flip.cur_thumbs = thumbs;
+            self.cover_flip.cur_palette = live_palette;
+            self.cover_flip.dir_hint = 1.0;
+            return;
+        }
+        if self.cover_flip.cur_id != id {
+            let dir = if self.cover_flip.dir_hint < 0.0 { -1.0 } else { 1.0 };
+            self.cover_flip.dir_hint = 1.0;
+            let prev_thumbs = std::mem::replace(&mut self.cover_flip.cur_thumbs, thumbs);
+            self.cover_flip.prev_thumbs = prev_thumbs;
+            self.cover_flip.prev_palette = self.cover_flip.cur_palette.take().or(live_palette);
+            self.cover_flip.prev_vinyl_variant = self.cover_flip.cur_vinyl_variant;
+            self.cover_flip.cur_vinyl_variant = vinyl::pick_random_variant(Some(self.cover_flip.cur_vinyl_variant));
+            self.cover_flip.prev_vinyl_light = self.cover_flip.cur_vinyl_light;
+            self.cover_flip.cur_vinyl_light = vinyl::VinylLightStyle::pick_random(Some(self.cover_flip.cur_vinyl_light));
+            self.cover_flip.mode = TrackSwitchMode::pick_random(Some(self.cover_flip.mode));
+            self.cover_flip.cur_id = id;
+            self.cover_flip.dir = dir;
+            self.cover_flip.at = now;
+        } else {
+            self.cover_flip.dir_hint = 1.0;
+            if let Some(pal) = live_palette {
+                self.cover_flip.cur_palette = Some(pal);
+            }
+        }
+    }
+
+    pub(super) fn track_switch_pose(&self, ctx: &egui::Context, now: f64) -> Option<TrackSwitchPose<'_>> {
+        if theme::anim_off() {
+            return None;
+        }
+        let cur_thumbs = self.current().map(|t| t.thumbs.as_slice()).unwrap_or(&self.cover_flip.cur_thumbs);
+        let pose = compute_track_switch_pose(
+            self.cover_flip.mode,
+            &self.cover_flip.prev_thumbs,
+            cur_thumbs,
+            self.cover_flip.dir,
+            self.cover_flip.at,
+            now,
+        )?;
+        pace::repaint_after(ctx, Duration::from_millis(16));
+        Some(pose)
+    }
+
+    pub(super) fn cover_flip_pose(&self, ctx: &egui::Context, now: f64) -> Option<CoverFlipPose<'_>> {
+        let pose = self.track_switch_pose(ctx, now)?;
+        let active = pose.covers.iter().rev().find(|c| c.is_primary)
+            .or_else(|| pose.covers.last())?;
+        let gray = (255.0 * active.shade.clamp(0.0, 1.0)).round() as u8;
+        Some(CoverFlipPose {
+            thumbs: active.thumbs,
+            yaw: active.yaw,
+            pitch: active.pitch,
+            scale: active.scale,
+            tint: Color32::from_gray(gray).gamma_multiply(active.alpha),
+        })
+    }
+
+    /// Soft 110ms–760ms ambient glow tail for Play/Pause Liquid Glass controls synced behind cover change.
+    pub(super) fn play_glow_tail(&self, now: f64) -> f32 {
+        if theme::anim_off() || self.cover_flip.at <= f64::MIN / 2.0 {
+            return 0.0;
+        }
+        let dt = (now - self.cover_flip.at - 0.11).max(0.0);
+        if dt <= 0.0 || dt >= 0.65 {
+            return 0.0;
+        }
+        let rise = (dt / 0.16).clamp(0.0, 1.0) as f32;
+        let fall = 1.0 - ((dt - 0.16).max(0.0) / 0.49).clamp(0.0, 1.0) as f32;
+        theme::smootherstep(rise) * fall * fall
+    }
+
     /// The animated cover stops (Now playing closed, the window hidden): the colours go
     /// back to the still cover's if they were its.
     fn drop_cover_clip(&mut self, now: f64) {
@@ -2024,8 +2500,7 @@ impl App {
     }
 
     fn bar_height(&self) -> f32 {
-        let c = &self.look().chrome;
-        if c.player_bar == crate::preset::PlayerBar::Floating { c.bar_height + c.bar_margin[1] } else { c.bar_height }
+        shell::DOCK_HEIGHT + shell::DOCK_BOTTOM_MARGIN
     }
 
     fn toast(&mut self, msg: impl Into<String>) {
@@ -2045,12 +2520,9 @@ impl App {
         if self.undo.is_some() { secs.max(7.0) } else { secs }
     }
 
-    /// Settings › Storage's Clear cache, once asked. An update that's downloading or
-    /// waiting to install keeps its files.
+    /// Settings › Storage's Clear cache, once asked.
     fn clear_cache(&mut self, ctx: &egui::Context) {
-        use crate::update::State;
-        let keep_updates = self.updater.as_ref().is_some_and(|u| matches!(u.state(), State::Downloading { .. } | State::Ready { .. }));
-        self.storage.clear(ctx, self.backend.data_dir(), keep_updates);
+        self.storage.clear(ctx, self.backend.data_dir(), false);
     }
 
 
@@ -2170,6 +2642,7 @@ impl eframe::App for App {
         theme::set_anim_speed(ctx, self.anim_speed);
         theme::set_rubber_band(ctx, self.rubber_band);
         self.lyric_view.release_hidden(ctx.cumulative_pass_nr());
+        self.video_lyric_view.release_hidden(ctx.cumulative_pass_nr());
         let now = ctx.input(|i| i.time);
         let focused = ctx.input(|i| i.focused);
         let lost_focus = self.was_focused && !focused;
@@ -2221,7 +2694,26 @@ impl eframe::App for App {
         self.keep_looping(ctx);
         hotkeys::poll(self, ctx, frame);
         // System media controls and taskbar buttons follow the player however it changed.
-        let playing = self.playing() || self.buffering;
+        let mut playing = self.playing() || self.buffering;
+        if self.audio_focus.as_ref().is_some_and(crate::audio_focus::AudioFocus::take_pause_app) {
+            if self.buffering {
+                let at = self.current_at();
+                self.drop_pending_play();
+                self.hold_interrupted_track(at);
+            }
+            if self.playing() {
+                self.audio.send(crate::audio::AudioCmd::Pause);
+            }
+            playing = false;
+        }
+        let (exclusive, buffering, busy) = (self.exclusive_audio, self.buffering, self.recognize.busy());
+        if let Some(af) = &mut self.audio_focus {
+            af.sync(exclusive, playing, buffering, busy);
+        }
+        let hold_media = self.audio_focus.as_ref().is_some_and(crate::audio_focus::AudioFocus::holds_media_claim);
+        if hold_media {
+            ctx.request_repaint_after(Duration::from_millis(120));
+        }
         if let Some(m) = &mut self.media {
             // Play and pause from the OS skip the frame while they'd do what `toggle` does.
             m.set_direct(self.queue.index.is_some() && self.resume_at.is_none() && !self.jam.guest());
@@ -2229,8 +2721,10 @@ impl eframe::App for App {
             if self.resume_at.is_none() {
                 m.sync_length(self.audio.status.stream_duration(self.generation));
             }
-            // A song not loaded yet is at its start point; the player may still be stopping.
-            m.sync(playing, self.buffering, self.resume_at.unwrap_or_else(|| self.audio.status.position()));
+            if !hold_media {
+                // A song not loaded yet is at its start point; the player may still be stopping.
+                m.sync(playing, self.buffering, self.resume_at.unwrap_or_else(|| self.audio.status.position()));
+            }
             if let Some(wait) = m.sync_volume(self.audio.volume()) {
                 ctx.request_repaint_after(wait);
             }
@@ -2269,8 +2763,10 @@ impl eframe::App for App {
             self.actions.push(Action::OpenLink(link, false));
         }
         for a in std::mem::take(&mut self.actions) {
+            dissolve::on_action(ctx, self, &a);
             self.apply(a);
         }
+        dissolve::begin_frame(ctx);
         if std::mem::take(&mut self.resume_on_open_pending) {
             self.resume_on_open();
         }
@@ -2319,7 +2815,21 @@ impl eframe::App for App {
         if let Some(on) = self.mini.take_request() {
             self.set_mini(ctx, on, now);
         }
+        if self.mini.showing() && !egui::Popup::is_any_open(ctx) {
+            crate::fullscreen::tick_unconstrained_drag();
+        } else {
+            crate::fullscreen::stop_unconstrained_drag();
+        }
         self.mini.tick(ctx, now, self.fullscreen);
+        if self.pending_video_fullscreen && !self.mini.active() && !self.mini.switching() {
+            self.pending_video_fullscreen = false;
+            if self.shown_video().is_some() {
+                self.np_open = true;
+                self.set_video_fullscreen(ctx, true);
+            } else {
+                self.set_fullscreen(ctx, true);
+            }
+        }
         self.mini.snap_after_swipe(ctx, frame, now);
         #[cfg(target_os = "macos")]
         self.mini.sync_spaces(frame);
@@ -2330,7 +2840,18 @@ impl eframe::App for App {
         #[cfg(target_os = "macos")]
         self.mac_window(ctx);
         self.sync_title(ctx);
-        self.window_hidden = self.in_tray || ctx.input(|i| i.viewport().minimized == Some(true));
+        let power = crate::fullscreen::power_state();
+        let occluded = crate::fullscreen::window_occluded()
+            && !self.mini.switching()
+            && !crate::fullscreen::dragging_unconstrained();
+        pace::set_policy(pace::PowerPolicy {
+            focused,
+            on_battery: power.on_battery,
+            low_power: power.low_power_mode,
+            thermal_high: power.thermal_high,
+        });
+        let hard_hidden = self.in_tray || ctx.input(|i| i.viewport().minimized == Some(true));
+        self.window_hidden = hard_hidden || occluded;
         self.trim_hidden(ctx);
         self.sync_spectrum();
         // Nothing takes a video's frames now, while its decoder would go on working in bursts.
@@ -2338,10 +2859,15 @@ impl eframe::App for App {
             self.drop_cover_clip(now);
         }
         // Picture in picture goes on with the video, on the way there and back included.
-        if (self.window_hidden || (self.mini.busy() && !mini::video_active())) && self.video.take().is_some() {
+        // When only occluded (behind another app/Space), pause decoding so returning is instant
+        // without re-downloading; when truly hidden in tray/minimized, drop the stream.
+        if (hard_hidden || (self.mini.busy() && !mini::video_active())) && self.video.take().is_some() {
             self.video_frame = None;
             self.glow = None;
             self.restore_art();
+        } else if let Some((_, Some(v))) = &self.video {
+            let pause_video = occluded || (!self.np_open && !mini::video_active());
+            v.set_paused(pause_video);
         }
         self.sync_remote(ctx);
         self.sync_tempo();
@@ -2349,7 +2875,6 @@ impl eframe::App for App {
         self.sync_song_notification(ctx);
         self.sync_scrobbles();
         self.sync_server_queue(refocused, now);
-        self.tick_updates(ctx, now);
         let np = widgets::NowPlaying {
             song: self.playing_song(),
             // Autoplay moved on from it, say: its play button starts it again.
@@ -2387,29 +2912,34 @@ impl eframe::App for App {
         // the screen's refresh rate" on. Paused draws nothing; buffering and the tray poll
         // at 4 fps. Each egui frame re-lays-out the UI, so frame rate is the main CPU cost.
         let playing = self.playing();
-        let np_progress = theme::anim_bool_timed(
-            ctx,
-            "np-open",
-            self.np_open && self.current().is_some(),
-            self.look().app.np_open_secs,
-        )
-        .min(1.0);
+        let np_target = if self.np_open && self.current().is_some() { 1.0 } else { 0.0 };
+        let np_progress = theme::anim_spring(ctx, "np-open", np_target, (self.look().app.np_open_secs * 0.72).max(0.28), 0.96).clamp(0.0, 1.0);
         let np_transition = (self.np_open && np_progress < 1.0) || (!self.np_open && np_progress > 0.0);
+        let page_transition = now - self.page_changed < 0.45;
         if self.window_hidden {
             // In the tray or minimized: nothing to draw, only the player bookkeeping.
             if playing || self.buffering {
                 ctx.request_repaint_after(Duration::from_millis(1000));
             }
-        } else if np_transition {
-            pace::repaint_after(ctx, Duration::from_millis(33));
-        } else if playing && !self.np_open && !self.mini.busy() && widgets::equalizer_shown(ctx) {
-            // The playing row's bars need a steady, full rate to read as smooth.
-            pace::repaint_after(ctx, Duration::from_millis(16));
+        } else if page_transition || np_transition || self.mini.switching() || self.mini.fading(now) || self.cover_flip_pose(ctx, now).is_some() || self.track_switch_pose(ctx, now).is_some() || turntable::animating(ctx, now) || crate::fullscreen::dragging_unconstrained() {
+            self.full_rate_frame = true;
+            ctx.request_repaint();
         } else if playing {
-            // The progress line and the time glide with the extrapolated position
-            // (`position_smooth`), which needs a frame to show each step: at 4 fps it stepped.
-            // A line a few pixels a second needs no more than the now-playing view's 30.
-            pace::repaint_after(ctx, Duration::from_millis(33));
+            if self.np_open {
+                // Now Playing (turntable, waveform, synced lyrics): adaptive monitor cadence.
+                pace::repaint_smooth(ctx);
+            } else {
+                // Browsing pages while playing: 30 FPS focused (fluid with SmoothedRig & monotonic
+                // beat phase while keeping CPU/GPU cool), throttling gracefully when unfocused/low-power.
+                let ms = if !focused {
+                    66
+                } else if power.low_power_mode || power.thermal_high {
+                    45
+                } else {
+                    33
+                };
+                pace::repaint_after(ctx, Duration::from_millis(ms));
+            }
         } else if self.buffering {
             ctx.request_repaint_after(Duration::from_millis(250));
         }
@@ -2428,6 +2958,7 @@ impl eframe::App for App {
         }
         self.rating_settings.share_unlike_settings(&ctx, self.backend.api().epoch());
         crate::shader::set_glass_on(self.glass_on);
+        crate::shader::begin_glass_frame();
         let now = ctx.input(|i| i.time);
         self.sync_ratings(&ctx, now);
         recognize::popout(self, &ctx);
@@ -2451,16 +2982,19 @@ impl eframe::App for App {
 
         self.sync_look();
         let look = self.look();
-        // A spring's overshoot isn't for this: it would say "covered" before it is.
-        let np = theme::anim_bool_timed(&ctx, "np-open", self.np_open && self.current().is_some(), look.app.np_open_secs).min(1.0);
+        // Physically-damped Apple-style spring keeps Now Playing smooth even if reversed mid-flight.
+        let np_target = if self.np_open && self.current().is_some() { 1.0 } else { 0.0 };
+        let np = theme::anim_spring(&ctx, "np-open", np_target, (look.app.np_open_secs * 0.72).max(0.28), 0.96).clamp(0.0, 1.0);
         // The pages keep their mode while now playing slides over them. Now playing is dark;
         // once it's most of the way up, so are the player bar and what opens over it.
         theme::set_file_theme(&ctx, self.file_theme());
-        let light = self.light_pages(&ctx) && !self.fullscreen;
-        let bar_light = light && np < 0.5;
-        theme::set_mode(&ctx, light);
         // The mini player, or nothing but the background while the window changes size.
         let layout = self.mini.layout(&ctx);
+        // Audio mini views always render over their dark poster-tinted ambient gradient,
+        // so keep dark-surface white ink regardless of the full window's Light setting.
+        let light = self.light_pages(&ctx) && !self.fullscreen && (layout == mini::Layout::Full || mini::video_active());
+        let bar_light = light && np < 0.5;
+        theme::set_mode(&ctx, light);
         // Only the player bar shows the window's material once the pages are covered.
         crate::backdrop::follow(crate::backdrop::shows() && !self.mini.pill_showing(), light && (np < 1.0 || layout != mini::Layout::Full));
         #[cfg(target_os = "linux")]
@@ -2485,6 +3019,9 @@ impl eframe::App for App {
         if self.accent_source == AccentSource::File {
             ctx.request_repaint_after(Duration::from_secs(2));
         }
+        // The backend reports track changes synchronously before any view draws so every player poster
+        // (Mini Pill, Card, Strip, Player Bar, Now Playing) runs the exact same 3D flip timing.
+        self.sync_cover_flip(now);
         // Before the mini player's early returns: its card's menu copies links too.
         if let Some(url) = self.share_pending.take() { ctx.copy_text(url); }
         let app_style = &look.app;
@@ -2576,46 +3113,22 @@ impl eframe::App for App {
         });
         if !self.fullscreen {
             let pages = theme::set_mode(&ctx, bar_light);
-            let floating = look.chrome.player_bar == crate::preset::PlayerBar::Floating;
-            let bar_alpha = app_style.bar_alpha.clamp(0.0, 1.0);
-            let frame = if floating {
-                let [x, y] = look.chrome.bar_margin;
-                egui::Frame::new().inner_margin(egui::Margin { left: x as i8, right: x as i8, top: 0, bottom: y as i8 })
-            } else {
-                let fill = match look.chrome.bar_np_alpha.filter(|_| self.np_open) {
-                    Some(a) => theme::shade(a),
-                    None => shell::bar_fill(shell::flat_bar_color(self), look, bar_alpha),
-                };
-                let mut f = egui::Frame::new().fill(fill);
-                if (app_style.bar_border || look.chrome.bar_border_alpha.is_some()) && (look.chrome.bar_np_border || !self.np_open) && !look.chrome.bar_edge_top {
-                    f = f.stroke(egui::Stroke::new(1.0, theme::glass(look.chrome.bar_border_alpha.unwrap_or(0.1))));
-                }
-                f
-            };
+            let frame = egui::Frame::new().inner_margin(egui::Margin {
+                left: shell::DOCK_SIDE_MARGIN as i8,
+                right: shell::DOCK_SIDE_MARGIN as i8,
+                top: 0,
+                bottom: shell::DOCK_BOTTOM_MARGIN as i8,
+            });
             egui::Panel::bottom("player").resizable(false)
                 .exact_size(self.bar_height())
-                // Over now playing its fill goes on the bar's own layer, with the rest of it.
-                .frame(if over_np.is_some() && !floating { egui::Frame::new() } else { frame })
+                .frame(frame)
                 .show_separator_line(false)
                 .show(ui, |ui| {
                     if bar_light != light {
                         ui.style_mut().visuals = ctx.global_style().visuals.clone();
                     }
-                    if floating {
-                        // Drawn over the page once that's down, for it to frost.
-                        floating_slot = Some(ui.max_rect());
-                        return;
-                    }
-                    match over_np {
-                        Some(layer) => {
-                            let r = ui.max_rect();
-                            let mut bar = ui.new_child(egui::UiBuilder::new().layer_id(layer).max_rect(r));
-                            bar.painter().add(frame.paint(r));
-                            bar_layer_state(&ctx, layer, r);
-                            shell::player_bar(self, &mut bar, now)
-                        }
-                        None => shell::player_bar(self, ui, now),
-                    }
+                    // Drawn over the page once that's down, for it to frost cleanly.
+                    floating_slot = Some(ui.max_rect());
                 });
             theme::set_mode(&ctx, pages);
         }
@@ -2669,7 +3182,7 @@ impl eframe::App for App {
             } else {
                 shell::sidebar_resize_settle(self, &ctx);
             }
-            let q = theme::anim_bool(&ctx, "queue-drawer", self.queue_open && !self.np_open, 0.25).min(1.0);
+            let q = theme::anim_spring(&ctx, "queue-drawer", if self.queue_open && !self.np_open { 1.0 } else { 0.0 }, 0.32, 0.96).clamp(0.0, 1.0);
             if q > 0.01 && screen.width() < 1000.0 {
                 // No room to give it without crushing the page: it floats over that instead,
                 // no wider than its default, since it has no edge to drag narrower here.
@@ -2705,7 +3218,7 @@ impl eframe::App for App {
                 .show(ui, |ui| {
                     let glass = crate::shader::glass_ready() && !light;
                     let under_top = glass && app_style.glass.top_bar.is_some();
-                    let under_bar = glass && app_style.glass.bar.is_some() && floating_slot.is_some();
+                    let under_bar = floating_slot.is_some();
                     // The page is one place in either arrangement, so where it's scrolled to (and
                     // the rest of what it remembers) stays when a theme switches between them.
                     let page_id = egui::Id::unique("main-page");
@@ -2778,11 +3291,12 @@ impl eframe::App for App {
         self.draw_dialog(&ctx);
         palette::show(self, &ctx);
         hotkeys::capture_dialog(self, &ctx);
-        notes::card(self, &ctx);
-        notes::dialog(self, &ctx);
         shell::suggestions(self, &ctx);
         recognize::inline(self, &ctx);
         shell::toast(self, &ctx, now);
+        fly_player::paint_overlay(&ctx, now);
+        dissolve::paint_overlay(&ctx, now);
+        heart_fx::paint_overlay(&ctx, now);
 
         // Full screen may have come or gone this frame, and the buttons go with it.
         titlebar::set_fullscreen(&ctx, self.fullscreen);
@@ -2822,11 +3336,10 @@ impl eframe::App for App {
         }
         // A two-finger swipe over the mini player owns the gesture before the playback controls.
         self.mini.swipe_input(ctx, raw);
-        // Ahead of smooth scrolling: the wheel over a cover sets the volume, and over a seek
-        // bar seeks, rather than scrolls. Not while autoscroll is on, which drops the wheel.
-        let bars = std::mem::take(&mut self.seek_wheel.drawn);
+        // Ahead of smooth scrolling: the wheel over a seek bar seeks, rather than scrolls.
+        // System volume controls playback loudness directly.
+        let _bars = std::mem::take(&mut self.seek_wheel.drawn);
         if !self.autoscroll.active() {
-            self.volume_by_wheel(ctx, &mut raw.events, raw.time.unwrap_or(0.0), &bars);
             self.seek_by_wheel(ctx, &mut raw.events, raw.time.unwrap_or(0.0));
         }
         let viewport_h = raw.screen_rect.map_or(800.0, |r| r.height());
@@ -2844,7 +3357,8 @@ impl eframe::App for App {
             self.wheel.stop();
         }
         self.autoscroll.tell(ctx);
-        frame_pace(raw, std::mem::take(&mut self.full_rate_frame));
+        let animating = std::mem::take(&mut self.full_rate_frame) || theme::take_spring_active() || self.wheel.gliding() || self.autoscroll.active();
+        frame_pace(raw, animating);
     }
 
     /// egui's memory is ~200 KB of scroll offsets and text cursors, written every 30 s
@@ -2874,9 +3388,28 @@ impl eframe::App for App {
         let cache = self.logged_in.then(|| AccountCache {
             name: self.account_name.clone(),
             avatar: self.account_avatar.clone(),
-            playlists: self.library.as_ref().map(|l| l.playlists.clone()).or_else(|| self.sidebar_cache.clone()).unwrap_or_default(),
+            playlists: self
+                .library
+                .as_ref()
+                .map(|l| {
+                    let mut v = l.playlists.clone();
+                    for a in &l.albums {
+                        if !v.iter().any(|x| x.target == a.target) {
+                            v.push(a.clone());
+                        }
+                    }
+                    v
+                })
+                .or_else(|| self.sidebar_cache.clone())
+                .unwrap_or_default(),
         });
         storage.set_string("account_cache", cache.and_then(|c| serde_json::to_string(&c).ok()).unwrap_or_default());
+        storage.set_string("saved_external_library", serde_json::to_string(&self.saved_external).unwrap_or_default());
+        storage.set_string("mascot_auto_idle", b(self.mascot.auto_idle));
+        storage.set_string("yt_play_through_account", b(self.yt_play_through_account));
+        storage.set_string("yt_ask_sign_in", b(self.yt_ask_sign_in));
+        storage.set_string("yt_sync_library", b(self.yt_sync_library));
+        storage.set_string("yt_sign_out_with_app", b(self.yt_sign_out_with_app));
         storage.set_string("normalize", self.normalize.key().to_owned());
         storage.set_string("log_volume", b(self.log_volume));
         storage.set_string("volume_step", self.volume_step.to_string());
@@ -2885,6 +3418,7 @@ impl eframe::App for App {
         storage.set_string("pick_up_queue", b(self.pick_up_queue));
         storage.set_string("resume_on_open", b(self.resume_on_open));
         storage.set_string("keep_screen_on", b(self.keep_screen_on));
+        storage.set_string("exclusive_audio", b(self.exclusive_audio));
         storage.set_string("high_quality", b(self.high_quality));
         storage.set_string("backup_stream", b(self.backup_stream));
         storage.set_string("local_network", b(self.local_network));
@@ -2914,8 +3448,6 @@ impl eframe::App for App {
         storage.set_string("output_device", self.destination.key());
         storage.set_string("output_device_name", self.destination_name.clone());
         storage.set_string("language", self.language.clone().unwrap_or_default());
-        storage.set_string("auto_update", b(self.auto_update));
-        storage.set_string("update_channel", if self.update_nightly { "nightly" } else { "stable" }.to_owned());
         // eframe has just saved the window's geometry. Minimized or in the tray that's
         // 0×0 at -32000, which would reopen as a speck: keep the last real one instead.
         if self.window_hidden {
@@ -2934,25 +3466,19 @@ impl eframe::App for App {
             storage.set_string("window", w.clone());
             self.good_window = Some(w);
         }
-        storage.set_string("close_to_tray", b(self.close_to_tray));
+        storage.set_string("close_to_tray", b(false));
         storage.set_string("auto_mini_on_focus_loss", b(self.auto_mini_on_focus_loss));
         storage.set_string("autostart", self.autostart.key().to_owned());
         storage.set_string("tray_click_plays", b(self.tray_click_plays));
         storage.set_string("mini_x11", b(self.mini_x11));
         storage.set_string("song_notifications", b(self.song_notifications));
         storage.set_string("media_controls", b(self.media_controls));
+        storage.set_string("lockscreen_now_playing_v1", b(true));
         let start = START_PAGES.iter().find(|(.., p)| *p == self.start_page).map_or("home", |(k, ..)| k);
         storage.set_string("start_page", start.to_owned());
         storage.set_string("sidebar_collapsed", b(self.sidebar_collapsed));
         storage.set_string("youtube_links", b(self.youtube_links));
         storage.set_string("hidden_home_sections", serde_json::to_string(&self.hidden_home).unwrap_or_default());
-        // Pretend versions (dev hook) mustn't decide the real "what's new".
-        if std::env::var_os("YTM_UPDATE_AS").is_none() {
-            storage.set_string("last_version", crate::update::current_version());
-        }
-        if let Some(v) = &self.update_seen {
-            storage.set_string("update_seen", v.clone());
-        }
         storage.set_string("discord_enabled", b(self.discord_enabled));
         storage.set_string("discord", serde_json::to_string(&self.discord_prefs).unwrap_or_default());
         storage.set_string("remote_enabled", b(self.remote_enabled));
@@ -2962,7 +3488,7 @@ impl eframe::App for App {
             storage.set_string("custom_accent", self.accent_source.key());
         }
         if std::env::var_os("YTM_THEME").is_none() {
-            storage.set_string("theme", self.theme_id.clone());
+            storage.set_string("theme", "dynamic-background".to_owned());
         }
         if dev_var("YTM_FONT").is_none() {
             storage.set_string("font", theme::font_choice());
@@ -2986,6 +3512,7 @@ impl eframe::App for App {
         storage.set_string("rubber_band", b(self.rubber_band));
         storage.set_string("seek_knob_always", b(self.seek_knob_always));
         storage.set_string("centered_search_bar", b(self.centered_search_bar));
+        storage.set_string("mascot_enabled", b(self.mascot_enabled));
         storage.set_string("time_left", b(self.time_left));
         storage.set_string("sponsorblock", b(self.sponsorblock));
         storage.set_string("download_liked", b(self.download_liked));
@@ -2999,9 +3526,17 @@ impl eframe::App for App {
         storage.set_string("eq", b(self.eq_on));
         storage.set_string("eq_gains", self.eq_gains.map(|g| g.to_string()).join(","));
         storage.set_string("eq_no_clip", b(self.eq_no_clip));
+        if let Ok(json) = serde_json::to_string(&self.eq_custom_presets) {
+            storage.set_string("eq_custom_presets", json);
+        }
         storage.set_string("crossfeed", self.stereo.crossfeed.key().to_owned());
         storage.set_string("mono", b(self.stereo.mono));
         storage.set_string("balance", self.stereo.balance.to_string());
+        storage.set_string("spatial_audio", b(self.spatial.enabled));
+        storage.set_string("spatial_mode", self.spatial.mode.key().to_owned());
+        storage.set_string("ai_sound", b(self.ai_sound.enabled));
+        storage.set_string("ai_sound_intensity", format!("{:.3}", self.ai_sound.intensity.clamp(0.0, 1.0)));
+        storage.set_string("ai_sound_mode", self.ai_sound.mode.key().to_owned());
         storage.set_string("tempo", b(self.tempo_on));
         storage.set_string("keep_pitch", b(self.keep_pitch));
         storage.set_string("reverb_room", self.reverb_room.key().to_owned());
@@ -3022,6 +3557,7 @@ impl eframe::App for App {
         }
         if !test_run {
             self.note_where_left();
+            storage.set_string("recent_searches", serde_json::to_string(&self.recent_searches).unwrap_or_default());
             storage.set_string("resume_points", serde_json::to_string(&self.resume).unwrap_or_default());
             storage.set_string("playlist_left_at", serde_json::to_string(&self.left_lists).unwrap_or_default());
         }
@@ -3031,20 +3567,24 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        // Ensure a completely clean shutdown with zero lingering audio, video, tray, or background workers.
+        self.exiting = true;
+        crate::fullscreen::shutdown();
+        self.audio.send(crate::audio::AudioCmd::Stop);
+        self.video = None;
+        self.cover_clip = None;
+        self.tray = None;
+        self.audio_focus = None;
+        self.media = None;
         self.settle_now();
-        if let (Some(bg), Some(gl)) = (&self.bg, gl) {
-            bg.destroy(gl);
-            crate::shader::destroy_glass(gl);
+        if let Some(gl) = gl {
+            if let Some(bg) = &self.bg {
+                bg.destroy(gl);
+                crate::shader::destroy_glass(gl);
+            }
+            crate::shader::destroy_plus_lighter(gl);
         }
-        // A downloaded update installs as the app closes (and relaunches it when the
-        // user asked to restart).
-        let update_ready = self.updater.as_ref().is_some_and(|u| matches!(u.state(), crate::update::State::Ready { .. }));
-        if let Some(u) = &self.updater
-            && (self.restart_for_update || self.auto_update || (self.restart_app && update_ready))
-        {
-            u.install(self.restart_for_update || self.restart_app);
-        }
-        if self.restart_app && !update_ready {
+        if self.restart_app {
             relaunch();
         }
     }
@@ -3074,7 +3614,7 @@ fn frame_pace(raw: &egui::RawInput, full_rate: bool) {
         || geometry_changed
         || mini::moving()
         || raw.events.iter().any(|e| matches!(e, E::PointerButton { .. } | E::MouseWheel { .. } | E::Key { .. } | E::Text(_) | E::Ime(_) | E::Zoom(_) | E::Touch { .. }));
-    if !acting && let Some(wait) = state.last.and_then(|l| Duration::from_millis(16).checked_sub(l.elapsed())) {
+    if !acting && let Some(wait) = state.last.and_then(|l| Duration::from_millis(12).checked_sub(l.elapsed())) {
         std::thread::sleep(wait);
     }
     state.last = Some(std::time::Instant::now());
@@ -3135,7 +3675,7 @@ impl HomeCache {
     }
 }
 
-const HOME_CACHE: &str = "home.json";
+const HOME_CACHE: &str = "home-v2.json";
 
 /// What the sidebar and the account button show, kept for the next launch.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -3307,14 +3847,6 @@ fn keep_maximized_on(storage: &mut dyn eframe::Storage, area: egui::Rect) {
 fn too_big(size: egui::Vec2, monitor: egui::Vec2) -> bool {
     // A little slack for the invisible resize borders Windows adds around the frame.
     size.x > monitor.x + 24.0 || size.y > monitor.y + 24.0
-}
-
-/// Whether this is the installed or the portable app, or the .deb, the .rpm, the Arch
-/// package or a Flatpak (which only say a new version is out): updates only apply there.
-/// It can't change while running, and the check touches the disk, so it runs once.
-fn updatable() -> bool {
-    static UPDATABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *UPDATABLE.get_or_init(|| crate::update::installed() || crate::update::portable_dir().is_some() || crate::update::packaged())
 }
 
 pub fn fmt_time(secs: u32) -> String {
@@ -3714,10 +4246,739 @@ mod focus_mini_tests {
         assert_eq!(f.frame(false, SHOWN, true, false, 0.0), None);
         assert_eq!(f.frame(false, SHOWN, false, false, 0.1), None);
     }
+
+    #[test]
+    fn track_switch_modes_random_picker_covers_all_four_without_immediate_repeat() {
+        let mut seen = [false; 4];
+        for i in 0..super::TrackSwitchMode::ALL.len() {
+            let prev = super::TrackSwitchMode::ALL[i];
+            for _ in 0..16 {
+                let next = super::TrackSwitchMode::pick_random(Some(prev));
+                assert_ne!(next, prev);
+                seen[next as usize] = true;
+            }
+        }
+        assert!(seen.iter().all(|&v| v));
+    }
+
+    #[test]
+    fn cubic_ease_and_spring_settle_hit_exact_endpoints() {
+        assert_eq!(super::cubic_bezier_ease_out(0.0), 0.0);
+        assert!((super::cubic_bezier_ease_out(1.0) - 1.0).abs() < 1e-4);
+        assert!(super::cubic_bezier_ease_out(0.3) > 0.5);
+        assert_eq!(super::spring_settle(0.0, 0.35, 280.0, 26.0), 0.0);
+        assert_eq!(super::spring_settle(0.35, 0.35, 280.0, 26.0), 1.0);
+        assert!(super::spring_settle(0.18, 0.35, 280.0, 26.0) > 0.7);
+    }
+
+    #[test]
+    fn all_four_track_switch_modes_choreograph_vinyl_and_covers_cleanly() {
+        let prev = vec![crate::model::Thumb { url: "a".into(), width: 100, height: 100 }];
+        let cur = vec![crate::model::Thumb { url: "b".into(), width: 100, height: 100 }];
+
+        // 1. TactileSleeve: beat 1 retracts old vinyl, beat 2 swaps cover, beat 3 slides new vinyl out.
+        let p1_early = super::compute_track_switch_pose(super::TrackSwitchMode::TactileSleeve, &prev, &cur, 1.0, 10.0, 10.10).unwrap();
+        assert!(p1_early.old_vinyl.is_some());
+        assert!(p1_early.new_vinyl.is_none());
+        let p1_late = super::compute_track_switch_pose(super::TrackSwitchMode::TactileSleeve, &prev, &cur, 1.0, 10.0, 10.55).unwrap();
+        assert!(p1_late.new_vinyl.is_some());
+
+        // 2. InertiaGearSpin: revs up with motion blur, ejects at -8 deg, curved entrance with zero angle jump at end.
+        let p2_rev = super::compute_track_switch_pose(super::TrackSwitchMode::InertiaGearSpin, &prev, &cur, 1.0, 10.0, 10.12).unwrap();
+        assert!(p2_rev.old_vinyl.as_ref().unwrap().fx.motion_blur > 0.2);
+        let p2_near_end = super::compute_track_switch_pose(super::TrackSwitchMode::InertiaGearSpin, &prev, &cur, 1.0, 10.0, 10.65).unwrap();
+        assert!(p2_near_end.new_vinyl.as_ref().unwrap().angle_offset.abs() < 0.25);
+
+        // 3. FlipGlassMorph: swaps front -> back at 90 deg midpoint with glare sheen and vinyl cross-dissolve.
+        let p3_pre = super::compute_track_switch_pose(super::TrackSwitchMode::FlipGlassMorph, &prev, &cur, 1.0, 10.0, 10.15).unwrap();
+        assert_eq!(p3_pre.covers[0].thumbs[0].url, "a");
+        assert!(p3_pre.old_vinyl.as_ref().unwrap().fx.sheen_progress.is_some());
+        let p3_post = super::compute_track_switch_pose(super::TrackSwitchMode::FlipGlassMorph, &prev, &cur, 1.0, 10.0, 10.35).unwrap();
+        assert_eq!(p3_post.covers[0].thumbs[0].url, "b");
+
+        // 4. StackCarousel: blurred deck cards behind, -12 deg top flick, scaled reveal underneath, vinyl glides out.
+        let p4_mid = super::compute_track_switch_pose(super::TrackSwitchMode::StackCarousel, &prev, &cur, 1.0, 10.0, 10.22).unwrap();
+        assert!(p4_mid.covers.len() >= 3);
+        assert!(p4_mid.covers.last().unwrap().roll < -0.05);
+        assert!(super::compute_track_switch_pose(super::TrackSwitchMode::StackCarousel, &prev, &cur, 1.0, 10.0, 11.0).is_none());
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TrackSwitchMode {
+    TactileSleeve,
+    InertiaGearSpin,
+    FlipGlassMorph,
+    StackCarousel,
+}
+
+impl TrackSwitchMode {
+    const ALL: [Self; 4] = [
+        Self::TactileSleeve,
+        Self::InertiaGearSpin,
+        Self::FlipGlassMorph,
+        Self::StackCarousel,
+    ];
+
+    fn pick_random(prev: Option<Self>) -> Self {
+        let raw = getrandom::u32().unwrap_or_else(|_| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos())
+        }) as usize;
+        let pick = Self::ALL[raw % Self::ALL.len()];
+        match prev {
+            Some(p) if pick == p => Self::ALL[((raw % Self::ALL.len()) + 1 + (raw / Self::ALL.len()) % 3) % Self::ALL.len()],
+            _ => pick,
+        }
+    }
+
+    fn duration_secs(self) -> f64 {
+        match self {
+            Self::TactileSleeve => 0.72,
+            Self::InertiaGearSpin => 0.66,
+            Self::FlipGlassMorph => 0.58,
+            Self::StackCarousel => 0.68,
+        }
+    }
+}
+
+struct CoverFlip {
+    cur_id: String,
+    cur_thumbs: Vec<crate::model::Thumb>,
+    pub(super) prev_thumbs: Vec<crate::model::Thumb>,
+    pub(super) cur_palette: Option<crate::art::MiniBgPalette>,
+    pub(super) prev_palette: Option<crate::art::MiniBgPalette>,
+    pub(super) cur_vinyl_variant: usize,
+    pub(super) prev_vinyl_variant: usize,
+    pub(super) cur_vinyl_light: vinyl::VinylLightStyle,
+    pub(super) prev_vinyl_light: vinyl::VinylLightStyle,
+    pub(super) mode: TrackSwitchMode,
+    pub(super) dir: f32,
+    pub(super) at: f64,
+    dir_hint: f32,
+    now: f64,
+}
+
+impl Default for CoverFlip {
+    fn default() -> Self {
+        let v = vinyl::pick_random_variant(None);
+        let light = vinyl::VinylLightStyle::pick_random(None);
+        Self {
+            cur_id: String::new(),
+            cur_thumbs: Vec::new(),
+            prev_thumbs: Vec::new(),
+            cur_palette: None,
+            prev_palette: None,
+            cur_vinyl_variant: v,
+            prev_vinyl_variant: v,
+            cur_vinyl_light: light,
+            prev_vinyl_light: light,
+            mode: TrackSwitchMode::pick_random(None),
+            dir: 1.0,
+            at: f64::MIN,
+            dir_hint: 1.0,
+            now: 0.0,
+        }
+    }
+}
+
+pub(super) struct CoverFlipPose<'a> {
+    pub thumbs: &'a [crate::model::Thumb],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub scale: f32,
+    pub tint: Color32,
+}
+
+pub(super) struct CoverLayerPose<'a> {
+    pub thumbs: &'a [crate::model::Thumb],
+    pub offset_norm: egui::Vec2,
+    pub roll: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub scale: f32,
+    pub persp: f32,
+    pub shade: f32,
+    pub alpha: f32,
+    pub blur_veil: f32,
+    pub is_primary: bool,
+}
+
+pub(super) struct VinylLayerPose {
+    pub slide_t: f32,
+    pub offset_norm: egui::Vec2,
+    pub scale: f32,
+    pub alpha: f32,
+    pub angle_offset: f32,
+    pub spin_speed: f32,
+    pub fx: vinyl::VinylRenderFx,
+}
+
+pub(super) struct TrackSwitchPose<'a> {
+    pub old_vinyl: Option<VinylLayerPose>,
+    pub new_vinyl: Option<VinylLayerPose>,
+    pub covers: Vec<CoverLayerPose<'a>>,
+}
+
+/// Exact `cubic-bezier(0.22, 1.0, 0.36, 1.0)` curve solver for weighty physical deceleration.
+fn cubic_bezier_ease_out(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    if x <= 0.0 || x >= 1.0 {
+        return x;
+    }
+    let sample_x = |s: f32| {
+        let u = 1.0 - s;
+        3.0 * u * u * s * 0.22 + 3.0 * u * s * s * 0.36 + s * s * s
+    };
+    let sample_dx = |s: f32| {
+        let u = 1.0 - s;
+        3.0 * u * u * 0.22 + 6.0 * u * s * (0.36 - 0.22) + 3.0 * s * s * (1.0 - 0.36)
+    };
+    let sample_y = |s: f32| {
+        let u = 1.0 - s;
+        3.0 * u * u * s * 1.0 + 3.0 * u * s * s * 1.0 + s * s * s
+    };
+    let mut s = x;
+    for _ in 0..5 {
+        let err = sample_x(s) - x;
+        let dx = sample_dx(s).max(1e-4);
+        s = (s - err / dx).clamp(0.0, 1.0);
+    }
+    sample_y(s).clamp(0.0, 1.0)
+}
+
+/// Normalized closed-form damped spring (`stiffness: 280`, `damping: 26`) settling cleanly to `1.0`.
+fn spring_settle(elapsed: f32, duration: f32, stiffness: f32, damping: f32) -> f32 {
+    if elapsed <= 0.0 {
+        return 0.0;
+    }
+    if elapsed >= duration || duration <= 0.001 {
+        return 1.0;
+    }
+    let omega_n = stiffness.max(1.0).sqrt();
+    let zeta = (damping / (2.0 * omega_n)).clamp(0.2, 0.99);
+    let omega_d = omega_n * (1.0 - zeta * zeta).sqrt();
+    // Map normalized [0..1] elapsed onto ~0.46s natural spring window so short beats still feel springy.
+    let u = (elapsed / duration).clamp(0.0, 1.0);
+    let ts = u * 0.46;
+    let env = (-zeta * omega_n * ts).exp();
+    let raw = 1.0 - env * ((zeta / (1.0 - zeta * zeta).sqrt()) * (omega_d * ts).sin() + (omega_d * ts).cos());
+    let tail_env = (-zeta * omega_n * 0.46).exp();
+    let tail_val = 1.0 - tail_env * ((zeta / (1.0 - zeta * zeta).sqrt()) * (omega_d * 0.46).sin() + (omega_d * 0.46).cos());
+    (raw / tail_val.max(0.5)).clamp(0.0, 1.08)
+}
+
+pub(super) fn compute_track_switch_pose<'a>(
+    mode: TrackSwitchMode,
+    prev_thumbs: &'a [crate::model::Thumb],
+    cur_thumbs: &'a [crate::model::Thumb],
+    dir: f32,
+    at: f64,
+    now: f64,
+) -> Option<TrackSwitchPose<'a>> {
+    use std::f32::consts::{FRAC_PI_2, PI, TAU};
+    if prev_thumbs.is_empty() || at <= f64::MIN / 2.0 {
+        return None;
+    }
+    let total = mode.duration_secs();
+    let elapsed = now - at;
+    if !(0.0..total).contains(&elapsed) {
+        return None;
+    }
+    let t = elapsed as f32;
+    let d = if dir < 0.0 { -1.0 } else { 1.0 };
+
+    match mode {
+        TrackSwitchMode::TactileSleeve => {
+            // Beat 1 (0..250ms): Old vinyl slides into the sleeve and slows to 0.
+            let old_vinyl = if t < 0.25 {
+                let u = (t / 0.25).clamp(0.0, 1.0);
+                let slide_t = 1.0 - cubic_bezier_ease_out(u);
+                let alpha = if u < 0.76 { 1.0 } else { (1.0 - (u - 0.76) / 0.24).clamp(0.0, 1.0) };
+                Some(VinylLayerPose {
+                    slide_t,
+                    offset_norm: egui::Vec2::ZERO,
+                    scale: 1.0 - 0.03 * u,
+                    alpha,
+                    angle_offset: 0.0,
+                    spin_speed: (1.0 - u).max(0.0),
+                    fx: vinyl::VinylRenderFx::default(),
+                })
+            } else {
+                None
+            };
+
+            let mut covers = Vec::with_capacity(2);
+            // Beat 2b (200..490ms): New sleeve rises with spring physics behind/into foreground.
+            if t >= 0.20 {
+                let dt = t - 0.20;
+                let s = spring_settle(dt, 0.29, 280.0, 26.0);
+                let fade = theme::smootherstep((dt / 0.16).clamp(0.0, 1.0));
+                covers.push(CoverLayerPose {
+                    thumbs: cur_thumbs,
+                    offset_norm: egui::vec2(0.08 * d * (1.0 - s), 0.0),
+                    roll: 0.0,
+                    yaw: -d * 0.22 * (1.0 - s),
+                    pitch: 0.0,
+                    scale: 0.94 + 0.06 * s,
+                    persp: 0.26,
+                    shade: 0.85 + 0.15 * fade,
+                    alpha: fade,
+                    blur_veil: 0.0,
+                    is_primary: t >= 0.30,
+                });
+            }
+            // Beat 2a (0..420ms): Old sleeve holds during beat 1 then slides/tilts left & fades out.
+            if t < 0.42 {
+                let u = ((t - 0.15) / 0.27).clamp(0.0, 1.0);
+                let k = cubic_bezier_ease_out(u);
+                let fade = 1.0 - theme::smootherstep(((u - 0.18) / 0.82).clamp(0.0, 1.0));
+                covers.push(CoverLayerPose {
+                    thumbs: prev_thumbs,
+                    offset_norm: egui::vec2(-0.28 * d * k, 0.0),
+                    roll: 0.0,
+                    yaw: d * 0.38 * k,
+                    pitch: 0.0,
+                    scale: 1.0 - 0.08 * k,
+                    persp: 0.26,
+                    shade: 1.0 - 0.22 * k,
+                    alpha: fade,
+                    blur_veil: 0.0,
+                    is_primary: t < 0.30,
+                });
+            }
+
+            // Beat 3 (350..720ms): New vinyl slides out right and eases spin up.
+            let new_vinyl = if t >= 0.35 {
+                let dt = t - 0.35;
+                let dur = (total as f32) - 0.35;
+                let v = (dt / dur).clamp(0.0, 1.0);
+                let s = spring_settle(dt, dur, 280.0, 26.0);
+                let f = 1.0 - v;
+                Some(VinylLayerPose {
+                    slide_t: s.clamp(0.0, 1.04),
+                    offset_norm: egui::Vec2::ZERO,
+                    scale: 0.96 + 0.04 * s.min(1.0),
+                    alpha: (v / 0.14).clamp(0.0, 1.0),
+                    angle_offset: -TAU * 0.35 * f * f,
+                    spin_speed: v * v,
+                    fx: vinyl::VinylRenderFx::default(),
+                })
+            } else {
+                None
+            };
+
+            Some(TrackSwitchPose { old_vinyl, new_vinyl, covers })
+        }
+
+        TrackSwitchMode::InertiaGearSpin => {
+            // Beat 1 (0..200ms): Turbo revving on old vinyl -> Beat 2 (180..440ms): Eject with -8 deg tilt.
+            let old_active = t < 0.44;
+            let (old_off, old_roll, old_scale, old_alpha, old_angle, old_blur) = if t < 0.18 {
+                let u = (t / 0.18).clamp(0.0, 1.0);
+                let nudge = if t > 0.12 { cubic_bezier_ease_out((t - 0.12) / 0.06) } else { 0.0 };
+                (
+                    egui::vec2(-0.05 * d * nudge, 0.0),
+                    -0.03 * d * nudge,
+                    1.0,
+                    1.0,
+                    TAU * 1.45 * u * u,
+                    0.85 * u,
+                )
+            } else {
+                let u = ((t - 0.18) / 0.26).clamp(0.0, 1.0);
+                let k = cubic_bezier_ease_out(u);
+                (
+                    egui::vec2(-0.05 * d - 0.48 * d * k, 0.26 * k),
+                    -8.0_f32.to_radians() * d * k,
+                    1.0 - 0.12 * k,
+                    1.0 - theme::smootherstep(((u - 0.12) / 0.88).clamp(0.0, 1.0)),
+                    TAU * 1.45 + TAU * 1.1 * k,
+                    0.85 * (1.0 - 0.45 * u),
+                )
+            };
+
+            let old_vinyl = if old_active {
+                Some(VinylLayerPose {
+                    slide_t: 1.0,
+                    offset_norm: old_off,
+                    scale: old_scale,
+                    alpha: old_alpha,
+                    angle_offset: old_angle,
+                    spin_speed: 6.5,
+                    fx: vinyl::VinylRenderFx { motion_blur: old_blur, blur_dir: 1.0, sheen_progress: None, ..Default::default() },
+                })
+            } else {
+                None
+            };
+
+            // Beat 3 (220..660ms): New cover + vinyl sweep in along a gentle arc and decelerate spin to 1x.
+            let new_active = t >= 0.22;
+            let new_vinyl = if new_active {
+                let dt = t - 0.22;
+                let dur = (total as f32) - 0.22;
+                let u = (dt / dur).clamp(0.0, 1.0);
+                let s = spring_settle(dt, dur, 280.0, 26.0);
+                let arc_x = 0.54 * d * (1.0 - s);
+                let arc_y = 0.22 * (1.0 - s) - 0.09 * (u * PI).sin();
+                let ease = cubic_bezier_ease_out(u);
+                let f = 1.0 - ease;
+                Some(VinylLayerPose {
+                    slide_t: 1.0,
+                    offset_norm: egui::vec2(arc_x, arc_y),
+                    scale: 0.90 + 0.10 * s,
+                    alpha: theme::smootherstep((u / 0.34).clamp(0.0, 1.0)),
+                    angle_offset: -TAU * 1.5 * f,
+                    spin_speed: 1.0 + 7.5 * f,
+                    fx: vinyl::VinylRenderFx { motion_blur: 0.78 * f, blur_dir: 1.0, sheen_progress: None, ..Default::default() },
+                })
+            } else {
+                None
+            };
+
+            let mut covers = Vec::with_capacity(2);
+            if new_active {
+                let dt = t - 0.22;
+                let dur = (total as f32) - 0.22;
+                let u = (dt / dur).clamp(0.0, 1.0);
+                let s = spring_settle(dt, dur, 280.0, 26.0);
+                let arc_x = 0.54 * d * (1.0 - s);
+                let arc_y = 0.22 * (1.0 - s) - 0.09 * (u * PI).sin();
+                covers.push(CoverLayerPose {
+                    thumbs: cur_thumbs,
+                    offset_norm: egui::vec2(arc_x, arc_y),
+                    roll: 7.0_f32.to_radians() * d * (1.0 - s),
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    scale: 0.90 + 0.10 * s,
+                    persp: 0.24,
+                    shade: 0.85 + 0.15 * theme::smootherstep((u / 0.5).clamp(0.0, 1.0)),
+                    alpha: theme::smootherstep((u / 0.34).clamp(0.0, 1.0)),
+                    blur_veil: 0.0,
+                    is_primary: t >= 0.28,
+                });
+            }
+            if old_active {
+                covers.push(CoverLayerPose {
+                    thumbs: prev_thumbs,
+                    offset_norm: old_off,
+                    roll: old_roll,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    scale: old_scale,
+                    persp: 0.24,
+                    shade: 0.85 + 0.15 * old_alpha,
+                    alpha: old_alpha,
+                    blur_veil: 0.0,
+                    is_primary: t < 0.28,
+                });
+            }
+
+            Some(TrackSwitchPose { old_vinyl, new_vinyl, covers })
+        }
+
+        TrackSwitchMode::FlipGlassMorph => {
+            // Cover: 180 deg Y-flip (perspective ~1000px), swapping artwork at exact 90 deg midpoint.
+            let p = (t / (total as f32)).clamp(0.0, 1.0);
+            let cover = if p < 0.50 {
+                let u = (p / 0.50).clamp(0.0, 1.0);
+                let ease_in = u * u * (1.4 - 0.4 * u);
+                CoverLayerPose {
+                    thumbs: prev_thumbs,
+                    offset_norm: egui::Vec2::ZERO,
+                    roll: 0.0,
+                    yaw: d * FRAC_PI_2 * ease_in,
+                    pitch: -0.04 * ease_in,
+                    scale: 1.0 - 0.05 * ease_in,
+                    persp: 0.28,
+                    shade: 1.0 - 0.26 * ease_in,
+                    alpha: 1.0,
+                    blur_veil: 0.0,
+                    is_primary: true,
+                }
+            } else {
+                let half = (total as f32) * 0.50;
+                let s = spring_settle(t - half, half, 280.0, 26.0);
+                CoverLayerPose {
+                    thumbs: cur_thumbs,
+                    offset_norm: egui::Vec2::ZERO,
+                    roll: 0.0,
+                    yaw: -d * FRAC_PI_2 * (1.0 - s),
+                    pitch: -0.04 * (1.0 - s),
+                    scale: 0.95 + 0.05 * s,
+                    persp: 0.28,
+                    shade: 0.74 + 0.26 * s.min(1.0),
+                    alpha: 1.0,
+                    blur_veil: 0.0,
+                    is_primary: true,
+                }
+            };
+
+            // Vinyl: stays outside sleeve, rotates 360 deg in place with cross-dissolve + diagonal groove glare.
+            let spin_q = cubic_bezier_ease_out(p);
+            let angle_offset = -TAU * (1.0 - spin_q);
+            let cross = theme::smootherstep(p);
+            let fx = vinyl::VinylRenderFx {
+                motion_blur: 0.28 * (p * PI).sin(),
+                blur_dir: 1.0,
+                sheen_progress: Some(p),
+                ..Default::default()
+            };
+            let old_vinyl = (cross < 0.99).then_some(VinylLayerPose {
+                slide_t: 1.0,
+                offset_norm: egui::Vec2::ZERO,
+                scale: 1.0,
+                alpha: 1.0 - cross,
+                angle_offset,
+                spin_speed: 1.0 + 3.0 * (p * PI).sin(),
+                fx,
+            });
+            let new_vinyl = (cross > 0.01).then_some(VinylLayerPose {
+                slide_t: 1.0,
+                offset_norm: egui::Vec2::ZERO,
+                scale: 1.0,
+                alpha: cross,
+                angle_offset,
+                spin_speed: 1.0 + 3.0 * (p * PI).sin(),
+                fx,
+            });
+
+            Some(TrackSwitchPose { old_vinyl, new_vinyl, covers: vec![cover] })
+        }
+
+        TrackSwitchMode::StackCarousel => {
+            // Beat 1 (0..150ms): Vinyl retracts swiftly behind sleeve.
+            let old_vinyl = if t < 0.15 {
+                let u = (t / 0.15).clamp(0.0, 1.0);
+                let slide_t = 1.0 - cubic_bezier_ease_out(u);
+                Some(VinylLayerPose {
+                    slide_t,
+                    offset_norm: egui::Vec2::ZERO,
+                    scale: 1.0,
+                    alpha: if u < 0.72 { 1.0 } else { (1.0 - (u - 0.72) / 0.28).clamp(0.0, 1.0) },
+                    angle_offset: 0.0,
+                    spin_speed: (1.0 - u).max(0.0),
+                    fx: vinyl::VinylRenderFx::default(),
+                })
+            } else {
+                None
+            };
+
+            let mut covers = Vec::with_capacity(4);
+            let reveal_s = if t < 0.12 {
+                0.0
+            } else {
+                spring_settle(t - 0.12, 0.36, 280.0, 26.0)
+            };
+            let deck_env = if t < 0.10 {
+                theme::smootherstep((t / 0.10).clamp(0.0, 1.0))
+            } else if t > 0.42 {
+                1.0 - theme::smootherstep(((t - 0.42) / 0.26).clamp(0.0, 1.0))
+            } else {
+                1.0
+            };
+
+            // Deepest blurred stack edge (-9%, +6.5%).
+            if deck_env > 0.02 {
+                covers.push(CoverLayerPose {
+                    thumbs: cur_thumbs,
+                    offset_norm: egui::vec2(-0.085 * (1.0 - 0.45 * reveal_s), 0.062 * (1.0 - 0.45 * reveal_s)),
+                    roll: -3.0_f32.to_radians() * (1.0 - 0.5 * reveal_s),
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    scale: 0.89 + 0.05 * reveal_s,
+                    persp: 0.24,
+                    shade: 0.45,
+                    alpha: 0.52 * deck_env,
+                    blur_veil: 0.65,
+                    is_primary: false,
+                });
+            }
+
+            // Middle stack card = next track waiting underneath (scale 0.94 -> 1.0).
+            covers.push(CoverLayerPose {
+                thumbs: cur_thumbs,
+                offset_norm: egui::vec2(-0.044 * (1.0 - reveal_s), 0.032 * (1.0 - reveal_s)),
+                roll: -1.5_f32.to_radians() * (1.0 - reveal_s),
+                yaw: 0.0,
+                pitch: 0.0,
+                scale: 0.94 + 0.06 * reveal_s,
+                persp: 0.24,
+                shade: 0.74 + 0.26 * reveal_s.min(1.0),
+                alpha: if deck_env > 0.01 || t >= 0.10 { 0.86 + 0.14 * reveal_s.min(1.0) } else { 0.0 },
+                blur_veil: 0.22 * (1.0 - reveal_s.min(1.0)),
+                is_primary: t >= 0.22,
+            });
+
+            // Beat 2 (110..440ms): Top old card flicks left with -12 deg tilt (`translateX(-120%) rotate(-12deg)`).
+            if t < 0.44 {
+                let u = ((t - 0.11) / 0.33).clamp(0.0, 1.0);
+                let k = cubic_bezier_ease_out(u);
+                let fade = if u < 0.38 { 1.0 } else { 1.0 - theme::smootherstep(((u - 0.38) / 0.62).clamp(0.0, 1.0)) };
+                covers.push(CoverLayerPose {
+                    thumbs: prev_thumbs,
+                    offset_norm: egui::vec2(-1.18 * d * k, 0.06 * k),
+                    roll: -12.0_f32.to_radians() * d * k,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    scale: 1.0 - 0.05 * k,
+                    persp: 0.24,
+                    shade: 1.0 - 0.12 * k,
+                    alpha: fade,
+                    blur_veil: 0.0,
+                    is_primary: t < 0.22,
+                });
+            }
+
+            // Beat 3 (380..680ms): New vinyl glides smoothly out of the revealed sleeve.
+            let new_vinyl = if t >= 0.38 {
+                let dt = t - 0.38;
+                let dur = (total as f32) - 0.38;
+                let v = (dt / dur).clamp(0.0, 1.0);
+                let s = spring_settle(dt, dur, 280.0, 26.0);
+                let f = 1.0 - v;
+                Some(VinylLayerPose {
+                    slide_t: s.clamp(0.0, 1.03),
+                    offset_norm: egui::Vec2::ZERO,
+                    scale: 0.96 + 0.04 * s.min(1.0),
+                    alpha: (v / 0.16).clamp(0.0, 1.0),
+                    angle_offset: -TAU * 0.28 * f * f,
+                    spin_speed: v * v,
+                    fx: vinyl::VinylRenderFx::default(),
+                })
+            } else {
+                None
+            };
+
+            Some(TrackSwitchPose { old_vinyl, new_vinyl, covers })
+        }
+    }
+}
+
+/// Draw any player cover art, applying the active randomized track-change transition when present.
+pub(super) fn paint_player_cover(app: &App, ui: &Ui, rect: egui::Rect, thumbs: &[crate::model::Thumb], radius: f32, flip_scale: f32, now: f64) {
+    if let Some(pose) = app.track_switch_pose(ui.ctx(), now) {
+        let compact = rect.width() < 110.0;
+        let max_throw = if compact { 0.22 } else { 1.25 };
+        for layer in &pose.covers {
+            if layer.alpha <= 0.01 {
+                continue;
+            }
+            let off_x = (layer.offset_norm.x.clamp(-max_throw, max_throw)) * rect.width();
+            let off_y = (layer.offset_norm.y.clamp(-0.24, 0.24)) * rect.height();
+            let gray = (255.0 * layer.shade.clamp(0.0, 1.0)).round() as u8;
+            let tint = Color32::from_gray(gray).gamma_multiply(layer.alpha * ui.opacity());
+            let s = layer.scale * flip_scale;
+            widgets::paint_preview_cover_transform(ui, rect, layer.thumbs, radius, egui::vec2(off_x, off_y), layer.roll, layer.yaw, layer.pitch, s, layer.persp, tint);
+            if layer.blur_veil > 0.01 {
+                let r = egui::Rect::from_center_size(rect.center() + egui::vec2(off_x, off_y), rect.size() * s);
+                ui.painter().rect_filled(r, radius * s, Color32::from_black_alpha((125.0 * layer.blur_veil * layer.alpha * ui.opacity()) as u8));
+            }
+        }
+    } else {
+        widgets::paint_cover(ui, rect, thumbs, radius, 1.0);
+    }
 }
 
 /// The player bar's own layer, over now playing, takes the pointer over `rect` from the
 /// sheet under it. A layer that isn't an `Area` needs telling where it is, every frame.
 fn bar_layer_state(ctx: &egui::Context, layer: egui::LayerId, rect: egui::Rect) {
     ctx.memory_mut(|m| m.areas_mut().set_state(layer, egui::AreaState { pivot_pos: Some(rect.min), size: Some(rect.size()), interactable: true, ..Default::default() }));
+}
+
+fn push_recent_search(recent: &mut Vec<String>, dismissed: &mut HashSet<String>, query: &str) {
+    let q = query.trim();
+    if q.is_empty() {
+        return;
+    }
+    let lower = q.to_lowercase();
+    dismissed.remove(&lower);
+    recent.retain(|s| s.trim().to_lowercase() != lower);
+    recent.insert(0, q.to_owned());
+    recent.truncate(MAX_RECENT_SEARCHES);
+}
+
+fn build_empty_suggestions(recent: &[String], dismissed: &HashSet<String>, server_terms: &[crate::ytm::Suggestion]) -> Vec<crate::ytm::Suggestion> {
+    let mut out: Vec<crate::ytm::Suggestion> = Vec::with_capacity(MAX_RECENT_SEARCHES);
+    for q in recent {
+        if out.len() >= MAX_RECENT_SEARCHES {
+            break;
+        }
+        let lower = q.trim().to_lowercase();
+        if lower.is_empty() || dismissed.contains(&lower) {
+            continue;
+        }
+        let tok = server_terms
+            .iter()
+            .find(|s| s.forget.is_some() && s.text.trim().to_lowercase() == lower)
+            .and_then(|s| s.forget.clone())
+            .unwrap_or_else(|| format!("{LOCAL_FORGET_PREFIX}{q}"));
+        out.push(crate::ytm::Suggestion { text: q.clone(), forget: Some(tok) });
+    }
+    for s in server_terms {
+        if out.len() >= MAX_RECENT_SEARCHES {
+            break;
+        }
+        if s.forget.is_none() {
+            continue;
+        }
+        let lower = s.text.trim().to_lowercase();
+        if lower.is_empty() || dismissed.contains(&lower) || out.iter().any(|x| x.text.trim().to_lowercase() == lower) {
+            continue;
+        }
+        out.push(s.clone());
+    }
+    out
+}
+
+fn delete_recent_search(recent: &mut Vec<String>, dismissed: &mut HashSet<String>, term: &str, token: &str) -> Option<String> {
+    let lower = term.trim().to_lowercase();
+    if !lower.is_empty() {
+        dismissed.insert(lower.clone());
+        recent.retain(|s| s.trim().to_lowercase() != lower);
+    }
+    (!token.starts_with(LOCAL_FORGET_PREFIX)).then(|| token.to_owned())
+}
+
+#[cfg(test)]
+mod recent_search_tests {
+    use super::*;
+
+    #[test]
+    fn keeps_five_most_recent_searches_and_removes_individually() {
+        let mut recent = Vec::new();
+        let mut dismissed = HashSet::new();
+        for q in ["one", "two", "three", "four", "five", "six"] {
+            push_recent_search(&mut recent, &mut dismissed, q);
+        }
+        assert_eq!(recent, vec!["six", "five", "four", "three", "two"]);
+
+        // Re-searching moves the term to the front without duplicating it.
+        push_recent_search(&mut recent, &mut dismissed, "Three");
+        assert_eq!(recent, vec!["Three", "six", "five", "four", "two"]);
+
+        let merged = build_empty_suggestions(
+            &recent,
+            &dismissed,
+            &[crate::ytm::Suggestion { text: "six".into(), forget: Some("srv-six".into()) }],
+        );
+        assert_eq!(merged.len(), 5);
+        assert_eq!(merged[0].forget.as_deref(), Some("local:Three"));
+        assert_eq!(merged[1].forget.as_deref(), Some("srv-six"));
+
+        // Removing a server-backed search deletes locally and returns the server token.
+        assert_eq!(delete_recent_search(&mut recent, &mut dismissed, "six", "srv-six").as_deref(), Some("srv-six"));
+        assert_eq!(recent, vec!["Three", "five", "four", "two"]);
+        assert!(delete_recent_search(&mut recent, &mut dismissed, "four", "local:four").is_none());
+        assert_eq!(recent, vec!["Three", "five", "two"]);
+
+        // Dismissed term doesn't come back from stale server terms until re-searched.
+        let after = build_empty_suggestions(
+            &recent,
+            &dismissed,
+            &[crate::ytm::Suggestion { text: "six".into(), forget: Some("srv-six".into()) }],
+        );
+        assert!(!after.iter().any(|s| s.text == "six"));
+    }
 }

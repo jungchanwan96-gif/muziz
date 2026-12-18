@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::lyrics::LyricsSet;
 
 /// Bumped when what an entry holds changes, so old entries read as misses.
-const VERSION: u32 = 1;
+const VERSION: u32 = 3;
 
 /// The folder's size, past which the least recently used entries go.
 const CAP: u64 = 50 * 1024 * 1024;

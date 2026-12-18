@@ -42,7 +42,6 @@ recognize-no-match = 일치 없음
 recognize-no-match-line = Shazam이 이 곡을 모릅니다
 recognize-failed = 인식하지 못했습니다
 recognize-unsupported = 이 컴퓨터는 재생 중인 소리를 녹음할 수 없습니다
-recognize-headset-output = 헤드셋은 들을 수 없습니다. 소리 출력을 스피커로 바꾼 뒤 다시 시도하세요.
 recognize-no-device = 들을 소리 출력이 없습니다
 recognize-nothing-playing = 재생 중인 것이 없습니다
 recognize-device-changed = 소리 출력이 바뀌었습니다. 다시 시도하세요.

@@ -52,7 +52,6 @@ player-nothing-playing = لا يوجد شيء قيد التشغيل
 player-full-window = ملء النافذة
 player-more = المزيد
 player-less = أقل
-player-volume-level = مستوى الصوت { $percent }%
 player-speed-pitch-details = { $name } · { $details }
 player-pitch-semitones = { $count ->
     [zero] { $pitch } نصف درجة
@@ -80,7 +79,6 @@ player-next-song = الأغنية التالية
 player-previous-song = الأغنية السابقة
 player-added-by = أضافها { $name }
 player-play-next = التشغيل تالياً
-player-start-radio = بدء محطة راديو
 player-go-to-album = الانتقال إلى الألبوم
 player-go-to-artist = الانتقال إلى الفنّان
 player-sleep-timer = مؤقت النوم

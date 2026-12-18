@@ -1,7 +1,5 @@
 ### App interface.
 
-window-update-ready = העדכון מוכן
-
 ui-off = כבוי
 ui-none = ללא
 ui-normal = רגיל
@@ -27,26 +25,7 @@ window-restore = שחזור
 window-tray-hide = הסתרת YT Music
 window-tray-show = הצגת YT Music
 window-quit = יציאה
-window-update-available = יש עדכון זמין
-window-release-available = ytm-rs { $version } יצאה
-window-update-to = הפעלה מחדש לעדכון ל-ytm-rs { $version }
-window-release-notes-github = הערות גרסה מלאות ב-GitHub
-window-current-version = הגרסה שבה אתם משתמשים כעת.
-window-loading-notes = טוען הערות גרסה…
-window-later = מאוחר יותר
-window-updated = עודכן ל-{ $version }
-window-what-changed = אלה השינויים.
 # Last in the card shown after updating, for the changes it leaves out.
-window-more-changes = { $count ->
-    [one] + שינוי נוסף אחד
-    [two] + שני שינויים נוספים
-   *[other] + { $count } שינויים נוספים
-}
-window-dismiss = סגירה
-window-all-notes = כל ההערות
-window-got-it = הבנתי
-window-installed-when-closed = גרסה { $version } מוכנה. היא תותקן עם סגירת האפליקציה.
-window-notes-status = הגרסה שלכם היא { $version }. { $step }
 window-package-instructions = יש להוריד את החבילה החדשה ולהתקין אותה עם sudo pacman -U.
 window-package-download = יש להוריד את ה-.deb החדש ולפתוח אותו כדי להתקין אותו על הקיים.
 window-package-rpm = יש להוריד את ה-.rpm החדש ולהתקין אותו על הקיים, עם sudo dnf install ב-Fedora או עם sudo zypper install --oldpackage --allow-unsigned-rpm ב-openSUSE.

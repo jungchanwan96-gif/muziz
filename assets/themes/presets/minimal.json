@@ -101,7 +101,7 @@
     "search_alpha": 0.1,
     "search_border": 0.1,
     "menu_radius": 13.92,
-    "text_dim": "#a3a3a3",
+    "text_dim": "#ffffff99",
     "controls": {
       "idle_alpha": 0.9,
       "ghost_outline": 0.12

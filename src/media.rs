@@ -5,7 +5,7 @@
 mod thumbbar;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
@@ -36,11 +36,16 @@ const MPRIS: bool = cfg!(all(unix, not(any(target_os = "macos", target_os = "ios
 pub struct Direct {
     audio: crate::audio::AudioHandle,
     open: Arc<AtomicBool>,
+    suppress_pause_until_ms: Arc<AtomicU64>,
 }
 
 impl Direct {
     pub fn new(audio: crate::audio::AudioHandle) -> Self {
-        Self { audio, open: Arc::new(AtomicBool::new(false)) }
+        Self { audio, open: Arc::new(AtomicBool::new(false)), suppress_pause_until_ms: Arc::new(AtomicU64::new(0)) }
+    }
+
+    pub fn suppress_pause_flag(&self) -> Arc<AtomicU64> {
+        self.suppress_pause_until_ms.clone()
     }
 
     /// Whether play and pause are only the player's now: something is queued and loaded,
@@ -55,9 +60,13 @@ impl Direct {
         if !self.open.load(Ordering::Relaxed) {
             return false;
         }
+        let until = self.suppress_pause_until_ms.load(Ordering::Relaxed);
+        let pause_suppressed = until > 0 && crate::audio_focus::epoch_ms() < until;
         let cmd = match ev {
+            MediaControlEvent::Pause | MediaControlEvent::Stop if pause_suppressed => return true,
             MediaControlEvent::Pause | MediaControlEvent::Stop => AudioCmd::Pause,
             MediaControlEvent::Play => AudioCmd::Resume,
+            MediaControlEvent::Toggle if self.audio.status.playing.load(Ordering::Relaxed) && pause_suppressed => return true,
             MediaControlEvent::Toggle if self.audio.status.playing.load(Ordering::Relaxed) => AudioCmd::Pause,
             MediaControlEvent::Toggle => AudioCmd::Resume,
             _ => return false,
@@ -149,7 +158,7 @@ impl Media {
     }
 
     fn attach(&self) -> Option<MediaControls> {
-        let config = PlatformConfig { display_name: "YT Music", dbus_name: "ytm_rs", desktop_entry: Some("ytm-rs"), hwnd: self.hwnd };
+        let config = PlatformConfig { display_name: "Muziz", dbus_name: "ytm_rs", desktop_entry: Some("ytm-rs"), hwnd: self.hwnd };
         let mut controls = MediaControls::new(config).map_err(|e| log::warn!("media controls unavailable: {e:?}")).ok()?;
         let (tx, wake, direct) = (self.tx.clone(), self.wake.clone(), self.direct.clone());
         controls
@@ -168,6 +177,10 @@ impl Media {
     /// See `Direct::set_open`.
     pub fn set_direct(&self, open: bool) {
         self.direct.set_open(open);
+    }
+
+    pub fn suppress_pause_flag(&self) -> Arc<AtomicU64> {
+        self.direct.suppress_pause_flag()
     }
 
     pub fn set_track(&mut self, title: &str, artist: &str, album: Option<&str>, cover: Option<&str>, secs: Option<u32>) {

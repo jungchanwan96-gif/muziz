@@ -1789,7 +1789,7 @@ fn done_missed(ui: &mut Ui, missed: &[(Track, NotAdded)], copy: &mut Option<Stri
             ui.horizontal(|ui| {
                 ui.label(RichText::new(numbered(crate::tr!("transfer-not-added"), missed.len()).to_uppercase()).font(theme::bold(11.5)).color(theme::text_faint()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if pill(ui, crate::tr!("transfer-copy-list"), None, false).clicked() {
+                    if pill(ui, crate::tr!("transfer-copy-list"), Some(icon::COPY), false).clicked() {
                         *copy = Some(missed.iter().map(|(t, _)| format!("{} - {}", t.name, t.artist_line())).collect::<Vec<_>>().join("\n"));
                     }
                 });

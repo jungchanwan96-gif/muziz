@@ -139,7 +139,7 @@
     "menu_radius": 20,
     "menu_border": 0.1,
     "menu_color": "#18181b",
-    "text_dim": "#a8a8a8",
+    "text_dim": "#ffffff99",
     "search_radius": 13,
     "search_alpha": 0.075,
     "search_border": 0.065,

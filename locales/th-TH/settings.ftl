@@ -13,7 +13,6 @@ settings-appearance = รูปลักษณ์
 settings-connections = การเชื่อมต่อ
 settings-account = บัญชี
 settings-general = ทั่วไป
-settings-keyboard-shortcuts = แป้นพิมพ์ลัด
 settings-about = เกี่ยวกับ
 settings-content-and-ratings = เนื้อหาและการจัดอันดับ
 settings-advanced = ขั้นสูง
@@ -103,8 +102,6 @@ settings-ratings-hold-to-remove = กดค้างไว้เพื่อล�
 
 settings-sound = เสียง
 settings-volume-normalization = การปรับระดับเสียงให้เป็นมาตรฐาน
-settings-logarithmic-volume = ปริมาตรลอการิทึม
-settings-logarithmic-volume-desc = เว้นระยะห่างของแถบเลื่อนระดับเสียงออกไปจนหูได้ยินเสียงดัง ระดับความเงียบจึงไม่ถูกบีบลงในพิกเซลสองสามพิกเซลแรก
 settings-fade-when-pausing = ค่อย ๆ ลดเสียงเมื่อหยุดชั่วคราว
 settings-fade-when-pausing-desc = ค่อย ๆ ลดเสียงเมื่อหยุดชั่วคราว และเพิ่มกลับเมื่อเล่นต่อภายใน 0.2 วินาที เมื่อปิดตัวเลือกนี้ เพลงจะหยุดและเล่นต่อทันที
 settings-high-quality-audio = เสียงคุณภาพสูง
@@ -142,20 +139,8 @@ settings-centre = ตรงกลาง
 
 settings-equalizer = อีควอไลเซอร์
 settings-equalizer-desc = ปรับเสียงจากเสียงเบสทุ้มลึกไปจนถึงเสียงแหลม การเปลี่ยนแปลงเฉพาะสิ่งที่คุณได้ยิน: ไม่ใช่การดาวน์โหลด หรือสิ่งที่คนอื่นได้ยิน
-settings-preset = ตั้งค่าล่วงหน้า
 settings-custom = กำหนดเอง
-settings-equalizer-preset = อีควอไลเซอร์ที่ตั้งไว้ล่วงหน้า
 # The equalizer's presets.
-settings-eq-flat = ปกติ
-settings-eq-bass-boost = เพิ่มเบส
-settings-eq-treble-boost = เพิ่มเสียงแหลม
-settings-eq-vocal = เสียงร้อง
-settings-eq-rock = ร็อก
-settings-eq-pop = ป๊อป
-settings-eq-electronic = อิเล็กทรอนิกส์
-settings-eq-acoustic = อะคูสติก
-settings-eq-classical = คลาสสิก
-settings-eq-late-night = ดึก
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = อีควอไลเซอร์วงดนตรีเสียงเบสกลางความถี่เสียงแหลม
 settings-prevent-clipping = ป้องกันการตัดภาพ
@@ -546,35 +531,12 @@ settings-esc = Esc
 
 ## Updates
 
-settings-updates = อัปเดต
-settings-updates-dev-build = การอัปเดตใช้งานได้เฉพาะในแอปที่ติดตั้งหรือพกพาเท่านั้น (นี่คือรุ่นการพัฒนา)
-settings-checking-for-updates = กำลังตรวจสอบการอัปเดต...
-settings-up-to-date = คุณกำลังใช้เวอร์ชันล่าสุด ({ $version })
-settings-update-downloading = กำลังดาวน์โหลด { $version }… { $percent }%
-settings-update-ready = เวอร์ชัน { $version } พร้อมใช้งานแล้ว จะติดตั้งเมื่อคุณปิด ytm-rs
-settings-update-available = เวอร์ชัน { $version } ออกแล้ว { $step }
-settings-update-failed = ไม่สามารถตรวจสอบการอัปเดต: { $error }
-settings-update-rate-limited = GitHub กำลังจำกัดการตรวจอัปเดตจากเครือข่ายของคุณ ลองอีกครั้งใน { $minutes } นาที
-settings-version = เวอร์ชัน { $version }.
-settings-automatic-updates-desc-packaged = ตรวจสอบเวอร์ชันใหม่และแจ้งให้คุณทราบเมื่อมีการออก
-settings-automatic-updates-desc = ดาวน์โหลดเวอร์ชันใหม่ในเบื้องหลังและติดตั้งเมื่อคุณปิดแอป
-settings-automatic-updates = อัปเดตอัตโนมัติ
-settings-update-channel = อัปเดตช่อง
-settings-nightly = ทุกคืน
-settings-stable = เสถียร
 settings-status = สถานะ
-settings-restart-to-update = เริ่มต้นใหม่เพื่ออัปเดต
 settings-download = ดาวน์โหลด
-settings-check-now = ตรวจสอบเลย
-settings-another-copy = อีกฉบับหนึ่ง
-settings-another-copy-desc = ytm-rs ได้รับการติดตั้งจาก { $kind } ด้วย หากต้องการลบสำเนานั้น ให้รัน { $cmd }
 # { $kind } above, for the copy from the .deb, the .rpm or the Arch package (install.sh stays as it is).
 settings-another-copy-deb = แพ็กเกจ .deb
 settings-another-copy-arch = แพ็กเกจ Arch
 settings-another-copy-rpm = แพ็กเกจ .rpm
-settings-whats-new = มีอะไรใหม่
-settings-whats-new-in = มีอะไรใหม่ใน { $version }
-
 ## About
 
 settings-about-tagline = ไคลเอ็นต์ YouTube Music ที่รวดเร็วและเนทีฟ
@@ -590,5 +552,3 @@ settings-about-background-credit = พอร์ตของ Kawarp, MIT © Bette
 settings-fonts-and-icons = แบบอักษรและไอคอน
 settings-about-fonts-credit = Inter, DM Sans, Google Sans Flex, Figtree, Instrument Sans (SIL OFL 1.1) • ลูไซด์ (ISC)
 # { $shown } is { $count } written with its thousands separators.
-settings-downloads-and-counting = ดาวน์โหลดแล้ว { $shown } ครั้ง
-settings-counting-downloads = กำลังนับการดาวน์โหลด...

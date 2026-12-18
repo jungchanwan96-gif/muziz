@@ -1,12 +1,12 @@
-//! Release notes: a small renderer for GitHub release bodies (headings, paragraphs,
-//! bullets, **bold**, `code`, [links](…)), the dialog shown when an update is ready
-//! (or to read a version's notes), and the card shown after updating.
+#![cfg_attr(not(test), allow(dead_code))]
+
+//! Release notes helpers and modal surface frame.
 
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Color32, Margin, Stroke, Ui, vec2};
+use egui::{Color32, Stroke, Ui, vec2};
 
-use super::{App, widgets};
-use crate::theme::{self, icon};
+use super::widgets;
+use crate::theme;
 
 pub enum Block {
     Heading(String),
@@ -175,6 +175,7 @@ fn rich_text(ui: &mut Ui, text: &str, size: f32, color: Color32, width: f32, rec
 }
 
 /// The notes laid out like the release page: section headings, paragraphs, bullets.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn show(ui: &mut Ui, blocks: &[Block], size: f32) {
     let width = ui.available_width();
     let body = body_color();
@@ -208,6 +209,7 @@ pub fn show(ui: &mut Ui, blocks: &[Block], size: f32) {
 
 /// The card's short list: feature headings and bullets (first sentence), up to
 /// three, plus how many more there are. A "Fixes" heading isn't an item itself.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn summary(blocks: &[Block]) -> (Vec<String>, usize) {
     let mut items = Vec::new();
     for b in blocks {
@@ -252,178 +254,6 @@ pub(super) fn surface() -> egui::Frame {
 fn hline(ui: &mut Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
     ui.painter().rect_filled(r, 0.0, rule_color());
-}
-
-pub fn github_link(ui: &mut Ui) {
-    ui.hyperlink_to(egui::RichText::new(crate::tr!("window-release-notes-github")).font(theme::regular(13.0)).color(link_color()), crate::update::RELEASES);
-}
-
-/// What the notes dialog shows: a downloaded update (with Restart), or a version's notes.
-#[derive(Clone)]
-pub struct NotesDialog {
-    pub version: String,
-    pub ready: bool,
-}
-
-pub fn dialog(app: &mut App, ctx: &egui::Context) {
-    let Some(d) = app.notes_dialog.clone() else { return };
-    let body = app.updater.as_ref().and_then(|u| u.notes(&d.version));
-    // For a packaged copy, which can't install it itself: the new package to download,
-    // except in a Flatpak, which Flatpak updates.
-    let available = app.updater.as_ref().and_then(|u| match u.state() {
-        crate::update::State::Available { version, url } if d.ready && version == d.version => Some(url),
-        _ => None,
-    });
-    let deb_url = available.clone().filter(|_| !crate::update::flatpak());
-    // Only while that version is still the one downloaded: a later check moves the
-    // state on (an Available one to Checking), and Restart would then install nothing.
-    let ready = app.updater.as_ref().is_some_and(|u| matches!(u.state(), crate::update::State::Ready { version, .. } if d.ready && version == d.version));
-    let (mut close, mut restart) = (false, false);
-    let accent = app.accent_color();
-    widgets::modal_extras(ctx, egui::Id::unique("release-notes"));
-    let modal = egui::Modal::new(egui::Id::unique("release-notes")).frame(surface()).backdrop_color(theme::shade(0.55)).show(ctx, |ui| {
-        let w = 540.0_f32.min(ctx.content_rect().width() - 48.0);
-        ui.set_width(w);
-        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-        egui::Frame::new().inner_margin(Margin { left: 28, right: 28, top: 24, bottom: 18 }).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                widgets::icon_at(ui, ui.cursor().min + vec2(8.0, 8.0), icon::SPARKLES, 15.0, accent);
-                ui.add_space(22.0);
-                let label = if available.is_some() { crate::tr!("window-update-available") } else if ready { crate::tr!("window-update-ready") } else { crate::tr!("settings-whats-new") };
-                let mut j = LayoutJob::default();
-                j.append(&label.to_uppercase(), 0.0, TextFormat { font_id: theme::semibold(12.0), color: theme::text_dim(), extra_letter_spacing: 1.0, ..Default::default() });
-                ui.label(j);
-            });
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new(format!("ytm-rs {}", d.version)).font(theme::bold(26.0)).color(theme::text()));
-            ui.add_space(6.0);
-            let sub = if available.is_some() {
-                crate::tr!("window-notes-status", version = crate::update::current_version(), step = crate::update::package_step())
-            } else if ready {
-                crate::tr!("window-installed-when-closed", version = d.version.as_str())
-            } else if d.version == crate::update::current_version() {
-                crate::tr!("window-current-version").to_owned()
-            } else {
-                // An update's dialog whose state a later check has moved on.
-                crate::tr!("window-release-available", version = d.version.as_str())
-            };
-            ui.label(egui::RichText::new(sub).font(theme::regular(13.5)).color(theme::text_dim()));
-        });
-        hline(ui);
-        let max_h = (ctx.content_rect().height() - 330.0).clamp(160.0, 460.0);
-        egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
-            egui::Frame::new().inner_margin(Margin { left: 28, right: 28, top: 18, bottom: 18 }).show(ui, |ui| {
-                match &body {
-                    Some(md) => show(ui, &parse(md), 14.0),
-                    None => {
-                        ui.horizontal(|ui| {
-                            widgets::loader(ui);
-                            ui.add_space(8.0);
-                            ui.label(egui::RichText::new(crate::tr!("window-loading-notes")).color(theme::text_dim()));
-                        });
-                    }
-                }
-                ui.add_space(8.0);
-                github_link(ui);
-            });
-        });
-        hline(ui);
-        egui::Frame::new().inner_margin(Margin { left: 28, right: 28, top: 16, bottom: 16 }).show(ui, |ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                if let Some(url) = &deb_url {
-                    if widgets::pill(ui, crate::tr!("settings-download"), None, true).clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                        close = true;
-                    }
-                    close |= widgets::pill(ui, crate::tr!("window-later"), None, false).clicked();
-                } else if available.is_some() {
-                    close = widgets::pill(ui, crate::tr!("ui-close"), None, true).clicked();
-                } else if ready {
-                    restart = widgets::pill(ui, crate::tr!("settings-restart-to-update"), None, true).clicked();
-                    close = widgets::pill(ui, crate::tr!("window-later"), None, false).clicked();
-                } else {
-                    close = widgets::pill(ui, crate::tr!("ui-close"), None, true).clicked();
-                }
-            });
-        });
-    });
-    if close || modal.should_close() {
-        app.notes_dialog = None;
-    }
-    if restart {
-        app.notes_dialog = None;
-        app.restart_to_update(ctx);
-    }
-}
-
-/// "Updated to X" in the corner on the first launch of a new version.
-pub fn card(app: &mut App, ctx: &egui::Context) {
-    let Some(version) = app.whats_new.clone() else { return };
-    let Some(md) = app.updater.as_ref().and_then(|u| u.notes(&version)) else { return };
-    let (items, more) = summary(&parse(&md));
-    if items.is_empty() {
-        app.whats_new = None;
-        return;
-    }
-    let screen = ctx.content_rect();
-    let at = egui::pos2(screen.right() - 24.0, screen.bottom() - app.bar_height() - 20.0);
-    let t = theme::anim_bool(ctx, "whats-new-in", true, 0.35);
-    // A see-through dialog fill needs its frost here too.
-    widgets::modal_extras(ctx, egui::Id::unique("whats-new"));
-    let (mut dismiss, mut all) = (false, false);
-    egui::Area::new(egui::Id::unique("whats-new"))
-        .order(egui::Order::Foreground)
-        .pivot(egui::Align2::RIGHT_BOTTOM)
-        .fixed_pos(at + vec2(0.0, 16.0 * (1.0 - t)))
-        .show(ctx, |ui| {
-            ui.multiply_opacity(t);
-            surface().inner_margin(Margin { left: 18, right: 12, top: 14, bottom: 16 }).show(ui, |ui| {
-                ui.set_width(330.0);
-                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.add_space(4.0);
-                        ui.label(egui::RichText::new(crate::tr!("window-updated", version = version.as_str())).font(theme::semibold(15.0)).color(theme::text()));
-                        ui.add_space(3.0);
-                        ui.label(egui::RichText::new(crate::tr!("window-what-changed")).font(theme::regular(13.0)).color(theme::text_dim()));
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                        dismiss = widgets::icon_button(ui, icon::X, 16.0, crate::tr!("window-dismiss"), false).clicked();
-                    });
-                });
-                ui.add_space(10.0);
-                let mut lines: Vec<String> = items.clone();
-                if more > 0 {
-                    lines.push(crate::tr!("window-more-changes", count = more));
-                }
-                for (i, l) in lines.iter().enumerate() {
-                    let faint = more > 0 && i == lines.len() - 1;
-                    let color = if faint { theme::text_dim() } else { body_color() };
-                    let mut j = LayoutJob::single_section(l.clone(), TextFormat { font_id: theme::regular(13.5), color, ..Default::default() });
-                    j.wrap.max_width = 300.0;
-                    j.wrap.max_rows = 1;
-                    let g = ui.fonts_mut(|f| f.layout_job(j));
-                    let (rect, _) = ui.allocate_exact_size(vec2(318.0, 22.0), egui::Sense::hover());
-                    if !faint {
-                        ui.painter().circle_filled(egui::pos2(rect.left() + 5.0, rect.center().y), 2.2, color);
-                    }
-                    ui.painter().galley(egui::pos2(rect.left() + 16.0, rect.center().y - g.size().y / 2.0), g, color);
-                }
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    all = widgets::pill(ui, crate::tr!("window-all-notes"), None, true).clicked();
-                    dismiss |= widgets::pill(ui, crate::tr!("window-got-it"), None, false).clicked();
-                });
-            });
-        });
-    if all {
-        app.notes_dialog = Some(NotesDialog { version: version.clone(), ready: false });
-    }
-    if all || dismiss {
-        app.whats_new = None;
-    }
 }
 
 #[cfg(test)]

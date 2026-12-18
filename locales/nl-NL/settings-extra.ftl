@@ -1,7 +1,6 @@
 ### Options and descriptions used in Settings.
 
 extra-renderer-desc = Gebruikt { $api } (wgpu) in plaats van OpenGL. Kost ongeveer drie keer zoveel geheugen. Probeer dit bij weergaveproblemen met OpenGL. Als { $api } niet start, schakelt de app terug.
-extra-channel-release-desc = Stabiele versies zijn voor dagelijks gebruik. Nachtelijke builds zijn experimenteel en kunnen fouten bevatten.
 extra-theme-accessible-name = Thema: { $name }
 extra-built-in = Ingebouwd
 extra-theme-author = door { $name }

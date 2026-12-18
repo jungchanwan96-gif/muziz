@@ -13,7 +13,6 @@ settings-appearance = दिखावट
 settings-connections = कनेक्शन
 settings-account = खाता
 settings-general = सामान्य
-settings-keyboard-shortcuts = कीबोर्ड शॉर्टकट
 settings-about = ऐप के बारे में
 settings-content-and-ratings = सामग्री और रेटिंग
 settings-advanced = उन्नत
@@ -103,8 +102,6 @@ settings-ratings-hold-to-remove = लाइक हटाने के लिए 
 
 settings-sound = ध्वनि
 settings-volume-normalization = वॉल्यूम सामान्यीकरण
-settings-logarithmic-volume = लघुगणकीय आयतन
-settings-logarithmic-volume-desc = वॉल्यूम स्लाइडर को उस तरह से बाहर रखें जिस तरह से कान तेज़ आवाज़ सुनते हैं, ताकि शांत स्तर इसके पहले कुछ पिक्सेल में न दबें।
 settings-fade-when-pausing = रोकने पर आवाज़ धीरे-धीरे कम करें
 settings-fade-when-pausing-desc = रोकने पर 0.2 सेकंड में आवाज़ धीरे-धीरे कम करता है और दोबारा चलाने पर वापस बढ़ाता है। बंद होने पर गाना तुरंत रुकता है और फिर से चलता है।
 settings-high-quality-audio = उच्च गुणवत्ता वाला ऑडियो
@@ -142,20 +139,8 @@ settings-centre = केंद्र
 
 settings-equalizer = तुल्यकारक
 settings-equalizer-desc = ध्वनि को गहरे बास से तिगुना तक आकार दें। केवल वही बदलता है जो आप सुनते हैं: डाउनलोड नहीं, या जाम में अन्य लोग क्या सुनते हैं।
-settings-preset = प्रीसेट
 settings-custom = कस्टम
-settings-equalizer-preset = इक्वलाइज़र प्रीसेट
 # The equalizer's presets.
-settings-eq-flat = समतल
-settings-eq-bass-boost = बास बूस्ट
-settings-eq-treble-boost = ट्रेबल बूस्ट
-settings-eq-vocal = वोकल
-settings-eq-rock = रॉक
-settings-eq-pop = पॉप
-settings-eq-electronic = इलेक्ट्रॉनिक
-settings-eq-acoustic = अकॉस्टिक
-settings-eq-classical = शास्त्रीय
-settings-eq-late-night = देर रात
 # Not shown: words a search in Settings finds the equalizer by.
 settings-equalizer-search-words = इक्वलाइज़र बैंड बास मध्य तिगुना आवृत्ति
 settings-prevent-clipping = क्लिपिंग रोकें
@@ -546,38 +531,12 @@ settings-esc = एस्क
 
 ## Updates
 
-settings-updates = अद्यतन
-settings-updates-dev-build = अपडेट केवल इंस्टॉल किए गए या पोर्टेबल ऐप में काम करते हैं (यह एक डेवलपमेंट बिल्ड है)।
-settings-checking-for-updates = अपडेट की जांच की जा रही है...
-settings-up-to-date = आप नवीनतम संस्करण ({ $version }) पर हैं।
-settings-update-downloading = डाउनलोड हो रहा है { $version }… { $percent }%
-settings-update-ready = संस्करण { $version } तैयार है। जब आप ytm-rs बंद करते हैं तो यह इंस्टॉल हो जाता है।
-settings-update-available = संस्करण { $version } आ गया है। { $step }
-settings-update-failed = अपडेट की जांच नहीं की जा सकी: { $error }
-settings-update-rate-limited = { $minutes ->
-    [one] GitHub आपके नेटवर्क से अपडेट जाँच सीमित कर रहा है। { $minutes } मिनट में फिर कोशिश करें।
-   *[other] GitHub आपके नेटवर्क से अपडेट जाँच सीमित कर रहा है। { $minutes } मिनट में फिर कोशिश करें।
-}
-settings-version = संस्करण { $version }।
-settings-automatic-updates-desc-packaged = नए संस्करणों की जांच करें और जब कोई संस्करण आ जाए तो आपको बताएं।
-settings-automatic-updates-desc = पृष्ठभूमि में नए संस्करण डाउनलोड करें और ऐप बंद करने पर उन्हें इंस्टॉल करें।
-settings-automatic-updates = स्वचालित अपडेट
-settings-update-channel = चैनल अपडेट करें
-settings-nightly = रात्रिकालीन
-settings-stable = स्थिर
 settings-status = स्थिति
-settings-restart-to-update = अद्यतन करने के लिए पुनः आरंभ करें
 settings-download = डाउनलोड करें
-settings-check-now = अभी जांचें
-settings-another-copy = एक और प्रति
-settings-another-copy-desc = { $kind } से ytm-rs भी इंस्टॉल किया गया है। उस प्रतिलिपि को हटाने के लिए, { $cmd } चलाएँ
 # { $kind } above, for the copy from the .deb, the .rpm or the Arch package (install.sh stays as it is).
 settings-another-copy-deb = .deb पैकेज
 settings-another-copy-arch = Arch पैकेज
 settings-another-copy-rpm = .rpm पैकेज
-settings-whats-new = नया क्या है
-settings-whats-new-in = { $version } में नया क्या है
-
 ## About
 
 settings-about-tagline = एक तेज़, देशी YouTube Music क्लाइंट।
@@ -593,5 +552,3 @@ settings-about-background-credit = Kawarp का एक बंदरगाह, �
 settings-fonts-and-icons = फ़ॉन्ट और चिह्न
 settings-about-fonts-credit = Inter, DM Sans, Google सैन्स फ्लेक्स, Figtree, Instrument Sans (एसआईएल ओएफएल 1.1) • ल्यूसाइड (आईएससी)
 # { $shown } is { $count } written with its thousands separators.
-settings-downloads-and-counting = अब तक { $shown } डाउनलोड
-settings-counting-downloads = डाउनलोड की गिनती हो रही है...

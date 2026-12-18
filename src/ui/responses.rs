@@ -88,6 +88,8 @@ impl App {
                 MediaControlEvent::Play | MediaControlEvent::Pause if self.jam.guest() => self.toggle(),
                 MediaControlEvent::Play if self.resume_at.is_some() => self.toggle(),
                 MediaControlEvent::Play => self.audio.send(AudioCmd::Resume),
+                MediaControlEvent::Pause | MediaControlEvent::Stop
+                    if self.audio_focus.as_ref().is_some_and(crate::audio_focus::AudioFocus::is_media_pause_suppressed) => {}
                 MediaControlEvent::Pause | MediaControlEvent::Stop => self.audio.send(AudioCmd::Pause),
                 MediaControlEvent::Toggle => self.toggle(),
                 MediaControlEvent::Next => self.next(),
@@ -233,22 +235,37 @@ impl App {
             }
             Resp::Explore(e) => {
                 self.explore = Some(e);
-                self.loading = false;
+                self.explore_fetched_at = Some(std::time::Instant::now());
+                if self.page == Page::Explore {
+                    self.loading = false;
+                }
             }
             Resp::Mood(m) => {
                 if self.page == Page::Mood(m.params.clone()) {
                     self.loading = false;
                 }
+                if self.mood.as_ref().is_some_and(|old| old.params != m.params) {
+                    self.park_mood();
+                }
                 self.mood = Some(m);
+                self.mood_fetched_at = Some(std::time::Instant::now());
             }
             Resp::VideoStream { video_id, max_height, stream } => {
                 // Not one asked for before the quality changed.
+                let offset_ms = self.video_clock_offset_ms();
                 if let Some((id, player)) = &mut self.video
                     && *id == video_id
                     && max_height == self.video_quality
                 {
                     let none = stream.is_none();
-                    *player = stream.map(|s| crate::video::Player::start(s, self.backend.http(), self.audio.status.clone()));
+                    *player = stream.map(|s| {
+                        crate::video::Player::start_with_offset(
+                            s,
+                            self.backend.http(),
+                            self.audio.status.clone(),
+                            offset_ms,
+                        )
+                    });
                     if none {
                         // Not the picture from before a change of quality, frozen.
                         self.video_frame = None;
@@ -270,7 +287,11 @@ impl App {
                         self.play_list(r.tracks.clone(), 0);
                     }
                 }
+                if self.search.as_ref().is_some_and(|old| old.query != r.query) {
+                    self.park_search();
+                }
                 self.search = Some(r);
+                self.search_fetched_at = Some(std::time::Instant::now());
                 self.loading = false;
             }
             // Kept while its search is the page shown.
@@ -300,11 +321,15 @@ impl App {
                     self.request_home(None);
                 }
             }
-            Resp::Suggest { query, round, terms, mut hits } => {
+            Resp::Suggest { query, round, mut terms, mut hits } => {
                 if round == self.suggest_round && self.search_text.trim() == query {
                     // Explicit songs stay out while those are hidden. (Episodes come only
                     // with podcasts shown: see `ytm::suggestions`.)
                     hits.retain(|c| !matches!(&c.target, Target::Song(t) if self.hide_explicit && t.explicit));
+                    if query.is_empty() {
+                        terms = self.merge_empty_suggestions(&terms);
+                        hits.clear();
+                    }
                     self.suggestions = (query, terms, hits);
                     self.suggest_sel = None;
                 }
@@ -328,18 +353,26 @@ impl App {
                 self.collection_more(id, load, tracks, set_ids, more, failed);
             }
             Resp::Artist(mut a) => {
-                // A slow answer for an artist left meanwhile doesn't replace the one on screen.
+                // Asked for before a subscribe here was answered, it can be from before that.
+                if let Some(channel) = &a.channel_id {
+                    a.subscribed = self.subscriptions.shown(channel, a.subscribed, a.asked);
+                }
+                // A slow answer for an artist left meanwhile still gets parked into the LRU cache
+                // so returning to that artist is instant!
                 if matches!(&self.page, Page::Artist(id) if *id != a.id) {
+                    self.artist_cache.retain(|(k, _, _)| k != &a.id);
+                    self.artist_cache.insert(0, (a.id.clone(), std::time::Instant::now(), a));
+                    self.artist_cache.truncate(16);
                     return;
                 }
                 if self.page == Page::Artist(a.id.clone()) {
                     self.loading = false;
                 }
-                // Asked for before a subscribe here was answered, it can be from before that.
-                if let Some(channel) = &a.channel_id {
-                    a.subscribed = self.subscriptions.shown(channel, a.subscribed, a.asked);
+                if self.artist.as_ref().is_some_and(|old| old.id != a.id) {
+                    self.park_artist();
                 }
                 self.artist = Some(a);
+                self.artist_fetched_at = Some(std::time::Instant::now());
             }
             Resp::ArtistReleases { id, asked, shelf, page } => {
                 let Some(artist) = self.artist.as_mut().filter(|a| a.id == id && a.asked == asked) else { return };
@@ -352,10 +385,28 @@ impl App {
                 // A half that didn't load keeps what was shown (or last launch's sidebar),
                 // rather than emptying it.
                 if l.playlists_failed {
-                    l.playlists = self.library.as_ref().map(|o| o.playlists.clone()).or_else(|| self.sidebar_cache.clone()).unwrap_or_default();
+                    l.playlists = self
+                        .library
+                        .as_ref()
+                        .map(|o| o.playlists.clone())
+                        .or_else(|| {
+                            self.sidebar_cache
+                                .as_ref()
+                                .map(|c| c.iter().filter(|x| matches!(x.target, Target::Playlist(_))).cloned().collect())
+                        })
+                        .unwrap_or_default();
                 }
                 if l.albums_failed {
-                    l.albums = self.library.as_ref().map(|o| o.albums.clone()).unwrap_or_default();
+                    l.albums = self
+                        .library
+                        .as_ref()
+                        .map(|o| o.albums.clone())
+                        .or_else(|| {
+                            self.sidebar_cache
+                                .as_ref()
+                                .map(|c| c.iter().filter(|x| matches!(x.target, Target::Album(_))).cloned().collect())
+                        })
+                        .unwrap_or_default();
                 }
                 if l.artists_failed {
                     l.artists = self.library.as_ref().map(|o| o.artists.clone()).unwrap_or_default();
@@ -367,11 +418,21 @@ impl App {
                 }).collect();
                 // One deleted here, waiting on its Undo, stays out.
                 l.playlists.retain(|c| !matches!(&c.target, Target::Playlist(p) if self.deleting_soon(p)));
+                // Merge locally saved external albums/playlists (Apple Music, Spotify, Deezer, etc.)
+                // so YouTube Music library reloads never wipe them out.
+                self.merge_saved_external(&mut l);
+                // Protect pending/recent Save-to-Library & Remove-from-Library clicks from stale YTM responses.
+                self.library_saves.reconcile_library(&mut l);
                 super::saved::albums_in(l.albums.iter().filter_map(|c| match &c.target {
                     Target::Album(id) => Some(id.as_str()),
                     _ => None,
                 }));
+                super::saved::playlists_in(l.playlists.iter().filter_map(|c| match &c.target {
+                    Target::Playlist(id) => Some(id.as_str()),
+                    _ => None,
+                }));
                 self.library = Some(l);
+                self.library_fetched_at = Some(std::time::Instant::now());
                 for id in edited {
                     self.sync_card_count(&id);
                 }
@@ -379,14 +440,17 @@ impl App {
             }
             Resp::History(h) => {
                 self.history = Some(h);
+                self.history_fetched_at = Some(std::time::Instant::now());
                 self.loading = false;
             }
             Resp::UploadDeleted(t) => {
                 self.set_uploads(t);
+                self.uploads_fetched_at = Some(std::time::Instant::now());
                 self.toast(crate::tr!("status-upload-deleted"));
             }
             Resp::Uploads(t) => {
                 self.set_uploads(t);
+                self.uploads_fetched_at = Some(std::time::Instant::now());
                 if self.page == Page::Library(LibTab::Uploads) {
                     self.loading = false;
                 }
@@ -681,6 +745,22 @@ impl App {
                 self.go(Page::Playlist(id));
             }
             Resp::PlaylistChanged { id, change } => self.on_playlist_changed(id, change),
+            Resp::LibrarySaved { target, save, ok, error } => {
+                if let Some((revert_to, card)) = self.library_saves.finish(&target, save, ok) {
+                    self.apply_library_save_local(&target, revert_to, card);
+                    if let Some(err) = error {
+                        let op = if save { crate::tr!("ui-save-library") } else { crate::tr!("ui-remove-library") };
+                        self.toast(crate::tr!("backend-error", operation = op, error = err.as_str()));
+                    }
+                } else if ok {
+                    let msg = if save { crate::tr!("status-library-saved") } else { crate::tr!("status-library-removed") };
+                    self.toast(msg);
+                    if matches!(target, Target::Song(_)) && self.lists.known(crate::ytm::LIBRARY_SONGS) {
+                        self.load_list(crate::ytm::LIBRARY_SONGS, false, true);
+                    }
+                    self.request_library();
+                }
+            }
             Resp::Subscribed { channel_id, on, ok } => {
                 // As it now stands, over a reload fetched before the change.
                 let now = self.subscriptions.finish(&channel_id, on, ok);
@@ -779,6 +859,10 @@ impl App {
                         Some(song) => {
                             let song = Track { album: song.album.or(track.album.clone()), thumbs: if song.thumbs.is_empty() { track.thumbs.clone() } else { song.thumbs }, ..song };
                             self.playing_as = Some(PlayingAs { generation, listed: track.id.clone(), song: song.clone() });
+                            if !self.music_videos.contains_key(&song.id) {
+                                self.music_videos.insert(song.id.clone(), None);
+                                self.backend.request(Req::MusicVideo(song.clone()));
+                            }
                             song
                         }
                         None => {
@@ -865,13 +949,14 @@ impl App {
     /// section still waits on the same token (a refresh or another query since, it's stale).
     fn more_search(&mut self, query: String, scope: Scope, section: SearchSection, token: String, tracks: Vec<Track>, continuation: Option<String>) {
         let found = match scope {
-            Scope::Everywhere => self.search.as_mut().filter(|r| r.query == query),
+            Scope::Everywhere | Scope::Video => self.search.as_mut().filter(|r| r.query == query),
             _ => self.scoped.iter_mut().find(|r| r.query == query && r.scope == scope),
         };
         let Some(r) = found else { return };
         let (listed, loading, more) = match section {
             SearchSection::Songs => (&mut r.tracks, &mut r.tracks_more_loading, &mut r.tracks_more),
             SearchSection::Videos => (&mut r.videos, &mut r.videos_more_loading, &mut r.videos_more),
+            SearchSection::Karaoke => return,
         };
         if more.as_deref() != Some(token.as_str()) {
             return;
@@ -904,6 +989,9 @@ impl App {
             picks_expanded: false,
         });
         self.home_loading = false;
+        if !self.home_mood {
+            self.home_fetched_at = Some(std::time::Instant::now());
+        }
         if self.page == Page::Home {
             self.loading = false;
         }
@@ -911,6 +999,12 @@ impl App {
         if let Some(h) = self.home.as_ref().filter(|h| !self.home_mood && !h.shelves.is_empty() && !h.chips.iter().any(|c| c.selected)) {
             let cache = super::HomeCache { logged_in: self.logged_in, hl: self.locale.hl.to_owned(), gl: self.locale.gl.to_owned(), chips: h.chips.clone(), shelves: h.shelves.clone() };
             super::HomeCache::store(self.backend.data_dir(), Some(cache));
+        }
+        // Apple-style speculative background pre-warming: once Home is ready, silently warm
+        // Explore in the background so the very first visit to Explore opens at 0ms.
+        if !self.explore_prefetched && self.explore.is_none() && std::env::var_os("YTM_SMOKE").is_none() {
+            self.explore_prefetched = true;
+            self.backend.request(Req::Explore(self.preferred_artist_ids()));
         }
     }
 
@@ -1088,8 +1182,6 @@ impl App {
             PlaylistChange::Updated => crate::tr!("status-playlist-updated"),
             PlaylistChange::Sorted => crate::tr!("status-playlist-sorted"),
             PlaylistChange::SortFailed => crate::tr!("status-playlist-sort-failed"),
-            PlaylistChange::SavedToLibrary => crate::tr!("status-library-saved"),
-            PlaylistChange::RemovedFromLibrary => crate::tr!("status-library-removed"),
         };
         self.toast(message);
     }
@@ -1157,12 +1249,24 @@ impl App {
         self.account_avatar = None;
         self.sidebar_cache = None;
         self.library = None;
+        self.library_fetched_at = None;
         self.history = None;
+        self.history_fetched_at = None;
         self.uploads = None;
+        self.uploads_fetched_at = None;
         self.scoped.clear();
+        self.search_cache.clear();
+        self.search_fetched_at = None;
         // Whether it's subscribed is this account's (or channel's) to say.
         self.artist = None;
+        self.artist_fetched_at = None;
+        self.artist_cache.clear();
+        self.explore_fetched_at = None;
+        self.explore_prefetched = false;
+        self.mood_cache.clear();
+        self.mood_fetched_at = None;
         self.subscriptions = Default::default();
+        self.library_saves = Default::default();
         // Your own playlists show differently (and private ones not at all) to another
         // account, and its likes aren't this one's.
         self.lists.clear();
@@ -1187,11 +1291,12 @@ impl App {
         (self.link_pending, self.link_preview) = (None, None);
         // History, Uploads and a search's Library or Uploads tab went above: asked for again
         // with a new load, so the page waits for this account's and its failure shows.
-        let scoped = matches!(&self.page, Page::Search(q) if self.scope_for(q) != Scope::Everywhere);
+        let scoped = matches!(&self.page, Page::Search(q) if matches!(self.scope_for(q), Scope::Library | Scope::Uploads));
         if self.page_list().is_some() || scoped || matches!(self.page, Page::Artist(_) | Page::Library(LibTab::History | LibTab::Uploads)) {
             self.refresh();
         }
         self.home = None;
+        self.home_fetched_at = None;
         self.home_loading = true;
         self.home_mood = false;
         // The last account's: the next launch waits for this one's.
@@ -1205,9 +1310,9 @@ impl App {
         self.toast(if v { crate::tr!("status-signed-in") } else { crate::tr!("status-signed-out") });
     }
 
-    /// Whether the page is still waiting for its first data.
+    /// Whether the page is still waiting for its first data (never true once a cached copy is on screen).
     fn page_waiting(&self) -> bool {
-        self.loading || (self.page == Page::Home && self.home_loading)
+        self.loading || (self.page == Page::Home && self.home_loading && self.home.is_none())
     }
 
     /// A request failed: what waited for it stops waiting, and the error shows. `load`: the

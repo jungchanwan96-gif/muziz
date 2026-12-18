@@ -17,6 +17,7 @@ pub struct Variant {
     ico: &'static [u8],
     /// A 128 px square of it filled to the edges, for a badge cut to a circle (Discord's
     /// card): the website serves the same file, at [`Variant::badge_url`].
+    #[allow(dead_code)]
     pub badge: &'static [u8],
 }
 
@@ -58,6 +59,7 @@ impl Variant {
     }
 
     /// The icon whose badge is at `url`.
+    #[allow(dead_code)]
     pub fn by_badge_url(url: &str) -> Option<&'static Self> {
         ALL.iter().find(|v| url.strip_prefix(BADGE_BASE).and_then(|f| f.strip_suffix(".png")) == Some(v.id))
     }
@@ -97,13 +99,15 @@ const ICON_CANVAS: u32 = 256;
 /// Apple's icon grid puts the body at about 80% of the canvas (824 of 1024 px); the other icons
 /// are full-bleed squares, so they shrink to this.
 const DOCK_BODY: u32 = 208;
-/// The classic logo is already padded inside its canvas and wider than tall (about 242 px of 256
-/// wide), so it shrinks by 0.85 to land at the same visible width as the others.
-const CLASSIC_BODY: u32 = 218;
+/// `classic` now ships from a full-bleed squircle (`icon.ico`), so shrink it to `DOCK_BODY` just like the other variants.
+const CLASSIC_BODY: u32 = DOCK_BODY;
 
 /// `img` shrunk to `body` px square and centered on a transparent canvas of its own size.
 fn inset(img: &image::RgbaImage, body: u32) -> image::RgbaImage {
     let (w, h) = img.dimensions();
+    if body == w && w == h {
+        return img.clone();
+    }
     let small = image::imageops::resize(img, body, body, image::imageops::FilterType::Lanczos3);
     let mut canvas = image::RgbaImage::new(w, h);
     image::imageops::replace(&mut canvas, &small, i64::from((w - body) / 2), i64::from((h - body) / 2));

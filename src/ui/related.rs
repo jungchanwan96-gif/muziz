@@ -111,16 +111,21 @@ pub fn panel(app: &mut App, ui: &mut Ui, now: f64) {
                             if cards.is_empty() {
                                 continue;
                             }
-                            widgets::shelf_header(ui, title, s.strapline.as_deref(), None, None);
-                            egui::ScrollArea::horizontal().id_salt(("np-related-cards", &video, i, &s.title)).auto_shrink([false, true]).show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 14.0;
-                                    for c in cards {
-                                        let is_liked = matches!(&c.target, Target::Song(t) if app.liked.contains(&t.id));
-                                        widgets::card(ui, c, CARD, is_liked, None, &mut app.actions);
-                                    }
-                                });
-                                ui.add_space(4.0);
+                            let shelf_id = format!("np-related-{video}-{i}-{}", s.title);
+                            let (l, r) = widgets::shelf_header(
+                                ui,
+                                title,
+                                s.strapline.as_deref(),
+                                None,
+                                Some(widgets::shelf_arrows(ui, &shelf_id, false)),
+                            );
+                            let nudge = r as i32 - l as i32;
+                            widgets::h_scroll_cards(ui, &shelf_id, nudge, &cards, CARD, 14.0, |ui| {
+                                ui.spacing_mut().item_spacing.x = 14.0;
+                                for c in &cards {
+                                    let is_liked = matches!(&c.target, Target::Song(t) if app.liked.contains(&t.id));
+                                    widgets::card(ui, c, CARD, is_liked, None, &mut app.actions);
+                                }
                             });
                             ui.add_space(16.0);
                         }
@@ -147,6 +152,7 @@ mod tests {
             strap_thumb: None,
             own: false,
             speed_dial: false,
+            more: None,
             kind: ShelfKind::Cards(Vec::new()),
         }
     }

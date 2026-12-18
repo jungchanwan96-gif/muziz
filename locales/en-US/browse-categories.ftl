@@ -45,5 +45,3 @@ genre-schlager = Schlager
 genre-soundtracks = Soundtracks & musicals
 home-throwback = Throwback
 home-song-mixes = Song mixes
-home-section-options = Options for { $title }
-home-hide-section = Hide this section
