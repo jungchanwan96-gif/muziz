@@ -980,9 +980,22 @@ impl App {
         if chips.is_empty() {
             chips = self.home.as_ref().map(|h| h.chips.clone()).unwrap_or_default();
         }
+        // Hard-pin MY MUZIZ (Quick picks) to index 0 so it always anchors the top of Home,
+        // even across refreshes, account feeds with Listen again / Speed dial, or mood filters.
+        let mut shelves = page.shelves;
+        if let Some(qp) = crate::model::quick_picks(&shelves, self.locale.hl) {
+            if qp > 0 {
+                let my_muziz = shelves.remove(qp);
+                shelves.insert(0, my_muziz);
+            }
+        } else if let Some(prev_muziz) = self.home.as_ref().and_then(|h| {
+            crate::model::quick_picks(&h.shelves, self.locale.hl).and_then(|i| h.shelves.get(i).cloned())
+        }) {
+            shelves.insert(0, prev_muziz);
+        }
         self.home = Some(HomeState {
             chips,
-            shelves: page.shelves,
+            shelves,
             continuation: page.continuation,
             loading_more: None,
             picks_loading: false,

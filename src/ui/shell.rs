@@ -274,8 +274,10 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64) {
             painter.rect_filled(screen, 0.0, Color32::from_white_alpha((wash * 255.0).round() as u8));
         }
     } else if mode != BgMode::Solid {
-        // Keep text readable: darken toward the bottom and under the sidebar.
-        vgradient(&painter, screen, theme::shade(0.12), theme::shade(0.55));
+        // Keep text readable: darken toward the bottom and add a delicate adaptive scrim on bright covers
+        // (lime yellow, white, pastel pink) so white headings & card metadata never wash out.
+        let extra = theme::bright_cover_scrim_alpha(app.art_brightness);
+        vgradient(&painter, screen, theme::shade((0.12 + extra).min(0.50)), theme::shade((0.55 + extra * 0.45).min(0.76)));
     }
     // A theme's own gradients over the pages.
     // A wash meant for dark pages would only dirty light ones.
@@ -323,7 +325,9 @@ fn sidebar_button(app: &mut App, ui: &Ui, r: Rect, resp: egui::Response) {
     let rail = is_rail(app);
     let label = if rail { crate::tr!("nav-expand-sidebar") } else { crate::tr!("settings-collapse-sidebar") };
     let resp = named(resp, label).on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+    let h_raw = widgets::icon_hover(ui.ctx(), resp.id, resp.hovered());
+    let h = h_raw.clamp(0.0, 1.0);
+    let scale = widgets::icon_tactile_scale(h_raw, resp.is_pointer_button_down_on());
     let color = theme::lerp_color(theme::text_dim(), theme::text(), h);
     if cfg!(target_os = "macos") {
         let p = ui.painter();
@@ -334,20 +338,20 @@ fn sidebar_button(app: &mut App, ui: &Ui, r: Rect, resp: egui::Response) {
         if !rail {
             p.circle_stroke(c, radius, egui::Stroke::new(1.0, theme::glass(0.12)));
         }
-        let glyph = Rect::from_center_size(c, vec2(16.0, 13.0));
-        let stroke = egui::Stroke::new(1.4, color);
-        p.rect_stroke(glyph, 3.0, stroke, egui::StrokeKind::Inside);
-        let divider = glyph.left() + 5.7;
+        let glyph = Rect::from_center_size(c, vec2(16.0, 13.0) * scale);
+        let stroke = egui::Stroke::new(1.4 * scale, color);
+        p.rect_stroke(glyph, 3.0 * scale, stroke, egui::StrokeKind::Inside);
+        let divider = glyph.left() + 5.7 * scale;
         p.line_segment([pos2(divider, glyph.top() + 1.0), pos2(divider, glyph.bottom() - 1.0)], stroke);
         for dy in [-2.5, 0.0, 2.5] {
-            p.circle_filled(pos2(glyph.left() + 3.2, c.y + dy), 0.65, color);
+            p.circle_filled(pos2(glyph.left() + 3.2 * scale, c.y + dy * scale), 0.65 * scale, color);
         }
         widgets::focus_ring(ui, &resp, r, radius);
     } else {
         ui.painter().circle_filled(r.center(), 18.0, theme::glass(0.08 * h));
         for dy in [-5.5, 0.0, 5.5] {
-            let y = r.center().y + dy;
-            ui.painter().line_segment([pos2(r.center().x - 8.0, y), pos2(r.center().x + 8.0, y)], egui::Stroke::new(1.8, color));
+            let y = r.center().y + dy * scale;
+            ui.painter().line_segment([pos2(r.center().x - 8.0 * scale, y), pos2(r.center().x + 8.0 * scale, y)], egui::Stroke::new(1.8 * scale, color));
         }
     }
     if resp.clicked() {
@@ -646,7 +650,9 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     let p = app.page.clone();
     let logged_in = app.logged_in;
     let settings_open = app.settings_open;
-    let nav = |ui: &mut Ui, glyph: char, label: &str, page: Page, selected: bool, go_to: &mut Option<Page>| {
+    let (nav_active_fill, nav_active_rim, nav_active_fg) = theme::active_tab_colors(ui.ctx());
+    let nav_pill_slot = ui.painter().add(egui::Shape::Noop);
+    let nav = |ui: &mut Ui, glyph: char, label: &str, page: Page, selected: bool, track_pill: bool, go_to: &mut Option<Page>| -> Option<Rect> {
         // Settings open over the page, the page's row isn't the one you're on.
         let selected = selected && (page == Page::Settings || !settings_open);
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), nav_h), Sense::click());
@@ -674,13 +680,27 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
             resp = if collapsed { widgets::side_tip(resp, &tip) } else { resp.on_hover_text(tip) };
         }
         let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
-        let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.2);
+        let s = theme::anim_spring_tier(ui.ctx(), resp.id.with("s"), if selected { 1.0 } else { 0.0 }, theme::SpringTier::Tap).clamp(0.0, 1.0);
         // The icon and label go by the row, not by its highlight, which a theme's
         // `side_margin` insets: so the icons line up with the menu button and the covers
         // (on the rail too, centred in their highlight there) (#440).
         let rect = rect.shrink2(vec2(item.side_margin, 0.0));
         let fill_rect = if item.hover_zoom != 1.0 { Rect::from_center_size(rect.center(), rect.size() * (1.0 + (item.hover_zoom - 1.0) * h)) } else { rect };
-        let icon_fg = nav_bg(ui, look, fill_rect, h, s);
+        // When the unified sliding pill handles the active background, only draw hover here
+        // and use automatic high-contrast foreground (`nav_active_fg`) over the poster-mapped pill.
+        let bg_s = if track_pill { 0.0 } else { s };
+        let _ = nav_bg(ui, look, fill_rect, h, bg_s);
+        let icon_fg = if track_pill {
+            let off_col = theme::lerp_color(theme::text_dim(), theme::text(), h);
+            theme::lerp_color(off_col, nav_active_fg, s)
+        } else {
+            let base = theme::lerp_color(theme::text_dim(), theme::text(), (h + s).min(1.0));
+            match look.style {
+                crate::preset::NavStyle::Text | crate::preset::NavStyle::Accent => theme::lerp_color(base, look.accent, s),
+                crate::preset::NavStyle::Inverse => theme::lerp_color(base, theme::on_text(), s),
+                _ => base,
+            }
+        };
         if item.press > 0.0 && resp.is_pointer_button_down_on() {
             ui.painter().rect_filled(rect, look.radius, theme::glass(item.press));
         }
@@ -693,11 +713,16 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
             ui.painter().galley(pos2(rect.center().x, rect.center().y + 14.0) - g.size() / 2.0, g, icon_fg);
         }
         if a > 0.0 {
-            let fg = theme::lerp_color(theme::text_dim(), theme::text(), (h + s).min(1.0));
-            let fg = match look.style {
-                crate::preset::NavStyle::Text => theme::lerp_color(fg, look.accent, s),
-                crate::preset::NavStyle::Inverse => theme::lerp_color(fg, theme::on_text(), s),
-                _ => fg,
+            let fg = if track_pill {
+                let off_col = theme::lerp_color(theme::text_dim(), theme::text(), h);
+                theme::lerp_color(off_col, nav_active_fg, s)
+            } else {
+                let fg = theme::lerp_color(theme::text_dim(), theme::text(), (h + s).min(1.0));
+                match look.style {
+                    crate::preset::NavStyle::Text => theme::lerp_color(fg, look.accent, s),
+                    crate::preset::NavStyle::Inverse => theme::lerp_color(fg, theme::on_text(), s),
+                    _ => fg,
+                }
             };
             let at = pos2(x0 + 48.0 + slid, rect.center().y - text.size().y / 2.0);
             ui.painter().galley(at, text, theme::with_alpha(fg, a * lerp(idle..=1.0, (h + s).min(1.0))));
@@ -705,15 +730,37 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         if resp.clicked() {
             *go_to = Some(page);
         }
+        (track_pill && selected).then_some(rect)
     };
-    nav(ui, icon::HOUSE, crate::tr!("settings-home"), Page::Home, p == Page::Home, &mut go_to);
-    nav(ui, icon::COMPASS, crate::tr!("nav-explore"), Page::Explore, matches!(p, Page::Explore | Page::Mood(_)), &mut go_to);
-    nav(ui, icon::LIBRARY, crate::tr!("nav-library"), Page::Library(LibTab::Playlists), matches!(p, Page::Library(_)), &mut go_to);
+    let r_home = nav(ui, icon::HOUSE, crate::tr!("settings-home"), Page::Home, p == Page::Home, true, &mut go_to);
+    let r_explore = nav(ui, icon::COMPASS, crate::tr!("nav-explore"), Page::Explore, matches!(p, Page::Explore | Page::Mood(_)), true, &mut go_to);
+    let r_lib = nav(ui, icon::LIBRARY, crate::tr!("nav-library"), Page::Library(LibTab::Playlists), matches!(p, Page::Library(_)), true, &mut go_to);
     let jam_label = match app.jam.member_count() {
         n if app.jam.active() && n > 0 => crate::tr!("jam-listening-count", count = n),
         _ => crate::tr!("nav-listen-together").to_owned(),
     };
-    nav(ui, icon::USERS, &jam_label, Page::Jam, p == Page::Jam, &mut go_to);
+    let r_jam = nav(ui, icon::USERS, &jam_label, Page::Jam, p == Page::Jam, true, &mut go_to);
+    let active_nav_rect = r_home.or(r_explore).or(r_lib).or(r_jam);
+
+    // Paint the Sidebar Sliding Pill Indicator cleanly behind the 4 primary navigation rows.
+    let pill_vis = theme::anim_spring_tier(ui.ctx(), "sidebar-nav-pill-vis", if active_nav_rect.is_some() { 1.0 } else { 0.0 }, theme::SpringTier::Tap).clamp(0.0, 1.0);
+    let last_key = egui::Id::unique("sidebar-nav-pill-last");
+    if let Some(r) = active_nav_rect {
+        ui.ctx().data_mut(|d| d.insert_temp(last_key, r));
+    }
+    if pill_vis > 0.005
+        && let Some(target_r) = active_nav_rect.or_else(|| ui.ctx().data(|d| d.get_temp::<Rect>(last_key)))
+    {
+        let pill_r = theme::anim_spring_rect(ui.ctx(), "sidebar-nav-pill", target_r, theme::SpringTier::Tap);
+        let rad = look.radius.max(10.0);
+        ui.painter().set(
+            nav_pill_slot,
+            egui::Shape::Vec(vec![
+                egui::Shape::rect_filled(pill_r, rad, nav_active_fill.gamma_multiply(pill_vis)),
+                egui::Shape::rect_stroke(pill_r, rad, egui::Stroke::new(1.0, nav_active_rim.gamma_multiply(pill_vis)), egui::StrokeKind::Inside),
+            ]),
+        );
+    }
 
     ui.add_space(14.0);
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
@@ -756,7 +803,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                     }
                 } else {
                     ui.multiply_opacity(2.0 * t - 1.0);
-                    nav(ui, icon::CIRCLE_USER, crate::tr!("nav-sign-in"), Page::Settings, false, &mut go_to);
+                    nav(ui, icon::CIRCLE_USER, crate::tr!("nav-sign-in"), Page::Settings, false, false, &mut go_to);
                     if go_to.is_some() {
                         app.settings_tab = super::pages::SettingsTab::Account;
                         app.settings_page = true;
@@ -940,7 +987,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         });
     });
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-        nav(ui, icon::SETTINGS, crate::tr!("settings-title"), Page::Settings, app.settings_open, &mut go_to);
+        nav(ui, icon::SETTINGS, crate::tr!("settings-title"), Page::Settings, app.settings_open, false, &mut go_to);
         if let Some((ver, download_url)) = update_banner {
             ui.add_space(6.0);
             let h = if collapsed { 40.0 } else { 54.0 };
@@ -1108,12 +1155,13 @@ fn refresh_button(ui: &mut Ui) -> egui::Response {
     let d = SIZE + 18.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(d), Sense::click());
     let resp = named(resp, crate::tr!("nav-refresh")).on_hover_text(crate::tr!("nav-refresh-shortcut")).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+    let h_raw = widgets::icon_hover(ui.ctx(), resp.id, resp.hovered());
+    let h = h_raw.clamp(0.0, 1.0);
     if h > 0.0 {
         ui.painter().circle_filled(rect.center(), d / 2.0, theme::glass(0.10 * h));
     }
     let color = theme::lerp_color(theme::text_dim(), theme::text(), h);
-    let press = if resp.is_pointer_button_down_on() { 0.9 } else { 1.0 };
+    let press = widgets::icon_tactile_scale(h_raw, resp.is_pointer_button_down_on());
     // On Lucide's 24-unit grid, centred on (12, 12).
     let unit = SIZE * press / 24.0;
     let at = |x: f32, y: f32| rect.center() + vec2(x - 12.0, y - 12.0) * unit;
@@ -1429,7 +1477,8 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         let b = Rect::from_center_size(pos2(rect.right() - 25.0, rect.center().y), Vec2::splat(30.0));
         let name = if busy { crate::tr!("recognize-cancel") } else { crate::tr!("recognize-overline") };
         let resp = named(ui.interact(b, ui.scope_id().with("search-recognize"), Sense::click()), name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+        let h_raw = widgets::icon_hover(ui.ctx(), resp.id, resp.hovered());
+        let h = h_raw.clamp(0.0, 1.0);
         if h > 0.0 {
             ui.painter().circle_filled(b.center(), 15.0, theme::glass(0.10 * h));
         }
@@ -1438,18 +1487,21 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
         } else {
             theme::lerp_color(theme::text_dim(), theme::text(), h)
         };
-        super::shazam_icon::paint_badge(ui, b.center(), 18.0, fg);
+        let scale = widgets::icon_tactile_scale(h_raw, resp.is_pointer_button_down_on());
+        super::shazam_icon::paint_badge(ui, b.center(), 18.0 * scale, fg);
         if resp.clicked() {
             super::recognize::toggle(app);
         }
         if clearable {
             let x = Rect::from_center_size(pos2(rect.right() - 57.0, rect.center().y), Vec2::splat(30.0));
             let resp = named(ui.interact(x, ui.scope_id().with("search-clear"), Sense::click()), crate::tr!("nav-clear-search")).on_hover_cursor(egui::CursorIcon::PointingHand);
-            let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+            let h_raw = widgets::icon_hover(ui.ctx(), resp.id, resp.hovered());
+            let h = h_raw.clamp(0.0, 1.0);
             if h > 0.0 {
                 ui.painter().circle_filled(x.center(), 15.0, theme::glass(0.10 * h));
             }
-            icon_at(ui, x.center(), icon::X, 16.0, theme::lerp_color(theme::text_dim(), theme::text(), h));
+            let scale = widgets::icon_tactile_scale(h_raw, resp.is_pointer_button_down_on());
+            icon_at(ui, x.center(), icon::X, 16.0 * scale, theme::lerp_color(theme::text_dim(), theme::text(), h));
             if resp.clicked() {
                 app.search_text.clear();
                 app.suggestions = Default::default();
@@ -1537,7 +1589,7 @@ pub fn suggestions(app: &mut App, ctx: &egui::Context) {
     let Some(rect) = app.search_rect else { return };
     // Through a press on a remove button too: its release briefly takes the box's focus.
     let show = (app.search_focused || app.forget_held || app.search_menu) && suggesting_any(app) && !app.np_open;
-    let t = theme::anim_spring(ctx, "suggest-open", if show { 1.0 } else { 0.0 }, 0.22, 0.95).clamp(0.0, 1.0);
+    let t = theme::anim_spring_tier(ctx, "suggest-open", if show { 1.0 } else { 0.0 }, theme::SpringTier::Sheet).clamp(0.0, 1.0);
     if t <= 0.001 {
         app.search_menu = false;
         return;
@@ -1558,17 +1610,23 @@ pub fn suggestions(app: &mut App, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.set_opacity(t);
             let drop_r = app.look().app.search_look.drop_radius.unwrap_or(14.0).clamp(0.0, 40.0);
+            let (t3_fill, t3_border, t3_shadow) = theme::tier3_surface(ctx);
             if let (Some(g), Some(last)) = (app.look().app.glass.search_drop, ctx.memory(|m| m.area_rect(egui::Id::unique("suggestions"))))
                 && !theme::light()
             {
                 crate::shader::frost(ui.painter(), last, crate::shader::Frost { look: g, radius: drop_r, opacity: t, fade: 0.0 });
             }
+            let drop_fill = if app.look().app.glass.search_drop.is_some() && crate::shader::glass_ready() && !theme::light() {
+                theme::with_alpha(t3_fill, sl.drop_alpha.unwrap_or(app.look().app.menu_look.alpha).max(0.76))
+            } else {
+                t3_fill
+            };
             egui::Frame::new()
-                .fill(if app.look().app.glass.search_drop.is_some() && crate::shader::glass_ready() && !theme::light() { theme::with_alpha(crate::preset::hex(&app.look().app.menu_color).unwrap_or(Color32::from_rgb(38, 34, 42)), sl.drop_alpha.unwrap_or(app.look().app.menu_look.alpha)) } else { theme::menu_fill() })
+                .fill(drop_fill)
                 .corner_radius(if sl.attached { egui::CornerRadius { nw: 0, ne: 0, sw: drop_r as u8, se: drop_r as u8 } } else { egui::CornerRadius::same(drop_r as u8) })
-                .stroke(egui::Stroke::new(if sl.drop_ring > 0.0 { 1.0 } else { 0.0 }, theme::glass(sl.drop_ring)))
+                .stroke(egui::Stroke::new(1.0, t3_border))
                 .inner_margin(6)
-                .shadow(egui::epaint::Shadow { offset: [0, 6], blur: 64, spread: 0, color: theme::shade(0.16) })
+                .shadow(egui::epaint::Shadow { offset: [0, 12], blur: 40, spread: 0, color: t3_shadow })
                 .show(ui, |ui| {
                     ui.set_width(rect.width() - 12.0);
                     if !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
@@ -1870,6 +1928,10 @@ fn suggestion_text(ui: &Ui, pos: Pos2, text: &str, typed: &str, width: f32) {
 pub const DOCK_HEIGHT: f32 = 64.0;
 pub const DOCK_BOTTOM_MARGIN: f32 = 18.0;
 pub const DOCK_SIDE_MARGIN: f32 = 24.0;
+const DOCK_TR_H: f32 = 38.0;
+const DOCK_TR_SIDE: f32 = 38.0;
+const DOCK_TR_PLAY_W: f32 = 64.0;
+const DOCK_TR_GAP: f32 = 10.0;
 
 /// Where the floating pill player dock sits inside its bottom panel `slot`.
 pub fn floating_rect(_look: &crate::preset::Preset, slot: Rect) -> Rect {
@@ -1878,28 +1940,79 @@ pub fn floating_rect(_look: &crate::preset::Preset, slot: Rect) -> Rect {
     Rect::from_center_size(slot.center(), vec2(w, h))
 }
 
+/// Seamless subpixel-antialiased 1px inside capsule stroke whose luminance falls off smoothly
+/// from a subtle top specular highlight around both rounded ends to a softer bottom edge.
+fn paint_glass_pill_rim(painter: &egui::Painter, r: Rect, radius: f32) {
+    let rad = radius.min(r.height() * 0.5).min(r.width() * 0.5);
+    if rad <= 1.5 {
+        return;
+    }
+    const ARC_STEPS: usize = 40;
+    let cy = r.center().y;
+    let rx = r.right() - rad;
+    let lx = r.left() + rad;
+    let mut ring: Vec<(egui::Pos2, Vec2)> = Vec::with_capacity((ARC_STEPS + 1) * 2);
+    for i in 0..=ARC_STEPS {
+        let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (i as f32 / ARC_STEPS as f32);
+        let n = vec2(a.cos(), a.sin());
+        ring.push((pos2(rx + n.x * rad, cy + n.y * rad), n));
+    }
+    for i in 0..=ARC_STEPS {
+        let a = std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (i as f32 / ARC_STEPS as f32);
+        let n = vec2(a.cos(), a.sin());
+        ring.push((pos2(lx + n.x * rad, cy + n.y * rad), n));
+    }
+    let top_col = theme::tier1_specular_rim();
+    let bot_col = if theme::light() { Color32::from_black_alpha(24) } else { Color32::from_white_alpha(16) };
+    let mut mesh = egui::Mesh::default();
+    let n_pts = ring.len();
+    // 4-ring feathered strip (0.45px AA feather outside/inside around a 0.85px crisp core).
+    let offsets = [0.0_f32, 0.45, 1.15, 1.65];
+    let alphas = [0.0_f32, 1.0, 1.0, 0.0];
+    for &(p, normal) in &ring {
+        let t = ((p.y - r.top()) / r.height().max(1.0)).clamp(0.0, 1.0);
+        let top_light = (1.0 - t).powf(1.8);
+        let col = if theme::light() {
+            theme::lerp_color(bot_col, top_col, top_light)
+        } else {
+            let a = egui::lerp(bot_col.a() as f32..=top_col.a() as f32, top_light).round() as u8;
+            Color32::from_white_alpha(a)
+        };
+        for (&off, &af) in offsets.iter().zip(alphas.iter()) {
+            let c = if af == 0.0 { Color32::TRANSPARENT } else { col };
+            mesh.colored_vertex(p - normal * off, c);
+        }
+    }
+    for i in 0..n_pts {
+        let next = (i + 1) % n_pts;
+        let b0 = (i * 4) as u32;
+        let b1 = (next * 4) as u32;
+        for k in 0..3u32 {
+            mesh.add_triangle(b0 + k, b1 + k, b1 + k + 1);
+            mesh.add_triangle(b0 + k, b1 + k + 1, b0 + k + 1);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// The unified Figma floating frosted-glass player dock, rendered over every page and Now Playing.
 pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
     let r = floating_rect(app.look(), slot);
     let radius = r.height() * 0.5;
     // Takes the pointer from the page under it, also between buttons.
     ui.interact(r, ui.scope_id().with("bar-back"), Sense::click());
+    let accent = app.accent_color();
     widgets::soft_shadow(ui, r.translate(vec2(0.0, 10.0)), radius, 34.0, 0.34);
     if crate::shader::glass_ready() && !theme::light() {
         crate::shader::frost(ui.painter(), r, crate::shader::Frost { look: [16.0, 1.15, 0.96], radius, opacity: 1.0, fade: 0.0 });
     }
     let fill = if theme::light() {
-        Color32::from_rgba_unmultiplied(244, 245, 250, 218)
+        theme::tint_surface(Color32::from_rgba_unmultiplied(244, 245, 250, 222), accent, 0.03)
     } else {
-        Color32::from_rgba_unmultiplied(10, 12, 18, 128)
-    };
-    let border = if theme::light() {
-        Color32::from_black_alpha(20)
-    } else {
-        Color32::WHITE.gamma_multiply(0.10)
+        theme::tint_surface(Color32::from_rgba_unmultiplied(12, 13, 19, 138), accent, 0.055)
     };
     ui.painter().rect_filled(r, radius, fill);
-    ui.painter().rect_stroke(r, radius, egui::Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    paint_glass_pill_rim(ui.painter(), r, radius);
     let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(r));
     bar.set_clip_rect(r);
     player_bar(app, &mut bar, now);
@@ -1908,12 +2021,8 @@ pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
     if !app.mascot_enabled {
         return;
     }
-    let btn_h = 36.0;
-    let side_w = 36.0;
-    let play_w = 54.0;
-    let t_gap = 10.0;
-    let edge_pad = ((r.height() - btn_h) * 0.5).max(0.0);
-    let play_cx = r.right() - edge_pad - side_w - t_gap - play_w * 0.5;
+    let edge_pad = ((r.height() - DOCK_TR_H) * 0.5).max(0.0);
+    let play_cx = r.right() - edge_pad - DOCK_TR_SIDE - DOCK_TR_GAP - DOCK_TR_PLAY_W * 0.5;
     let playing_now = app.playing() && app.current().is_some();
     let raw_spec = if playing_now { app.audio.status.spectrum() } else { [0.0; crate::audio::spectrum::BARS] };
     // 24 logarithmic bands (40 Hz..16 kHz): [0..5] Sub-Bass/Kick, [6..13] Vocal Mid, [14..24] High/Air.
@@ -1979,6 +2088,11 @@ pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
             ));
         (i.focused, interacted)
     });
+    let poster_rim = if app.mascot_follow_poster && app.current().is_some() {
+        Some(theme::legible_accent(theme::poster_accent(ui.ctx())))
+    } else {
+        None
+    };
     let sig = super::mascot::Signals {
         playing: playing_now,
         buffering: app.buffering,
@@ -1997,31 +2111,30 @@ pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
         is_late_night: hour >= 23 || hour < 5,
         window_focused,
         user_interacted,
+        poster_rim,
     };
     super::mascot::paint_on_toolbar(&mut app.mascot, ui, pos2(play_cx, r.top() + 1.5), ui.ctx().content_rect(), sig, now);
 }
 
 /// Paint Figma's frosted Liquid Glass pill/circle transport button (`4137:3462`/`3467`/`3472`):
 /// translucent white fill, luminous inner white glow, and subtle 1.2px perimeter rim.
-fn paint_glass_transport_pill(painter: &egui::Painter, rect: Rect, hover: f32, down: bool, primary: bool) {
-    let r = rect.height() * 0.5;
-    let light = theme::light();
-    let base_a = if primary { 0.24 } else { 0.14 };
-    let fill_a = (base_a + 0.10 * hover + if down { 0.06 } else { 0.0 }).clamp(0.0, 0.55);
-    let fill = if light {
-        Color32::from_rgba_unmultiplied(24, 26, 34, (fill_a * 255.0) as u8)
+/// Circular frosted glass Prev/Next button matching Mini View Card's transport cluster:
+/// subtle translucent fill (`white 9%`), crisp `1px` light rim (`white 17%`), smooth hover/press scale.
+fn paint_dock_round_transport(painter: &egui::Painter, center: egui::Pos2, diameter: f32, hover: f32, down: bool, opacity: f32) -> f32 {
+    let scale = if down { 0.92 } else { 1.0 + 0.04 * hover };
+    let r = (diameter * 0.5) * scale;
+    if theme::light() {
+        let fill_a = (0.07 + 0.06 * hover) * opacity;
+        let rim_a = (0.16 + 0.12 * hover) * opacity;
+        painter.circle_filled(center, r, Color32::BLACK.gamma_multiply(fill_a));
+        painter.circle_stroke(center, (r - 0.5).max(0.5), egui::Stroke::new(1.0, Color32::BLACK.gamma_multiply(rim_a)));
     } else {
-        Color32::WHITE.gamma_multiply(fill_a)
-    };
-    painter.rect_filled(rect, r, fill);
-    // Soft inner luminous glow mimicking Figma `inset 0 0 30px white`
-    if !light {
-        let glow_a = (if primary { 0.22 } else { 0.12 }) + 0.08 * hover;
-        painter.rect_stroke(rect.shrink(1.5), (r - 1.5).max(1.0), egui::Stroke::new(3.5, Color32::WHITE.gamma_multiply(glow_a * 0.55)), egui::StrokeKind::Inside);
-        painter.rect_stroke(rect.shrink(0.5), (r - 0.5).max(1.0), egui::Stroke::new(1.15, Color32::WHITE.gamma_multiply(if primary { 0.52 + 0.22 * hover } else { 0.28 + 0.20 * hover })), egui::StrokeKind::Inside);
-    } else {
-        painter.rect_stroke(rect, r, egui::Stroke::new(1.0, Color32::from_black_alpha(38)), egui::StrokeKind::Inside);
+        let fill_a = (0.09 + 0.07 * hover) * opacity;
+        let rim_a = (0.17 + 0.14 * hover) * opacity;
+        painter.circle_filled(center, r, Color32::WHITE.gamma_multiply(fill_a));
+        painter.circle_stroke(center, (r - 0.5).max(0.5), egui::Stroke::new(1.0, Color32::WHITE.gamma_multiply(rim_a)));
     }
+    scale
 }
 
 /// What's off normal, as the tooltip lists it: "1.25×", "+2 semitones", "Reverb 40%".
@@ -2068,15 +2181,18 @@ fn spatial_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, acc
     let resp = named(ui.interact(r, ui.scope_id().with("spatial"), Sense::click()), &tip)
         .on_hover_text(&tip)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+    let h_raw = widgets::icon_hover(ui.ctx(), resp.id, resp.hovered());
+    let h = h_raw.clamp(0.0, 1.0);
     if h > 0.0 {
         ui.painter().rect_filled(r, r.height() / 2.0, theme::glass(0.10 * h));
     }
     widgets::focus_ring(ui, &resp, r, r.height() / 2.0);
-    let color = theme::with_alpha(if on { theme::text() } else { theme::lerp_color(theme::text_dim(), theme::text(), h) }, rest);
-    super::spatial_icon::paint(ui, r.center(), size * 1.18, on, color);
+    let accent_lit = theme::legible_accent(accent);
+    let color = theme::with_alpha(if on { accent_lit } else { theme::lerp_color(theme::text_dim(), theme::text(), h) }, rest);
+    let scale = widgets::icon_tactile_scale(h_raw, resp.is_pointer_button_down_on());
+    super::spatial_icon::paint(ui, r.center(), size * 1.18 * scale, on, color);
     if on {
-        ui.painter().circle_filled(pos2(r.center().x, (r.bottom() + 3.0).min(dot_floor)), 2.0, accent);
+        widgets::paint_active_dot(ui.painter(), pos2(r.center().x, (r.bottom() + 3.0).min(dot_floor)), accent_lit);
     }
     if resp.clicked() {
         app.toggle_spatial();
@@ -2103,30 +2219,26 @@ fn ai_sound_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, ac
     let resp = named(ui.interact(r, ui.scope_id().with("ai-sound-bar"), Sense::click()), &tip)
         .on_hover_text(&tip)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+    let h_raw = widgets::icon_hover(ui.ctx(), resp.id, resp.hovered());
+    let h = h_raw.clamp(0.0, 1.0);
     if h > 0.0 {
         ui.painter().rect_filled(r, r.height() / 2.0, theme::glass(0.10 * h));
     }
     widgets::focus_ring(ui, &resp, r, r.height() / 2.0);
-    let color = theme::with_alpha(if on { Color32::WHITE } else { theme::lerp_color(theme::text_dim(), theme::text(), h) }, rest);
-    super::svg_icon::solar::paint_ai_sound(ui, r.center(), size, color);
+    let accent_lit = theme::legible_accent(accent);
+    let color = theme::with_alpha(if on { accent_lit } else { theme::lerp_color(theme::text_dim(), theme::text(), h) }, rest);
+    let scale = widgets::icon_tactile_scale(h_raw, resp.is_pointer_button_down_on());
+    super::svg_icon::solar::paint_ai_sound(ui, r.center(), size * scale, color);
     if on {
-        ui.painter().circle_filled(pos2(r.center().x, (r.bottom() + 3.0).min(dot_floor)), 2.0, accent);
+        widgets::paint_active_dot(ui.painter(), pos2(r.center().x, (r.bottom() + 3.0).min(dot_floor)), accent_lit);
     }
-    let popup = widgets::menu_popup(&resp).align(egui::RectAlign::TOP_END).align_alternatives(&[egui::RectAlign::BOTTOM_END]);
+    let popup = widgets::panel_popup(&resp, 14, 10.0)
+        .align(egui::RectAlign::TOP_END)
+        .align_alternatives(&[egui::RectAlign::BOTTOM_END]);
     popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        let pad = 14.0;
         let inner_w = 336.0;
-        widgets::menu_body(ui, inner_w + pad * 2.0);
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.add_space(pad);
-            ui.vertical(|ui| {
-                super::pages::ai_sound_panel(app, ui, inner_w);
-            });
-            ui.add_space(pad);
-        });
-        ui.add_space(10.0);
+        ui.set_width(inner_w);
+        super::pages::ai_sound_panel(app, ui, inner_w);
     });
 }
 
@@ -2149,30 +2261,26 @@ fn equalizer_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, a
             }
         })
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+    let h_raw = widgets::icon_hover(ui.ctx(), resp.id, resp.hovered());
+    let h = h_raw.clamp(0.0, 1.0);
     if h > 0.0 {
         ui.painter().rect_filled(r, r.height() / 2.0, theme::glass(0.10 * h));
     }
     widgets::focus_ring(ui, &resp, r, r.height() / 2.0);
-    let color = theme::with_alpha(if active { theme::text() } else { theme::lerp_color(theme::text_dim(), theme::text(), h) }, rest);
-    super::svg_icon::solar::paint_equalizer(ui, r.center(), size, color);
+    let accent_lit = theme::legible_accent(accent);
+    let color = theme::with_alpha(if active { accent_lit } else { theme::lerp_color(theme::text_dim(), theme::text(), h) }, rest);
+    let scale = widgets::icon_tactile_scale(h_raw, resp.is_pointer_button_down_on());
+    super::svg_icon::solar::paint_equalizer(ui, r.center(), size * scale, color);
     if active {
-        ui.painter().circle_filled(pos2(r.center().x, (r.bottom() + 3.0).min(dot_floor)), 2.0, accent);
+        widgets::paint_active_dot(ui.painter(), pos2(r.center().x, (r.bottom() + 3.0).min(dot_floor)), accent_lit);
     }
-    let popup = widgets::menu_popup(&resp).align(egui::RectAlign::TOP_END).align_alternatives(&[egui::RectAlign::BOTTOM_END]);
+    let popup = widgets::panel_popup(&resp, 14, 10.0)
+        .align(egui::RectAlign::TOP_END)
+        .align_alternatives(&[egui::RectAlign::BOTTOM_END]);
     popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        let pad = 14.0;
         let inner_w = 342.0;
-        widgets::menu_body(ui, inner_w + pad * 2.0);
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.add_space(pad);
-            ui.vertical(|ui| {
-                super::pages::liner_eq_panel(app, ui, inner_w);
-            });
-            ui.add_space(pad);
-        });
-        ui.add_space(10.0);
+        ui.set_width(inner_w);
+        super::pages::liner_eq_panel(app, ui, inner_w);
     });
 }
 
@@ -2193,13 +2301,15 @@ fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accen
             }
         })
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+    let h_raw = widgets::icon_hover(ui.ctx(), resp.id, resp.hovered());
+    let h = h_raw.clamp(0.0, 1.0);
     if h > 0.0 {
         ui.painter().rect_filled(r, r.height() / 2.0, theme::glass(0.10 * h));
     }
     widgets::focus_ring(ui, &resp, r, r.height() / 2.0);
     let color = theme::with_alpha(if changed { theme::text() } else { theme::lerp_color(theme::text_dim(), theme::text(), h) }, rest);
-    super::svg_icon::solar::paint_sliders_h(ui, r.center(), size, color);
+    let scale = widgets::icon_tactile_scale(h_raw, resp.is_pointer_button_down_on());
+    super::svg_icon::solar::paint_sliders_h(ui, r.center(), size * scale, color);
     if changed {
         ui.painter().circle_filled(pos2(r.center().x, (r.bottom() + 3.0).min(dot_floor)), 2.0, accent);
     }
@@ -2296,7 +2406,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         .unwrap_or(0.0);
     let pos = app.seek_drag.unwrap_or(status.position_smooth().as_secs_f32()).min(total.max(0.0));
     let cy = full.center().y;
-    let accent = if theme::light() { app.accent_color() } else { Color32::WHITE };
+    let accent = theme::legible_accent(app.accent_color());
     let dot_y = full.bottom() - 7.0;
 
     // ------------------------------------------------------------------ 1. Left: Circular album art (continuous 12s vinyl spin + magnetic catch bounce)
@@ -2383,19 +2493,15 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         app.actions.push(Action::OpenNowPlaying(!app.np_open));
     }
 
-    // ------------------------------------------------------------------ 2. Far right: Frosted Glass Transport (Prev / Play Pill / Next)
-    let btn_h = 36.0;
-    let side_w = 36.0;
-    let play_w = 54.0;
-    let t_gap = 10.0;
+    // ------------------------------------------------------------------ 2. Far right: Mini-View-matched Liquid Glass Transport (Prev / Play Pill / Next)
     // Equal top, bottom, and right padding so the Next button is concentric with the outer pill
-    // (Outer Radius = full.height()/2 = Inner Radius btn_h/2 + edge_pad).
-    let edge_pad = ((full.height() - btn_h) * 0.5).max(0.0);
+    // (Outer Radius 32 = Inner Radius 19 + Padding 13).
+    let edge_pad = ((full.height() - DOCK_TR_H) * 0.5).max(0.0);
     let right_edge = full.right() - edge_pad;
 
-    let next_rect = Rect::from_min_size(pos2(right_edge - side_w, cy - btn_h * 0.5), vec2(side_w, btn_h));
-    let play_rect = Rect::from_min_size(pos2(next_rect.left() - t_gap - play_w, cy - btn_h * 0.5), vec2(play_w, btn_h));
-    let prev_rect = Rect::from_min_size(pos2(play_rect.left() - t_gap - side_w, cy - btn_h * 0.5), vec2(side_w, btn_h));
+    let next_rect = Rect::from_min_size(pos2(right_edge - DOCK_TR_SIDE, cy - DOCK_TR_H * 0.5), vec2(DOCK_TR_SIDE, DOCK_TR_H));
+    let play_rect = Rect::from_min_size(pos2(next_rect.left() - DOCK_TR_GAP - DOCK_TR_PLAY_W, cy - DOCK_TR_H * 0.5), vec2(DOCK_TR_PLAY_W, DOCK_TR_H));
+    let prev_rect = Rect::from_min_size(pos2(play_rect.left() - DOCK_TR_GAP - DOCK_TR_SIDE, cy - DOCK_TR_H * 0.5), vec2(DOCK_TR_SIDE, DOCK_TR_H));
 
     for (rect, glyph, label, key, is_next) in [
         (prev_rect, icon::SKIP_BACK, crate::tr!("ui-previous"), "dock-prev", false),
@@ -2404,8 +2510,15 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         let resp = named(ui.interact(rect, ui.scope_id().with(key), Sense::click()), label)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.14);
-        paint_glass_transport_pill(ui.painter(), rect, h, resp.is_pointer_button_down_on(), false);
-        icon_at(ui, rect.center(), glyph, 13.5, theme::text().gamma_multiply(0.88 + 0.12 * h));
+        let down = resp.is_pointer_button_down_on();
+        let scale = paint_dock_round_transport(ui.painter(), rect.center(), DOCK_TR_SIDE, h, down, ui.opacity());
+        widgets::focus_ring(ui, &resp, rect, DOCK_TR_SIDE * 0.5);
+        let icon_col = if theme::light() {
+            Color32::from_gray(24).gamma_multiply((0.88 + 0.12 * h) * ui.opacity())
+        } else {
+            Color32::WHITE.gamma_multiply(0.95 * ui.opacity())
+        };
+        icon_at(ui, rect.center(), glyph, 16.0 * scale, icon_col);
         if resp.clicked() {
             super::fly_player::cancel(ui.ctx());
             if is_next { app.next(); } else { app.prev(); }
@@ -2417,11 +2530,22 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         if playing { crate::tr!("ui-pause") } else { crate::tr!("ui-play") },
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let ph = theme::anim_bool(ui.ctx(), presp.id.with("h"), presp.hovered(), 0.14);
+    let ph = theme::anim_bool(ui.ctx(), presp.id.with("h"), presp.hovered(), 0.15);
+    let play_tail = app.play_glow_tail(now);
     let down = presp.is_pointer_button_down_on();
-    let draw_play = if down { play_rect.shrink(1.0) } else { play_rect };
-    paint_glass_transport_pill(ui.painter(), draw_play, ph, down, true);
-    let glyph = if theme::light() { Color32::from_gray(20) } else { Color32::WHITE };
+    let scale = if down { 0.94 } else { 1.0 + 0.04 * ph };
+    let draw_play = Rect::from_center_size(play_rect.center(), play_rect.size() * scale);
+    if play_tail > 0.01 {
+        let halo_r = (draw_play.height() * 0.5 + 5.0 * play_tail).min(draw_play.width() * 0.5 + 5.0 * play_tail);
+        ui.painter().rect_filled(
+            draw_play.expand(5.0 * play_tail),
+            halo_r,
+            app.accent_color().gamma_multiply(0.18 * play_tail * ui.opacity()),
+        );
+    }
+    widgets::paint_liquid_glass_pill(ui.painter(), draw_play, (ph + play_tail * 0.42).min(1.0), ui.opacity(), app.accent_color());
+    widgets::focus_ring(ui, &presp, play_rect, DOCK_TR_H * 0.5);
+    let glyph = Color32::WHITE.gamma_multiply(ui.opacity());
     let morph = theme::anim_bool(ui.ctx(), "play-morph", playing || app.buffering, 0.18);
     if app.buffering {
         let a = now as f32 * 6.0;
@@ -2429,16 +2553,16 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             (0..20)
                 .map(|i| {
                     let t = a + i as f32 * 0.22;
-                    play_rect.center() + vec2(t.cos(), t.sin()) * 8.0
+                    draw_play.center() + vec2(t.cos(), t.sin()) * 8.0 * scale
                 })
                 .collect(),
             egui::epaint::PathStroke::new(2.3, glyph),
         )));
         super::pace::repaint_smooth(ui.ctx());
     } else if morph > 0.5 {
-        widgets::pause_bars(ui, play_rect.center(), 7.0 * (2.0 * morph - 1.0).max(0.4), glyph);
+        widgets::pause_bars(ui, draw_play.center(), 7.8 * scale * (2.0 * morph - 1.0).max(0.4), glyph);
     } else {
-        widgets::play_triangle(ui, play_rect.center(), 7.1 * (1.0 - 2.0 * morph).max(0.4), glyph);
+        widgets::play_triangle(ui, draw_play.center(), 8.0 * scale * (1.0 - 2.0 * morph).max(0.4), glyph);
     }
     if presp.clicked() {
         app.toggle();
@@ -2461,7 +2585,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
         let resp = icon_button(&mut child, glyph, icon_sz, name, active);
         if active {
-            ui.painter().circle_filled(pos2(r.center().x, dot_y), 2.0, accent);
+            widgets::paint_active_dot(ui.painter(), pos2(r.center().x, dot_y), accent);
         }
         resp
     };
@@ -2562,16 +2686,18 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let gesture = super::ratings::like_gesture(ui, &hresp, ("dock-heart", &heard.id), liked, None);
         let hresp = if gesture.hint { hresp } else { hresp.on_hover_text(like_name) };
-        let hh = theme::anim_bool(ui.ctx(), heart_id.with("h"), hresp.hovered(), 0.14);
+        let hh_raw = widgets::icon_hover(ui.ctx(), heart_id, hresp.hovered());
+        let hh = hh_raw.clamp(0.0, 1.0);
         if hh > 0.01 {
             ui.painter().circle_filled(hr.center(), 14.0, theme::glass(0.12 * hh));
         }
         let outline = theme::lerp_color(theme::text_dim(), Color32::WHITE, hh);
+        let heart_scale = widgets::icon_tactile_scale(hh_raw, hresp.is_pointer_button_down_on());
         super::heart_fx::paint_heart(
             ui,
             heart_id,
             hr.center(),
-            16.5 * (1.0 + 0.06 * hh),
+            16.5 * heart_scale,
             liked,
             if liked { 1.0 } else { 0.0 },
             outline,
@@ -3300,7 +3426,7 @@ fn _legacy_player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         }
         let resp = icon_button(&mut child, glyph, size, name, active);
         if active {
-            ui.painter().circle_filled(pos2(r.center().x, (r.bottom() + 2.0).min(dot_floor)), 2.0, accent);
+            widgets::paint_active_dot(ui.painter(), pos2(r.center().x, (r.bottom() + 2.0).min(dot_floor)), accent);
         }
         resp.clicked()
     };
@@ -3382,7 +3508,7 @@ fn _legacy_player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         child.multiply_opacity(bar_rest);
         let resp = icon_button(&mut child, glyph, size, name, active);
         if active {
-            ui.painter().circle_filled(pos2(r.center().x, (cy + size / 2.0 + 11.0).min(dot_floor)), 2.0, accent);
+            widgets::paint_active_dot(ui.painter(), pos2(r.center().x, (cy + size / 2.0 + 11.0).min(dot_floor)), accent);
         }
         resp
     };
@@ -3515,12 +3641,8 @@ pub(super) fn volume_slider(app: &mut App, ui: &mut Ui, slider: Rect, salt: &str
     vresp.widget_info(|| egui::WidgetInfo::slider(true, vol as f64, crate::tr!("ui-volume")));
     let vh = theme::anim_bool(ui.ctx(), ui.scope_id().with((salt, "h")), vresp.hovered() || vresp.dragged(), 0.15);
     let track_r = Rect::from_center_size(slider.center(), vec2(slider.width(), 4.0));
-    ui.painter().rect_filled(track_r, 2.0, theme::glass(0.15));
-    let fill = Rect::from_min_size(track_r.min, vec2(track_r.width() * vol, 4.0));
-    let accent = app.accent_color();
-    let (rest, full) = if app.look().app.accent_controls || app.accent_controls { (accent, accent) } else { (theme::text_dim(), theme::text()) };
-    ui.painter().rect_filled(fill, 2.0, theme::lerp_color(rest, full, vh));
-    ui.painter().circle_filled(pos2(fill.right(), track_r.center().y), 2.0 + 4.5 * vh, full);
+    let thumb_x = track_r.left() + track_r.width() * vol;
+    widgets::paint_unified_slider(ui.painter(), track_r.left(), track_r.right(), track_r.center().y, track_r.left(), thumb_x, vh, app.accent_color(), true, true);
     if let Some(p) = vresp.interact_pointer_pos()
         && (vresp.dragged() || vresp.clicked())
     {

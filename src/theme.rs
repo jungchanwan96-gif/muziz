@@ -137,6 +137,158 @@ pub fn luma(c: Color32) -> f32 {
     0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32
 }
 
+/// Active track poster accent cached on the egui context for the current frame.
+pub fn current_accent(ctx: &egui::Context) -> Color32 {
+    ctx.data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(RED)
+}
+
+/// Real cover-art accent of the active track (falls back to `current_accent` when idle or in tests),
+/// ensuring focused tabs map to the playing poster palette even on monochrome `#ffffff` presets.
+pub fn poster_accent(ctx: &egui::Context) -> Color32 {
+    ctx.data(|d| d.get_temp::<Color32>(egui::Id::unique("poster_accent"))).unwrap_or_else(|| current_accent(ctx))
+}
+
+/// Poster accent lifted for crisp legibility on dark surfaces (or deepened slightly on light
+/// surfaces) so active icons, status dots, and slider glows remain vivid on any album cover,
+/// while strictly preserving the input's alpha (transparent stays transparent).
+pub fn legible_accent(accent: Color32) -> Color32 {
+    if accent.a() == 0 {
+        return Color32::TRANSPARENT;
+    }
+    let [r, g, b, a] = accent.to_srgba_unmultiplied();
+    let opaque = Color32::from_rgb(r, g, b);
+    let l = luma(opaque);
+    let lifted = if light() {
+        if l > 165.0 {
+            lerp_color(opaque, Color32::from_rgb(20, 20, 24), ((l - 165.0) / 140.0).clamp(0.0, 0.55))
+        } else {
+            opaque
+        }
+    } else if l < 145.0 {
+        lerp_color(opaque, Color32::WHITE, ((145.0 - l) / 170.0).clamp(0.18, 0.58))
+    } else {
+        opaque
+    };
+    Color32::from_rgba_unmultiplied(lifted.r(), lifted.g(), lifted.b(), a)
+}
+
+/// Harmonize a neutral Tier-1 / Tier-2 / Tier-3 surface with `strength` (typically `0.05..=0.08`)
+/// of the active poster's accent hue, preserving its alpha and razor-sharp text contrast.
+pub fn tint_surface(base: Color32, accent: Color32, strength: f32) -> Color32 {
+    let t = strength.clamp(0.0, 0.25);
+    let mix = lerp_color(Color32::from_rgb(base.r(), base.g(), base.b()), Color32::from_rgb(accent.r(), accent.g(), accent.b()), t);
+    Color32::from_rgba_unmultiplied(mix.r(), mix.g(), mix.b(), base.a())
+}
+
+/// Tier-1 navigation shell top specular rim (`1px` light-catching highlight for Sidebar & Floating Dock).
+pub fn tier1_specular_rim() -> Color32 {
+    if light() { Color32::from_white_alpha(180) } else { Color32::from_white_alpha(48) }
+}
+
+/// Tier-2 content card / Settings / EQ / AI Sound unified crisp border (`white 9%` dark / `black 8%` light).
+pub fn tier2_border() -> Color32 {
+    if light() { Color32::from_black_alpha(20) } else { Color32::from_white_alpha(23) }
+}
+
+/// Unified focused/active tab pill palette mapped to the active track's poster theme at 50%
+/// translucent opacity: returns `(fill, border, text_color)` where `text_color` is automatically
+/// computed against the real 50%-composited backdrop via WCAG relative-luminance contrast
+/// (>= 4.5:1) so pills feel silky and never glare bright opaque white.
+pub fn active_tab_colors(ctx: &egui::Context) -> (Color32, Color32, Color32) {
+    const ACTIVE_TAB_OPACITY: f32 = 0.50;
+    let base_fill = legible_accent(poster_accent(ctx));
+    let fill = with_alpha(base_fill, ACTIVE_TAB_OPACITY);
+    let backdrop = if light() {
+        Color32::from_rgb(242, 242, 246)
+    } else {
+        ctx.data(|d| d.get_temp::<Color32>(egui::Id::unique("poster_bg")))
+            .unwrap_or_else(|| lerp_color(Color32::from_rgb(22, 22, 26), base_fill, 0.16))
+    };
+    let composited = over(fill, backdrop);
+    let mut fg = on_fill(composited);
+    // At the narrow middle luminance band (~0.18), `gray(15)` sits at ~4.38:1; nudge to pure black
+    // when dark wins so every possible RGB input stays strictly >= 4.5:1 WCAG AA.
+    if fg != Color32::WHITE && contrast(fg, composited) < 4.5 {
+        fg = Color32::BLACK;
+    }
+    let rim = if light() {
+        Color32::from_black_alpha(28)
+    } else if luma(composited) > 145.0 {
+        Color32::from_white_alpha(64)
+    } else {
+        Color32::from_white_alpha(46)
+    };
+    (fill, rim, fg)
+}
+
+/// Tier-3 floating popover surface `(fill, border, shadow)` tinted lightly by the active poster
+/// so menus, dropdowns, search suggestions, and EQ/AI Sound panels melt harmoniously into the canvas.
+pub fn tier3_surface(ctx: &egui::Context) -> (Color32, Color32, Color32) {
+    let accent = current_accent(ctx);
+    if light() {
+        let fill = tint_surface(Color32::from_rgb(252, 252, 254), accent, 0.03);
+        let border = Color32::from_black_alpha(24);
+        let shadow = tint_surface(Color32::from_rgba_unmultiplied(16, 16, 22, 42), accent, 0.14);
+        (fill, border, shadow)
+    } else {
+        let fill = tint_surface(Color32::from_rgb(30, 30, 35), accent, 0.065);
+        let border = Color32::from_white_alpha(30);
+        let shadow = tint_surface(Color32::from_rgba_unmultiplied(6, 6, 10, 152), accent, 0.12);
+        (fill, border, shadow)
+    }
+}
+
+// ------------------------------------------------------------------ 4px / 8px grid & 5-tier typography
+
+/// Unified `4px / 8px` spatial rhythm tokens shared across Home, Explore, Search, Library, and Settings.
+pub const SPACE_SM: f32 = 8.0;
+pub const SPACE_MD: f32 = 12.0;
+pub const SPACE_CARD: f32 = 16.0;
+pub const SPACE_BLOCK: f32 = 28.0;
+
+/// Tier 1 — Page title (`26–28px` Bold/Display).
+pub fn type_page_title() -> FontId {
+    display(28.0)
+}
+
+/// Tier 2 — Section / shelf heading (`18–20px` SemiBold/Display).
+pub fn type_section_title() -> FontId {
+    display(20.0)
+}
+
+/// Tier 3 — Track / card primary title (`13.5–14px` Medium/SemiBold, 1-line ellipsis + hover marquee).
+pub fn type_item_title() -> FontId {
+    semibold(14.0)
+}
+
+/// Tier 4 — Artist / secondary subtitle (`12px` Regular, 60–65% opacity).
+pub fn type_subtitle() -> FontId {
+    regular(12.0)
+}
+
+pub fn text_subtitle() -> Color32 {
+    with_alpha(text(), if light() { 0.62 } else { 0.64 })
+}
+
+/// Tier 5 — Small labels / durations / shortcut hints (`11px` Medium, 45–50% opacity).
+pub fn type_meta() -> FontId {
+    semibold(11.0)
+}
+
+pub fn text_meta() -> Color32 {
+    with_alpha(text(), 0.48)
+}
+
+/// Subtle protective dark scrim strength when the active poster is bright (yellow, white, pastel pink)
+/// so white page & lyric typography stays effortlessly readable on any cover without dulling dark covers.
+pub fn bright_cover_scrim_alpha(art_brightness: f32) -> f32 {
+    if light() {
+        return 0.0;
+    }
+    let t = ((art_brightness - 0.42) / 0.46).clamp(0.0, 1.0);
+    smootherstep(t) * 0.28
+}
+
 // A theme file's colours (Settings › Appearance › Accent colour › From file), for wallust,
 // pywal and the like: `theme.conf` in the data folder, a `name = #rrggbb` on each line.
 //
@@ -915,7 +1067,28 @@ fn egui_timings(s: &mut egui::Style) {
     s.scroll_animation = egui::style::ScrollAnimation { points_per_second: d.points_per_second * k, duration: egui::Rangef::new(d.duration.min / k, d.duration.max / k) };
 }
 
-#[derive(Clone, Copy)]
+/// 3-tier unified Motion Language springs across Muziz:
+/// - `Tap`: snappy, subtle tactile bounce for buttons, tabs, and sliding pill indicators.
+/// - `Sheet`: grounded, crisp settle for popups, drawers, Settings, and search suggestions.
+/// - `Stage`: calm, deep cinematic glide for Now Playing and Mini View transitions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpringTier {
+    Tap,
+    Sheet,
+    Stage,
+}
+
+impl SpringTier {
+    pub const fn params(self) -> (f32, f32) {
+        match self {
+            Self::Tap => (0.20, 0.86),
+            Self::Sheet => (0.28, 0.94),
+            Self::Stage => (0.36, 0.98),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
 struct SpringState {
     pos: f32,
     vel: f32,
@@ -930,33 +1103,77 @@ pub fn take_spring_active() -> bool {
 }
 
 /// Critically-damped physical spring (`response` in seconds, `damping` in ~0.85..=1.0).
-/// Preserves momentum seamlessly across mid-flight reversals and is pass-idempotent.
+/// Preserves momentum seamlessly across mid-flight reversals, eliminates first-frame jumps
+/// after idle pauses, and is pass-idempotent.
 pub fn anim_spring(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug, target: f32, response: f32, damping: f32) -> f32 {
-    let id = egui::Id::unique(id);
+    anim_spring_with_init(ctx, egui::Id::unique(id), target, target, response, damping)
+}
+
+/// Animate toward `target` using one of Muziz's 3 standardized motion tiers.
+pub fn anim_spring_tier(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug, target: f32, tier: SpringTier) -> f32 {
+    let (response, damping) = tier.params();
+    anim_spring(ctx, id, target, response, damping)
+}
+
+/// Like [`anim_spring_tier`], but initializes newly created state at `initial` so freshly
+/// opened popups and overlays glide smoothly from `0% -> 100%` starting on their first frame.
+pub fn anim_spring_from(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug, initial: f32, target: f32, tier: SpringTier) -> f32 {
+    let (response, damping) = tier.params();
+    anim_spring_with_init(ctx, egui::Id::unique(id), initial, target, response, damping)
+}
+
+/// Clear a spring's cached state so its next [`anim_spring_from`] starts cleanly at `initial`.
+pub fn reset_spring(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug) {
+    ctx.data_mut(|d| d.remove_temp::<SpringState>(egui::Id::unique(id)));
+}
+
+/// Smoothly spring-animate a rectangle (for Sliding Pill Indicators across Sidebar and Tabs).
+/// Snaps cleanly on first appearance and glides seamlessly on every tab switch.
+pub fn anim_spring_rect(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug, target: egui::Rect, tier: SpringTier) -> egui::Rect {
+    let base = egui::Id::unique(id);
+    let (response, damping) = tier.params();
+    let x0 = anim_spring_with_init(ctx, base.with("x0"), target.min.x, target.min.x, response, damping);
+    let y0 = anim_spring_with_init(ctx, base.with("y0"), target.min.y, target.min.y, response, damping);
+    let x1 = anim_spring_with_init(ctx, base.with("x1"), target.max.x, target.max.x, response, damping);
+    let y1 = anim_spring_with_init(ctx, base.with("y1"), target.max.y, target.max.y, response, damping);
+    egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1))
+}
+
+fn anim_spring_with_init(ctx: &egui::Context, id: egui::Id, initial: f32, target: f32, response: f32, damping: f32) -> f32 {
     let pass = ctx.cumulative_pass_nr();
     let eff = (response / anim_speed()).max(0.001);
     if anim_off() || eff <= 0.005 {
         ctx.data_mut(|d| d.insert_temp(id, SpringState { pos: target, vel: 0.0, pass }));
         return target;
     }
-    let dt = ctx.input(|i| i.stable_dt).clamp(1.0 / 240.0, 0.05);
+    let raw_dt = ctx.input(|i| i.stable_dt).clamp(1.0 / 240.0, 0.05);
+    let pos_eps = (target.abs() * 0.0002).max(0.0005);
+    let vel_eps = (target.abs() * 0.001).max(0.002);
     let (pos, active) = ctx.data_mut(|d| {
-        let s = d.get_temp_mut_or_insert_with(id, || SpringState { pos: target, vel: 0.0, pass });
-        if s.pass == pass && (s.pos - target).abs() < 0.0005 && s.vel.abs() < 0.002 {
-            s.pos = target;
-            s.vel = 0.0;
-            return (target, false);
+        let mut just_created = false;
+        let s = d.get_temp_mut_or_insert_with(id, || {
+            just_created = true;
+            SpringState { pos: initial, vel: 0.0, pass: pass.saturating_sub(1) }
+        });
+        if !just_created && s.pass == pass {
+            let moving = (s.pos - target).abs() >= pos_eps || s.vel.abs() >= vel_eps;
+            if !moving {
+                s.pos = target;
+                s.vel = 0.0;
+                return (target, false);
+            }
+            return (s.pos, true);
         }
-        if s.pass == pass {
-            let moving = (s.pos - target).abs() >= 0.0005 || s.vel.abs() >= 0.002;
-            return (s.pos, moving);
-        }
+        let idle_gap = just_created || pass > s.pass.saturating_add(2) || s.vel.abs() < vel_eps;
         s.pass = pass;
-        if (s.pos - target).abs() < 0.0005 && s.vel.abs() < 0.002 {
+        if (s.pos - target).abs() < pos_eps && s.vel.abs() < vel_eps {
             s.pos = target;
             s.vel = 0.0;
             return (target, false);
         }
+        // First-frame anti-jump: clamp the wake-up frame after an idle pause to ~120Hz (8.3ms)
+        // so opening sheets, popups, and Now Playing never skip the opening 0% -> 30% curve.
+        let dt = if idle_gap { raw_dt.min(1.0 / 120.0) } else { raw_dt };
         let omega = std::f32::consts::TAU / eff;
         let c = 2.0 * damping.clamp(0.6, 1.2) * omega;
         let k = omega * omega;
@@ -966,7 +1183,7 @@ pub fn anim_spring(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Deb
             s.vel += acc * sub;
             s.pos += s.vel * sub;
         }
-        if (s.pos - target).abs() < 0.0005 && s.vel.abs() < 0.002 {
+        if (s.pos - target).abs() < pos_eps && s.vel.abs() < vel_eps {
             s.pos = target;
             s.vel = 0.0;
             (target, false)
@@ -2142,5 +2359,79 @@ mod tests {
         })
         .textures_delta
         .clear();
+    }
+
+    #[test]
+    fn surface_tier_helpers_preserve_legibility_and_perfect_corners() {
+        // Dark muted accent lifts cleanly for dark-mode icons & dots, and preserves alpha.
+        let lifted = legible_accent(Color32::from_rgb(30, 20, 80));
+        assert!(luma(lifted) > 100.0 && lifted.a() == 255);
+        assert_eq!(legible_accent(Color32::TRANSPARENT), Color32::TRANSPARENT);
+        let faded = legible_accent(Color32::from_rgb(30, 20, 80).gamma_multiply(0.0));
+        assert_eq!(faded.a(), 0);
+        // Focused tab palette uses 50% translucent poster fill and always yields >= 4.5:1 WCAG contrast
+        // against the real composited backdrop across dark, bright, warm, cool, and pure-white posters.
+        let ctx = egui::Context::default();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("accent"), Color32::WHITE));
+        for poster in [
+            Color32::from_rgb(20, 18, 40),
+            Color32::from_rgb(245, 224, 130),
+            Color32::from_rgb(214, 138, 118),
+            Color32::from_rgb(18, 165, 115),
+            Color32::from_rgb(250, 250, 252),
+            Color32::WHITE,
+        ] {
+            let bg = Color32::from_rgb(36, 30, 26);
+            ctx.data_mut(|d| {
+                d.insert_temp(egui::Id::unique("poster_accent"), poster);
+                d.insert_temp(egui::Id::unique("poster_bg"), bg);
+            });
+            let (fill, _, fg) = active_tab_colors(&ctx);
+            assert_eq!(fill.a(), 128, "active tab fill must stay at 50% opacity (128)");
+            let composited = over(fill, bg);
+            assert!(
+                contrast(fg, composited) >= 4.5,
+                "low composited tab contrast for {poster:?}: fill={fill:?}, composited={composited:?}, fg={fg:?}"
+            );
+        }
+        // Subtle 6% surface tint preserves base alpha and stays dark & readable.
+        let tinted = tint_surface(Color32::from_rgba_unmultiplied(24, 24, 28, 220), Color32::from_rgb(220, 80, 120), 0.06);
+        assert_eq!(tinted.a(), 220);
+        assert!(tinted.r() > 24 && luma(tinted) < 60.0);
+        // Perfect Corner: Outer = Inner + Padding.
+        assert_eq!(concentric_radius(7.0, 5.0), 12.0);
+        assert_eq!(concentric_radius(10.0, 14.0), 24.0);
+        // 4px/8px grid rhythm & bright-cover protective scrim monotonicity.
+        assert_eq!((SPACE_SM as u32) % 4, 0);
+        assert_eq!((SPACE_MD as u32) % 4, 0);
+        assert_eq!((SPACE_CARD as u32) % 8, 0);
+        assert_eq!((SPACE_BLOCK as u32) % 4, 0);
+        assert_eq!(bright_cover_scrim_alpha(0.25), 0.0);
+        assert!(bright_cover_scrim_alpha(0.75) > 0.10);
+        assert!(bright_cover_scrim_alpha(0.95) >= 0.25);
+        assert!(type_page_title().size >= 26.0 && type_page_title().size <= 28.0);
+        assert!(type_section_title().size >= 18.0 && type_section_title().size <= 20.0);
+        assert!(type_item_title().size >= 13.5 && type_item_title().size <= 14.0);
+        assert_eq!(type_subtitle().size, 12.0);
+        assert!(type_meta().size >= 10.5 && type_meta().size <= 11.0);
+    }
+
+    #[test]
+    fn spring_anti_jump_prevents_first_frame_leap_after_idle_pause() {
+        let ctx = egui::Context::default();
+        // Simulate a 50ms dt spike on wake-up after being idle.
+        let mut first = 0.0;
+        ctx.run_ui(egui::RawInput { predicted_dt: 0.05, ..Default::default() }, |ui| {
+            first = anim_spring_from(ui.ctx(), "anti-jump-test", 0.0, 1.0, SpringTier::Stage);
+        })
+        .textures_delta
+        .clear();
+        // Opening frame must stay gently near 0% (< 10%) instead of leaping to 35%+.
+        assert!(first > 0.0 && first < 0.10, "expected smooth opening frame, got {first}");
+        // Verify 3 tiers are strictly ordered fastest -> calmest.
+        let (tap_r, _) = SpringTier::Tap.params();
+        let (sheet_r, _) = SpringTier::Sheet.params();
+        let (stage_r, _) = SpringTier::Stage.params();
+        assert!(tap_r < sheet_r && sheet_r < stage_r);
     }
 }

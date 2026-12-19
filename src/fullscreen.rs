@@ -247,6 +247,45 @@ pub fn window_occluded() -> bool {
     false
 }
 
+/// True when focus genuinely moved to another regular desktop application (on macOS, returns
+/// `false` while this app is still active or when Control Center, Notification Center,
+/// Spotlight, Menu Bar extras, or another accessory/system UI overlay temporarily took focus).
+pub fn another_regular_app_frontmost() -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::another_regular_app_frontmost();
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
+/// True when a macOS system UI overlay (Control Center, Menu Bar, Notification Center,
+/// Spotlight, Siri, or an accessory popover) currently owns foreground focus.
+pub fn system_ui_frontmost() -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::system_ui_frontmost();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Bundle IDs of macOS system overlays / menu-bar UI processes that temporarily take key focus
+/// without representing a user switch to another desktop application.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn is_macos_system_ui_bundle(bundle_id: &str) -> bool {
+    matches!(
+        bundle_id,
+        "com.apple.controlcenter"
+            | "com.apple.systemuiserver"
+            | "com.apple.notificationcenterui"
+            | "com.apple.Spotlight"
+            | "com.apple.Siri"
+            | "com.apple.dock"
+            | "com.apple.WindowManager"
+            | "com.apple.loginwindow"
+            | "com.apple.SecurityAgent"
+            | "com.apple.CoreServicesUIAgent"
+            | "com.apple.UserNotificationCenter"
+    )
+}
+
 /// Called as soon as app shutdown begins so macOS dispatch callbacks never touch a closing window.
 pub fn shutdown() {
     #[cfg(target_os = "macos")]
@@ -280,8 +319,9 @@ mod mac {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
-    use objc2::{MainThreadMarker, msg_send, sel};
     use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2::{MainThreadMarker, msg_send, sel};
     use objc2_app_kit::{NSEvent, NSScreen, NSWindow};
     use objc2_foundation::{NSPoint, NSRect, NSSize};
 
@@ -335,6 +375,13 @@ mod mac {
         ) -> u8;
     }
 
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        static kCGColorSpaceSRGB: *const std::ffi::c_void;
+        fn CGColorSpaceCreateWithName(name: *const std::ffi::c_void) -> *const std::ffi::c_void;
+        fn CGColorSpaceRelease(space: *const std::ffi::c_void);
+    }
+
     const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
     const NS_WINDOW_OCCLUSION_STATE_VISIBLE: usize = 1 << 1;
 
@@ -348,10 +395,84 @@ mod mac {
     static PENDING_RESIZE: Mutex<Option<PendingResize>> = Mutex::new(None);
     static RESIZE_SCHEDULED: AtomicBool = AtomicBool::new(false);
     static HIT_TEST_RUNNING: AtomicBool = AtomicBool::new(false);
+    static COLORSPACE_LOGGED: AtomicBool = AtomicBool::new(false);
+    static LAST_SCREEN_PTR: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+    /// Lock `NSWindow` (and its backing `CALayer`, if it accepts a `CGColorSpace`) to explicit
+    /// `sRGB` and refresh the active `NSOpenGLContext`. Prevents Apple Silicon's OpenGL-over-Metal
+    /// double-buffered swapchain from tagging alternating IOSurfaces with mismatched color profiles
+    /// (sRGB gamma 2.2 vs untagged Display P3 / Rec.709 gamma 1.96) on transparent Mini View windows
+    /// or across multi-monitor setups.
+    fn sync_window_colorspace(window: &NSWindow, force_gl_update: bool) {
+        let cur_screen: *mut std::ffi::c_void = window
+            .screen()
+            .map_or(std::ptr::null_mut(), |s| Retained::as_ptr(&s) as *mut std::ffi::c_void);
+        let prev_screen = LAST_SCREEN_PTR.swap(cur_screen, Ordering::SeqCst);
+        let screen_changed = prev_screen != cur_screen;
+        if !force_gl_update && !screen_changed && COLORSPACE_LOGGED.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut layer_locked = false;
+        unsafe {
+            if let Some(cls) = AnyClass::get(c"NSColorSpace") {
+                let srgb: *mut AnyObject = msg_send![cls, sRGBColorSpace];
+                if !srgb.is_null() {
+                    let _: () = msg_send![window, setColorSpace: srgb];
+                }
+            }
+            if let Some(cv) = window.contentView() {
+                let layer: *mut AnyObject = msg_send![&*cv, layer];
+                if !layer.is_null() {
+                    let has_cs: bool = msg_send![layer, respondsToSelector: sel!(setColorspace:)];
+                    if has_cs {
+                        let cg_cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                        if !cg_cs.is_null() {
+                            let _: () = msg_send![layer, setColorspace: cg_cs];
+                            CGColorSpaceRelease(cg_cs);
+                            layer_locked = true;
+                        }
+                    }
+                    // Also check immediate sublayers (e.g. glutin/AppKit OpenGL hosting sublayer).
+                    let sublayers: *mut AnyObject = msg_send![layer, sublayers];
+                    if !sublayers.is_null() {
+                        let count: usize = msg_send![sublayers, count];
+                        for i in 0..count {
+                            let sub: *mut AnyObject = msg_send![sublayers, objectAtIndex: i];
+                            if !sub.is_null() {
+                                let has_sub_cs: bool = msg_send![sub, respondsToSelector: sel!(setColorspace:)];
+                                if has_sub_cs {
+                                    let cg_cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                                    if !cg_cs.is_null() {
+                                        let _: () = msg_send![sub, setColorspace: cg_cs];
+                                        CGColorSpaceRelease(cg_cs);
+                                        layer_locked = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if force_gl_update || screen_changed {
+                if let Some(gl_cls) = AnyClass::get(c"NSOpenGLContext") {
+                    let ctx: *mut AnyObject = msg_send![gl_cls, currentContext];
+                    if !ctx.is_null() {
+                        let _: () = msg_send![ctx, update];
+                    }
+                }
+            }
+        }
+        if !COLORSPACE_LOGGED.swap(true, Ordering::SeqCst) {
+            log::info!("macos: locked NSWindow colorSpace to sRGB (layer_cs={layer_locked})");
+        }
+    }
 
     pub fn init(ns_view: *mut std::ffi::c_void) {
         SHUTDOWN.store(false, Ordering::SeqCst);
         VIEW.store(ns_view, Ordering::SeqCst);
+        if let Some((_, window)) = main_window() {
+            sync_window_colorspace(&window, true);
+        }
     }
 
     pub fn shutdown() {
@@ -522,6 +643,7 @@ mod mac {
         }
         *DRAG_OFFSET.lock().unwrap() = Some((dx, dy));
         window.setFrameTopLeftPoint(NSPoint::new(cx, top_left_y));
+        sync_window_colorspace(&window, false);
         true
     }
 
@@ -550,29 +672,34 @@ mod mac {
     /// Toggle `NSWindow::setIgnoresMouseEvents` based on whether the live cursor is inside the
     /// visible shaped region (`LAST_SHAPE`), so transparent dead space beside a collapsed Mini
     /// View pill passes hover and clicks straight through to apps underneath (e.g. window close
-    /// buttons right next to the pill).
-    fn sync_mouse_passthrough() {
-        let Some((_, window)) = main_window() else { return };
+    /// buttons right next to the pill). Returns `true` when the cursor is near the window frame.
+    fn sync_mouse_passthrough() -> bool {
+        let Some((_, window)) = main_window() else { return false };
         let shape = *LAST_SHAPE.lock().unwrap();
         let Some(shape) = shape else {
             if window.ignoresMouseEvents() {
                 window.setIgnoresMouseEvents(false);
             }
-            return;
+            return false;
         };
         if dragging_unconstrained() {
             if window.ignoresMouseEvents() {
                 window.setIgnoresMouseEvents(false);
             }
-            return;
+            return true;
         }
         // Keep receiving events while a mouse button is already pressed on our window (e.g. seek drag).
         let currently_ignoring = window.ignoresMouseEvents();
         if !currently_ignoring && NSEvent::pressedMouseButtons() != 0 {
-            return;
+            return true;
         }
         let mouse = NSEvent::mouseLocation();
         let frame = window.frame();
+        const NEAR_MARGIN: f64 = 48.0;
+        let near = mouse.x >= frame.origin.x - NEAR_MARGIN
+            && mouse.x <= frame.origin.x + frame.size.width + NEAR_MARGIN
+            && mouse.y >= frame.origin.y - NEAR_MARGIN
+            && mouse.y <= frame.origin.y + frame.size.height + NEAR_MARGIN;
         let scale = window.backingScaleFactor().max(1.0);
         let mx_px = (mouse.x - frame.origin.x) * scale;
         let my_px = ((frame.origin.y + frame.size.height) - mouse.y) * scale;
@@ -581,6 +708,7 @@ mod mac {
         if want_ignore != currently_ignoring {
             window.setIgnoresMouseEvents(want_ignore);
         }
+        near
     }
 
     unsafe extern "C" fn hit_test_tick(_ctx: *mut std::ffi::c_void) {
@@ -593,13 +721,75 @@ mod mac {
             }
             return;
         }
-        sync_mouse_passthrough();
-        // Poll at ~83Hz (12ms) while visible in Mini View; drop to 4Hz (250ms) when occluded.
-        let delay_ns = if window_occluded() { 250_000_000 } else { 12_000_000 };
+        let near = sync_mouse_passthrough();
+        // Adaptive cadence: 83Hz (12ms) only while cursor is near the pill; 12.5Hz (80ms)
+        // elsewhere on screen; 4Hz (250ms) when occluded — avoids waking the main queue 83x/s idle.
+        let delay_ns = if near {
+            12_000_000
+        } else if window_occluded() {
+            250_000_000
+        } else {
+            80_000_000
+        };
         unsafe {
             let when = dispatch_time(DISPATCH_TIME_NOW, delay_ns);
             dispatch_after_f(when, &raw const _dispatch_main_q, std::ptr::null_mut(), hit_test_tick);
         }
+    }
+
+    /// Inspect macOS's frontmost running application `(pid, activation_policy, bundle_id)`.
+    /// `activation_policy`: `0` = Regular, `1` = Accessory (menu bar / overlays), `2` = Prohibited.
+    fn frontmost_app_info() -> Option<(i32, isize, Option<String>)> {
+        let ws = objc2_app_kit::NSWorkspace::sharedWorkspace();
+        // SAFETY: `frontmostApplication` returns an autoreleased `NSRunningApplication*` (or nil).
+        let front: *mut AnyObject = unsafe { msg_send![&ws, frontmostApplication] };
+        if front.is_null() {
+            return None;
+        }
+        let pid: i32 = unsafe { msg_send![front, processIdentifier] };
+        let policy: isize = unsafe { msg_send![front, activationPolicy] };
+        let ns_bid: *mut objc2_foundation::NSString = unsafe { msg_send![front, bundleIdentifier] };
+        let bundle_id = if ns_bid.is_null() {
+            None
+        } else {
+            Some(unsafe { (&*ns_bid).to_string() })
+        };
+        Some((pid, policy, bundle_id))
+    }
+
+    pub fn another_regular_app_frontmost() -> bool {
+        let Some(mtm) = MainThreadMarker::new() else { return false };
+        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+        // Clicking Control Center / Menu Bar extras / App menus often resigns keyWindow while
+        // our own NSApplication is still active — never treat that as switching to another app.
+        if app.isActive() {
+            return false;
+        }
+        let Some((pid, policy, bundle_id)) = frontmost_app_info() else {
+            return false;
+        };
+        if pid == std::process::id() as i32 {
+            return false;
+        }
+        // NSApplicationActivationPolicyRegular == 0; Accessory (1) / Prohibited (2) are menu-bar
+        // utilities, Control Center, Spotlight, Notification Center, Raycast, CleanShot, etc.
+        if policy != 0 {
+            return false;
+        }
+        if bundle_id.as_deref().is_some_and(super::is_macos_system_ui_bundle) {
+            return false;
+        }
+        true
+    }
+
+    pub fn system_ui_frontmost() -> bool {
+        let Some((pid, policy, bundle_id)) = frontmost_app_info() else {
+            return false;
+        };
+        if pid == std::process::id() as i32 {
+            return false;
+        }
+        policy != 0 || bundle_id.as_deref().is_some_and(super::is_macos_system_ui_bundle)
     }
 
     pub fn set_window_shape(shape: Option<(i32, i32, i32, i32, i32)>) -> bool {
@@ -610,9 +800,12 @@ mod mac {
         let changed = last.is_some() != shape.is_some();
         *last = shape;
         drop(last);
-        if changed && let Some((_, window)) = main_window() {
-            // Avoid WindowServer shadow recomputation on every animation frame.
-            window.setHasShadow(shape.is_none());
+        if let Some((_, window)) = main_window() {
+            if changed {
+                // Avoid WindowServer shadow recomputation on every animation frame.
+                window.setHasShadow(shape.is_none());
+            }
+            sync_window_colorspace(&window, changed);
         }
         sync_mouse_passthrough();
         if shape.is_some() && !HIT_TEST_RUNNING.swap(true, Ordering::SeqCst) {
@@ -987,5 +1180,16 @@ mod tests {
         assert_eq!((uy2, uh2), (bottom_edge, 544.0));
         let (_, uy3, _, uh3) = super::anchored_cocoa_rect(100.0, uy2, 464.0, uh2, 464.0, 74.0, 380.0, 464.0, true);
         assert_eq!((uy3, uh3), (bottom_edge, 74.0));
+    }
+
+    #[test]
+    fn macos_system_ui_bundles_are_recognized_and_regular_apps_are_not() {
+        assert!(super::is_macos_system_ui_bundle("com.apple.controlcenter"));
+        assert!(super::is_macos_system_ui_bundle("com.apple.systemuiserver"));
+        assert!(super::is_macos_system_ui_bundle("com.apple.notificationcenterui"));
+        assert!(super::is_macos_system_ui_bundle("com.apple.Spotlight"));
+        assert!(!super::is_macos_system_ui_bundle("com.google.Chrome"));
+        assert!(!super::is_macos_system_ui_bundle("com.apple.Safari"));
+        assert!(!super::is_macos_system_ui_bundle("com.apple.finder"));
     }
 }

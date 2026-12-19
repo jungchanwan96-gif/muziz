@@ -321,16 +321,19 @@ pub fn notch_button(ui: &mut Ui, glyph: char, size: f32, name: &str, on: bool) -
     resp
 }
 
-/// A chip that fits a notch: white while `selected`.
+/// A chip that fits a notch: maps to the active song's poster theme with auto-contrast text.
 pub fn notch_chip(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
-    let text = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(12.5), Color32::PLACEHOLDER);
+    let text = ui.painter().layout_no_wrap(label.to_owned(), if selected { theme::semibold(12.5) } else { theme::regular(12.5) }, Color32::PLACEHOLDER);
     let (r, resp) = ui.allocate_exact_size(vec2(text.size().x + 22.0, NOTCH_BUTTON.y), Sense::click());
     let resp = super::widgets::named(resp, label).on_hover_cursor(CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
-    let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.2);
-    ui.painter().rect_filled(r, button_radius(), theme::lerp_color(theme::glass(0.12 + 0.06 * h), theme::text(), s));
-    super::widgets::focus_ring(ui, &resp, r, button_radius());
-    let fg = theme::lerp_color(theme::text(), Color32::from_gray(15), s);
+    let h = theme::anim_spring_tier(ui.ctx(), resp.id.with("h"), if resp.hovered() { 1.0 } else { 0.0 }, theme::SpringTier::Tap).clamp(0.0, 1.0);
+    let s = theme::anim_spring_tier(ui.ctx(), resp.id.with("s"), if selected { 1.0 } else { 0.0 }, theme::SpringTier::Tap).clamp(0.0, 1.0);
+    let (on_fill, on_rim, on_fg) = theme::active_tab_colors(ui.ctx());
+    let rad = r.height() * 0.5;
+    ui.painter().rect_filled(r, rad, theme::lerp_color(theme::glass(0.10 + 0.07 * h), on_fill, s));
+    ui.painter().rect_stroke(r, rad, egui::Stroke::new(1.0, theme::lerp_color(theme::tier2_border(), on_rim, s)), egui::StrokeKind::Inside);
+    super::widgets::focus_ring(ui, &resp, r, rad);
+    let fg = theme::lerp_color(theme::text(), on_fg, s);
     ui.painter().galley(r.center() - text.size() / 2.0, text, fg);
     resp
 }

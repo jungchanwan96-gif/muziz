@@ -1719,6 +1719,10 @@ impl Backend {
                                 if let model::ShelfKind::Songs { tracks, .. } = &mut page.shelves[i].kind {
                                     *tracks = all_trending;
                                 }
+                                if i > 0 {
+                                    let my_muziz = page.shelves.remove(i);
+                                    page.shelves.insert(0, my_muziz);
+                                }
                             } else {
                                 page.shelves.insert(
                                     0,
@@ -1736,6 +1740,11 @@ impl Backend {
                                     },
                                 );
                             }
+                        } else if let Some(i) = qp_idx
+                            && i > 0
+                        {
+                            let my_muziz = page.shelves.remove(i);
+                            page.shelves.insert(0, my_muziz);
                         }
                         let mut extra_with_rec = Vec::with_capacity(extra.len() + 1);
                         if let Some(rec_shelf) = personalized_shelf {

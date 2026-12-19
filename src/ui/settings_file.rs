@@ -134,6 +134,7 @@ pub fn read(path: &std::path::Path) -> Result<BTreeMap<String, String>, Bad> {
     parse(&text)
 }
 
+#[allow(dead_code)]
 impl App {
     /// Settings › Advanced › Export: where to, picked on its own thread.
     pub(super) fn pick_settings_export(&self, ctx: &egui::Context) {

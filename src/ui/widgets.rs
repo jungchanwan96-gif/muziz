@@ -760,6 +760,23 @@ pub fn squircle(rect: Rect, r: f32) -> Vec<Pos2> {
     pts
 }
 
+/// Unified `SpringTier::Tap` hover progress for icon buttons across the entire app.
+pub fn icon_hover(ctx: &egui::Context, id: egui::Id, hovered: bool) -> f32 {
+    theme::anim_spring_tier(ctx, id.with("h"), if hovered { 1.0 } else { 0.0 }, theme::SpringTier::Tap)
+}
+
+/// Unified tactile hover zoom (`1.12..=1.18`) and press shrink (`0.86..=0.94`) shared by every
+/// icon button across the player bar, top bar, search box, Mini View, Now Playing, and menus.
+pub fn icon_tactile_scale(hover: f32, down: bool) -> f32 {
+    let c = &crate::preset::active().app.controls;
+    if down {
+        c.press_scale.clamp(0.86, 0.94)
+    } else {
+        let target = c.hover_scale.clamp(1.12, 1.18);
+        1.0 + (target - 1.0) * hover.clamp(0.0, 1.12)
+    }
+}
+
 /// Circular icon button with an animated hover halo.
 pub fn icon_button(ui: &mut Ui, glyph: char, size: f32, name: &str, active: bool) -> Response {
     icon_button_turning(ui, glyph, size, name, active, None)
@@ -770,22 +787,25 @@ pub fn icon_button_turning(ui: &mut Ui, glyph: char, size: f32, name: &str, acti
     let d = size + 16.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(d), Sense::click());
     let resp = named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+    let h_raw = icon_hover(ui.ctx(), resp.id, resp.hovered());
+    let h = h_raw.clamp(0.0, 1.0);
     let c = &crate::preset::active().app.controls;
     let turned = hover.map_or(0.0, |_| theme::anim_bool(ui.ctx(), resp.id.with("turn"), resp.hovered(), 0.3));
     let [grow, degrees] = hover.map_or([1.0, 0.0], |[s, a]| [1.0 + (s - 1.0) * turned, a * turned]);
     if h > 0.0 {
         ui.painter().circle_filled(rect.center(), d / 2.0 * grow, theme::glass(0.10 * h));
-        if c.ghost_outline.max(c.hover_border) > 0.0 {
-            ui.painter().circle_stroke(rect.center(), d / 2.0 * grow, egui::Stroke::new(1.0, theme::glass(c.ghost_outline.max(c.hover_border) * h)));
-        }
     }
     if c.press_fill > 0.0 && resp.is_pointer_button_down_on() {
         ui.painter().circle_filled(rect.center(), d / 2.0, theme::glass(c.press_fill));
     }
     focus_ring(ui, &resp, rect, d / 2.0);
-    let color = if active { theme::text() } else { theme::lerp_color(theme::with_alpha(theme::text_dim(), c.idle_alpha.clamp(0.5, 1.0)), theme::text(), h) };
-    let press = if resp.is_pointer_button_down_on() { c.press_scale } else { 1.0 + (c.hover_scale - 1.0) * h };
+    let accent = theme::legible_accent(theme::current_accent(ui.ctx()));
+    let color = if active {
+        accent
+    } else {
+        theme::lerp_color(theme::with_alpha(theme::text_dim(), c.idle_alpha.clamp(0.5, 1.0)), theme::text(), h)
+    };
+    let press = icon_tactile_scale(h_raw, resp.is_pointer_button_down_on());
     if degrees != 0.0 {
         icon_turned(ui, rect.center(), glyph, size * press * grow, color, degrees);
     } else if glyph == theme::icon::MIC_VOCAL {
@@ -794,6 +814,81 @@ pub fn icon_button_turning(ui: &mut Ui, glyph: char, size: f32, name: &str, acti
         icon_at(ui, rect.center(), glyph, size * press * grow, color);
     }
     resp
+}
+
+/// Unified active status dot rendered beneath enabled toggle controls (`Shuffle`, `Repeat`,
+/// `Pin`, `Spatial`, `AI Sound`, `EQ`, `Lyrics`, `Queue`, `Output`).
+pub fn paint_active_dot(painter: &egui::Painter, center: Pos2, accent: Color32) {
+    if accent.a() == 0 {
+        return;
+    }
+    let col = theme::legible_accent(accent);
+    painter.circle_filled(center, 4.4, theme::with_alpha(col, 0.22));
+    painter.circle_filled(center, 2.0, col);
+}
+
+/// Unified flagship slider track & thumb shared across Volume, Seek, AI Sound, and Settings:
+/// slim (`4px`) at rest, swells smoothly to `6.5px` on hover/drag with a soft poster-accent
+/// ambient glow along the active fill and a crisp elevated white thumb.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_unified_slider(
+    painter: &egui::Painter,
+    x_min: f32,
+    x_max: f32,
+    cy: f32,
+    fill_start_x: f32,
+    thumb_x: f32,
+    hover: f32,
+    accent: Color32,
+    enabled: bool,
+    emerge_thumb: bool,
+) {
+    let h = hover.clamp(0.0, 1.0);
+    let thick = egui::lerp(4.0..=6.5, h);
+    let r = thick * 0.5;
+    let track = Rect::from_min_max(pos2(x_min, cy - r), pos2(x_max, cy + r));
+    let trough = if theme::light() {
+        Color32::from_black_alpha((26.0 + 12.0 * h) as u8)
+    } else {
+        Color32::from_white_alpha((32.0 + 14.0 * h) as u8)
+    };
+    painter.rect_filled(track, r, trough);
+
+    let f0 = fill_start_x.min(thumb_x).clamp(x_min, x_max);
+    let f1 = fill_start_x.max(thumb_x).clamp(x_min, x_max);
+    let active_col = if enabled {
+        theme::legible_accent(accent)
+    } else if theme::light() {
+        Color32::from_black_alpha(90)
+    } else {
+        Color32::from_white_alpha(95)
+    };
+    if f1 > f0 + 0.5 {
+        let fill_rect = Rect::from_min_max(pos2(f0, cy - r), pos2(f1, cy + r));
+        if enabled && h > 0.01 {
+            painter.rect_filled(fill_rect.expand2(vec2(1.5, 3.0)), r + 3.0, theme::with_alpha(active_col, 0.14 * h));
+            painter.rect_filled(fill_rect.expand2(vec2(0.5, 1.4)), r + 1.4, theme::with_alpha(active_col, 0.24 * h));
+        }
+        painter.rect_filled(fill_rect, r, active_col);
+    }
+
+    let knob_r = if emerge_thumb {
+        if h > 0.01 { 2.0 + 4.8 * h } else { 0.0 }
+    } else {
+        5.8 + 1.6 * h
+    };
+    if knob_r > 0.4 {
+        let center = pos2(thumb_x.clamp(x_min, x_max), cy);
+        if enabled && h > 0.01 {
+            painter.circle_filled(center, knob_r + 3.8 * h, theme::with_alpha(active_col, 0.22 * h));
+        }
+        painter.circle_filled(center + vec2(0.0, 1.0), knob_r, Color32::from_black_alpha(if theme::light() { 45 } else { 85 }));
+        let knob_fill = if enabled { Color32::WHITE } else { Color32::from_rgb(186, 189, 196) };
+        painter.circle_filled(center, knob_r, knob_fill);
+        if theme::light() {
+            painter.circle_stroke(center, knob_r, egui::Stroke::new(1.0, Color32::from_black_alpha(28)));
+        }
+    }
 }
 
 /// A font icon turned about its middle.
@@ -983,74 +1078,53 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
 }
 
 /// A chip at least `width` wide, its label in the middle: a row of them sharing a width.
+/// Unified flagship pill style: translucent glass at rest, mapped to the active track's
+/// poster theme when focused/selected with automatic WCAG high-contrast text.
 pub fn chip_at_least(ui: &mut Ui, label: &str, selected: bool, width: f32) -> Response {
     let chips = &crate::preset::active().app.chip_look;
-    let weight = if selected { chips.selected_weight.unwrap_or(chips.weight) } else { chips.weight };
-    let text = ui.painter().layout_no_wrap(label.to_owned(), theme::weighted(weight, 13.5), Color32::PLACEHOLDER);
-    let (rect, resp) = ui.allocate_exact_size(vec2((text.size().x + 28.0).max(width), chips.height), Sense::click());
+    let h_px = chips.height.clamp(32.0, 36.0);
+    let font = if selected { theme::semibold(13.5) } else { theme::regular(13.5) };
+    let text = ui.painter().layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let (rect, resp) = ui.allocate_exact_size(vec2((text.size().x + 28.0).max(width), h_px), Sense::click());
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
-    let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.2);
-    use crate::preset::ChipStyle;
-    let look = crate::preset::active();
-    let style = look.app.chip;
-    let radius = look.app.chip_radius.unwrap_or((look.chrome.radius * 0.55).clamp(4.0, 17.0));
-    let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED);
-    let (on_fill, on_fg) = match style {
-        ChipStyle::Accent => (accent, theme::on_fill(accent)),
-        ChipStyle::Tonal => (theme::glass(0.2), accent),
-        ChipStyle::Ghost => (theme::glass(0.2), theme::text()),
-        _ => (theme::text(), theme::on_text()),
-    };
-    // A theme's own selected colours are for dark pages, and go as a pair.
-    let on_fill = if chips.selected_fill.is_empty() || theme::light() { on_fill } else { theme::with_alpha(crate::preset::paint(&chips.selected_fill, accent), chips.selected_alpha) };
-    let on_fg = if chips.selected_text.is_empty() || theme::light() { on_fg } else { crate::preset::paint(&chips.selected_text, accent) };
-    let (rest, more) = match style {
-        ChipStyle::Outline => (0.0, 0.04),
-        ChipStyle::Ghost => (0.1, 0.05),
-        _ => (0.09, 0.06),
-    };
-    let off_fill = theme::glass(chips.fill.unwrap_or(rest) + chips.hover.unwrap_or(more) * h);
+    let h = theme::anim_spring_tier(ui.ctx(), resp.id.with("h"), if resp.hovered() { 1.0 } else { 0.0 }, theme::SpringTier::Tap).clamp(0.0, 1.0);
+    let s = theme::anim_spring_tier(ui.ctx(), resp.id.with("s"), if selected { 1.0 } else { 0.0 }, theme::SpringTier::Tap).clamp(0.0, 1.0);
+    let (on_fill, on_rim, on_fg) = theme::active_tab_colors(ui.ctx());
+    let off_fill = theme::glass(0.09 + 0.07 * h);
     let fill = theme::lerp_color(off_fill, on_fill, s);
-    let press = crate::preset::active().app.controls.press_chips;
-    let rect = if press < 1.0 && resp.is_pointer_button_down_on() { Rect::from_center_size(rect.center(), rect.size() * press) } else { rect };
-    let rect = rect.translate(vec2(0.0, -chips.hover_lift * h));
-    // In a segmented row the inner corners are small, the row's ends round by the gap's side.
-    let radius = chips.segmented.map_or(radius, |[_, inner, _]| inner);
+    let rim = theme::lerp_color(theme::tier2_border(), on_rim, s);
+    let press = if resp.is_pointer_button_down_on() { 0.96 } else { 1.0 };
+    let rect = if press < 1.0 { Rect::from_center_size(rect.center(), rect.size() * press) } else { rect };
+    let radius = rect.height() * 0.5;
     ui.painter().rect_filled(rect, radius, fill);
-    if chips.border > 0.0 {
-        ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.0, theme::glass(chips.border)), egui::StrokeKind::Inside);
-    }
+    ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.0, rim), egui::StrokeKind::Inside);
     focus_ring(ui, &resp, rect, radius);
-    match style {
-        ChipStyle::Outline => {
-            ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.0, theme::glass(0.3 * (1.0 - s))), egui::StrokeKind::Inside);
-        }
-        ChipStyle::Ghost => {
-            ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.0, theme::glass(0.2)), egui::StrokeKind::Inside);
-        }
-        _ => {}
-    }
-    let off_fg = if chips.text_color.is_empty() || theme::light() { theme::text() } else { crate::preset::paint(&chips.text_color, accent) };
+    let off_fg = theme::lerp_color(theme::with_alpha(theme::text(), 0.86), theme::text(), h);
     let fg = theme::lerp_color(off_fg, on_fg, s);
     ui.painter().galley(rect.center() - text.size() / 2.0, text, fg);
     resp
 }
 
-/// A selectable chip in the app's own look, whatever the theme. Now playing's tabs, always
-/// drawn dark.
+/// A selectable chip on dark/overlay surfaces (Now Playing, Comments, Dialogs) matching the
+/// exact same poster-mapped pill style and automatic WCAG text contrast as [`chip`].
 pub fn default_chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
-    let look = crate::preset::get(crate::preset::DEFAULT_ID);
-    let text = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(13.5), Color32::PLACEHOLDER);
+    let font = if selected { theme::semibold(13.5) } else { theme::regular(13.5) };
+    let text = ui.painter().layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
     let (rect, resp) = ui.allocate_exact_size(vec2(text.size().x + 28.0, 34.0), Sense::click());
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
-    let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.2);
-    let radius = (look.chrome.radius * 0.55).clamp(4.0, 17.0);
-    let off_fill = Color32::from_white_alpha(((0.09 + 0.06 * h) * 255.0) as u8);
-    ui.painter().rect_filled(rect, radius, theme::lerp_color(off_fill, theme::TEXT, s));
+    let h = theme::anim_spring_tier(ui.ctx(), resp.id.with("h"), if resp.hovered() { 1.0 } else { 0.0 }, theme::SpringTier::Tap).clamp(0.0, 1.0);
+    let s = theme::anim_spring_tier(ui.ctx(), resp.id.with("s"), if selected { 1.0 } else { 0.0 }, theme::SpringTier::Tap).clamp(0.0, 1.0);
+    let (on_fill, on_rim, on_fg) = theme::active_tab_colors(ui.ctx());
+    let radius = rect.height() * 0.5;
+    let off_fill = Color32::from_white_alpha(((0.09 + 0.07 * h) * 255.0) as u8);
+    let off_rim = Color32::from_white_alpha(23);
+    let press = if resp.is_pointer_button_down_on() { 0.96 } else { 1.0 };
+    let rect = if press < 1.0 { Rect::from_center_size(rect.center(), rect.size() * press) } else { rect };
+    ui.painter().rect_filled(rect, radius, theme::lerp_color(off_fill, on_fill, s));
+    ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.0, theme::lerp_color(off_rim, on_rim, s)), egui::StrokeKind::Inside);
     focus_ring(ui, &resp, rect, radius);
-    let fg = theme::lerp_color(theme::TEXT, Color32::from_gray(15), s);
+    let off_fg = Color32::from_white_alpha(((0.82 + 0.18 * h) * 255.0) as u8);
+    let fg = theme::lerp_color(off_fg, on_fg, s);
     ui.painter().galley(rect.center() - text.size() / 2.0, text, fg);
     resp
 }
@@ -2330,19 +2404,20 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pin: Option<Side>, a
     let card_hovered = pointer_on(&resp) && !dragging_anything;
     let now = ui.ctx().input(|i| i.time);
     let tcolor = theme::text();
-    let title_font = theme::weighted(cl.title_weight, cl.title_px);
-    let title_pos = pos2(rect.left(), img.bottom() + 10.0);
+    let title_px = cl.title_px.clamp(13.5, 14.0);
+    let title_font = theme::weighted(cl.title_weight, title_px);
+    let title_pos = pos2(rect.left(), img.bottom() + theme::SPACE_SM);
     let (title_rect, _) = hover_marquee_text(ui, title_pos, &c.title, title_font, tcolor, card_w, card_hovered, resp.id.with("card-title-mq"), now);
-    let title_h = title_rect.height().max(cl.title_px * 1.25);
-    let sub_y = img.bottom() + 14.0 + title_h;
+    let title_h = title_rect.height().max(title_px * 1.25);
+    let sub_y = img.bottom() + theme::SPACE_MD + title_h;
     // A playlist kept downloaded is marked at the start of its subtitle.
     let mark_w = if kept_downloaded(ui, &c.target) { DOWNLOAD_MARK_W } else { 0.0 };
     if mark_w > 0.0 {
         download_mark(ui, rect.left(), sub_y + 8.0, 1.0);
     }
     let sub_w = (card_w - 36.0 - mark_w).max(16.0);
-    let sub_font = theme::regular(13.0);
-    let sub_col = theme::with_alpha(theme::text_dim(), cl.subtitle_alpha);
+    let sub_font = theme::type_subtitle();
+    let sub_col = theme::text_subtitle();
     let sub_nat_w = ui.painter().layout_no_wrap(c.subtitle.clone(), sub_font.clone(), sub_col).size().x;
     let sub_mq_id = resp.id.with("card-sub-mq");
     if card_hovered && sub_nat_w > sub_w && !theme::anim_off() {
@@ -2515,17 +2590,26 @@ pub fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, pin: Option<Side>,
 pub fn more_button(ui: &mut Ui, rect: Rect, id: egui::Id, label: &str) -> Response {
     let response = named(ui.interact(rect, id, Sense::click()), label)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if response.hovered() || egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response)) {
-        ui.painter().rect_filled(rect, theme::corner(7.0), theme::glass(0.16));
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&response));
+    let h_raw = icon_hover(ui.ctx(), response.id, response.hovered() || open);
+    let h = h_raw.clamp(0.0, 1.0);
+    if h > 0.01 {
+        ui.painter().circle_filled(rect.center(), rect.width().min(rect.height()) * 0.5, theme::glass(0.12 * h));
     }
-    let lit = if crate::preset::active().app.card_look.menu_hover_accent { ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED) } else { theme::text() };
-    let color = if response.hovered() { lit } else { theme::text_dim() };
+    focus_ring(ui, &response, rect, rect.height() * 0.5);
+    let lit = if crate::preset::active().app.card_look.menu_hover_accent {
+        theme::legible_accent(theme::current_accent(ui.ctx()))
+    } else {
+        theme::text()
+    };
+    let color = theme::lerp_color(theme::text_dim(), lit, h);
+    let scale = icon_tactile_scale(h_raw, response.is_pointer_button_down_on());
     if crate::preset::active().app.row_look.menu_dots_across {
         for dx in [-5.5, 0.0, 5.5] {
-            ui.painter().circle_filled(rect.center() + vec2(dx, 0.0), 1.7, color);
+            ui.painter().circle_filled(rect.center() + vec2(dx * scale, 0.0), 1.7 * scale, color);
         }
     } else {
-        icon_at(ui, rect.center(), icon::ELLIPSIS_VERTICAL, 18.0, color);
+        icon_at(ui, rect.center(), icon::ELLIPSIS_VERTICAL, 18.0 * scale, color);
     }
     response
 }
@@ -2536,6 +2620,7 @@ fn popup_extras(ctx: &egui::Context, id: egui::Id) {
     let opened = id.with("opened");
     if !open {
         ctx.data_mut(|d| d.remove::<f64>(opened));
+        theme::reset_spring(ctx, id.with("sheet-pop"));
         return;
     }
     let look = &crate::preset::active().app;
@@ -2547,28 +2632,78 @@ fn popup_extras(ctx: &egui::Context, id: egui::Id) {
     if look.menu_look.item_slide > 0.0 && now - since < theme::secs(0.2) {
         ctx.request_repaint();
     }
-    let scale = match look.menu_look.pop {
-        Some([from, secs]) => {
-            let t = ((now - since) as f32 / theme::secs(f64::from(secs.max(0.01))) as f32).clamp(0.0, 1.0);
-            if t < 1.0 {
-                ctx.request_repaint();
+    let settings_ui = super::pages::in_settings_ui();
+    let scale = if settings_ui {
+        let t = theme::anim_spring_from(ctx, id.with("sheet-pop"), 0.0, 1.0, theme::SpringTier::Sheet).clamp(0.0, 1.05);
+        egui::lerp(0.95..=1.0, t)
+    } else {
+        match look.menu_look.pop {
+            Some([from, _secs]) => {
+                let t = theme::anim_spring_from(ctx, id.with("sheet-pop"), 0.0, 1.0, theme::SpringTier::Sheet).clamp(0.0, 1.05);
+                egui::lerp(from..=1.0, t)
             }
-            egui::lerp(from..=1.0, theme::ease_out(t))
+            None => 1.0,
         }
-        None => 1.0,
     };
     let Some(rect) = ctx.memory(|m| m.area_rect(id)) else { return };
     // Set every frame, so the zoom's last frame leaves the menu at full size.
     let c = rect.center().to_vec2();
     let layer = egui::LayerId::new(egui::Order::Foreground, id);
     ctx.set_transform_layer(layer, egui::emath::TSTransform::from_translation(c) * egui::emath::TSTransform::from_scaling(scale) * egui::emath::TSTransform::from_translation(-c));
-    if let Some(glass) = look.glass.menu {
+    if !settings_ui && let Some(glass) = look.glass.menu {
         // In the menu's own layer, before its frame, so it frosts all that's under the menu
         // and zooms with it. A layer of its own fell under Settings' sheet once the menu had
         // been closed, and the sheet's rows showed sharp through the menu (#727).
         let radius = ctx.global_style().visuals.menu_corner_radius.nw as f32;
         crate::shader::frost(&ctx.layer_painter(layer), rect, crate::shader::Frost { look: glass, radius, opacity: 1.0, fade: 0.0 });
     }
+}
+
+/// Elevated Tier-3 popover frame harmonized with the active track's poster theme and obeying
+/// the Perfect Corner rule (`Outer Radius = Inner Radius + Padding`).
+pub fn popover_panel_frame(ctx: &egui::Context, pad: i8, inner_radius: f32) -> egui::Frame {
+    let (fill, border, shadow) = theme::tier3_surface(ctx);
+    let outer = theme::concentric_radius(inner_radius, f32::from(pad)).round().clamp(4.0, 32.0) as u8;
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, border))
+        .inner_margin(egui::Margin::same(pad))
+        .corner_radius(egui::CornerRadius::same(outer))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 12],
+            blur: 32,
+            spread: 0,
+            color: shadow,
+        })
+}
+
+/// Elevated Tier-3 popover for Settings dropdowns (`Outer 12 = Inner 7 + Padding 5`).
+fn settings_menu_frame(ctx: &egui::Context) -> egui::Frame {
+    popover_panel_frame(ctx, 5, 7.0)
+}
+
+/// Elevated Tier-3 panel popup (e.g. Equalizer & AI Sound) with exact Perfect Corner geometry,
+/// Sheet-tier spring pop originating from the trigger anchor, and zero frosted bleed-through.
+pub fn panel_popup<'a>(resp: &Response, pad: i8, inner_radius: f32) -> egui::Popup<'a> {
+    let id = egui::Popup::default_response_id(resp);
+    let open = egui::Popup::is_id_open(&resp.ctx, id);
+    let spring_id = id.with("panel-pop");
+    if !open {
+        resp.ctx.data_mut(|d| d.remove::<f64>(id.with("opened")));
+        theme::reset_spring(&resp.ctx, spring_id);
+    } else {
+        let t = theme::anim_spring_from(&resp.ctx, spring_id, 0.0, 1.0, theme::SpringTier::Sheet).clamp(0.0, 1.04);
+        let scale = egui::lerp(0.94..=1.0, t);
+        if let Some(rect) = resp.ctx.memory(|m| m.area_rect(id)) {
+            // Anchor pop near the trigger corner (bottom-right for dock popups) so it springs out of the button.
+            let anchor = pos2(resp.rect.center().x.clamp(rect.left(), rect.right()), rect.bottom()).to_vec2();
+            let layer = egui::LayerId::new(egui::Order::Foreground, id);
+            resp.ctx.set_transform_layer(layer, egui::emath::TSTransform::from_translation(anchor) * egui::emath::TSTransform::from_scaling(scale) * egui::emath::TSTransform::from_translation(-anchor));
+        }
+    }
+    egui::Popup::menu(resp)
+        .gap(8.0)
+        .frame(popover_panel_frame(&resp.ctx, pad, inner_radius))
 }
 
 /// Frost behind an open dialog, and the line along its bottom if the theme has only that.
@@ -2589,9 +2724,20 @@ pub fn modal_extras(ctx: &egui::Context, id: egui::Id) {
     }
 }
 
-/// A button's menu, in the theme's look.
+/// A button's menu, in the theme's look (or crisp Liner popover inside Settings).
 pub fn menu_popup<'a>(resp: &Response) -> egui::Popup<'a> {
     popup_extras(&resp.ctx, egui::Popup::default_response_id(resp));
+    if super::pages::in_settings_ui() {
+        return egui::Popup::menu(resp)
+            .gap(4.0)
+            .align(egui::RectAlign::BOTTOM_END)
+            .align_alternatives(&[
+                egui::RectAlign::TOP_END,
+                egui::RectAlign::BOTTOM_START,
+                egui::RectAlign::TOP_START,
+            ])
+            .frame(settings_menu_frame(&resp.ctx));
+    }
     egui::Popup::menu(resp).frame(theme::menu_frame(&resp.ctx.global_style()))
 }
 
@@ -2624,9 +2770,21 @@ pub fn menu_body(ui: &mut Ui, width: f32) {
     // A menu's first frame is egui's invisible sizing pass: there the rows widen the menu
     // themselves, so it is placed at its full width before it shows. After that, it takes
     // the widest the rows asked for in the frame before.
+    let base = if super::pages::in_settings_ui() { (width - 10.0).max(80.0) } else { width };
     let widest = if ui.is_sizing_pass() { 0.0 } else { ui.ctx().data(|d| d.get_temp::<(u64, f32)>(widest_id(ui))).map_or(0.0, |(_, w)| w) };
-    ui.set_width(width.max(widest));
+    ui.set_width(base.max(widest));
     ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+}
+
+/// Record a row's preferred inner width so [`menu_body`] widens the popup on the next pass
+/// rather than truncating longer labels (such as Vietnamese option names).
+pub fn record_menu_width(ui: &Ui, need: f32) {
+    let need = need.min(440.0);
+    let (id, pass) = (widest_id(ui), ui.ctx().cumulative_pass_nr());
+    ui.ctx().data_mut(|d| {
+        let widest = d.get_temp_mut_or_default::<(u64, f32)>(id);
+        *widest = (pass, if widest.0 == pass { widest.1.max(need) } else { need });
+    });
 }
 
 /// Where a menu's rows keep the widest of them in a frame, and which frame: under the
@@ -3404,7 +3562,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         } else if h > 0.5 {
             play_triangle(ui, slot.center(), 6.0, theme::text());
         } else {
-            ui.painter().text(slot.center(), Align2::CENTER_CENTER, n.to_string(), theme::regular(14.0), theme::with_alpha(theme::text_dim(), opacity));
+            ui.painter().text(slot.center(), Align2::CENTER_CENTER, n.to_string(), theme::type_meta(), theme::with_alpha(theme::text_meta(), opacity));
         }
         x += 36.0;
         (slot, 6.0)
@@ -3452,7 +3610,8 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         page_row,
     );
     let right = rect.right() - 41.0 - rl.pad;
-    let dim = theme::with_alpha(theme::text_dim(), rl.byline_alpha * opacity);
+    let dim = theme::with_alpha(theme::text_subtitle(), opacity);
+    let meta = theme::with_alpha(theme::text_meta(), opacity);
     let text_right = right - dur_w - rating_w;
     let avail = text_right - x;
     let wide = avail > 520.0;
@@ -3492,19 +3651,19 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     if marked {
         download_mark(ui, x, if sub.is_some() { cy + 10.0 } else { cy }, opacity);
     }
-    title_at(ui, pos2(title_x, title_y), &t.title, t.explicit, theme::semibold(14.5), title_col, title_room);
+    title_at(ui, pos2(title_x, title_y), &t.title, t.explicit, theme::type_item_title(), title_col, title_room);
     if let Some(sub) = &sub {
         // Left out, the artists aren't linked either: "M" would find the M of "1M plays".
         let links = if o.album_artists { &[][..] } else { &t.artists[..] };
-        linked_text(ui, pos2(x + mark_w, cy + 2.0), sub, links, theme::regular(13.0), dim, title_w - mark_w, acts);
+        linked_text(ui, pos2(x + mark_w, cy + 2.0), sub, links, theme::type_subtitle(), dim, title_w - mark_w, acts);
     }
     if let (Some(px), Some(p)) = (plays_x, &plays) {
-        ui.painter().text(pos2(px, cy), Align2::LEFT_CENTER, p, theme::regular(13.5), dim);
+        ui.painter().text(pos2(px, cy), Align2::LEFT_CENTER, p, theme::type_subtitle(), dim);
     }
     if let (Some(ax), Some(album)) = (album_x, &t.album) {
         let w = plays_x.unwrap_or(text_right) - ax - 10.0;
-        let album_color = theme::with_alpha(theme::text_dim(), opacity);
-        let g = galley(ui, &album.name, theme::regular(13.5), album_color, w);
+        let album_color = dim;
+        let g = galley(ui, &album.name, theme::type_subtitle(), album_color, w);
         let ar = Rect::from_min_size(pos2(ax, cy - 9.0), g.size());
         ui.painter().galley(ar.min, g.clone(), album_color);
         // Album name opens the album, like the artist names.
@@ -3581,7 +3740,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         }
         None => {
             if let Some(d) = t.duration {
-                digits_at(ui, pos2(right, cy), &super::fmt_time(d), theme::regular(13.0), dim);
+                digits_at(ui, pos2(right, cy), &super::fmt_time(d), theme::type_meta(), meta);
             }
         }
     }
@@ -3785,8 +3944,8 @@ fn shelf_arrow_button(ui: &mut Ui, glyph: char, on: bool, name: &str, hover: Opt
     let d = 34.0;
     let (rect, resp) = ui.add_enabled_ui(on, |ui| ui.allocate_exact_size(Vec2::splat(d), Sense::click())).inner;
     let resp = if on { named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand) } else { named(resp, name) };
-    let h = if on { theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15) } else { 0.0 };
-    let c = &crate::preset::active().app.controls;
+    let h_raw = if on { icon_hover(ui.ctx(), resp.id, resp.hovered()) } else { 0.0 };
+    let h = h_raw.clamp(0.0, 1.0);
     let turned = if on { hover.map_or(0.0, |_| theme::anim_bool(ui.ctx(), resp.id.with("turn"), resp.hovered(), 0.3)) } else { 0.0 };
     let [grow, degrees] = hover.map_or([1.0, 0.0], |[s, a]| [1.0 + (s - 1.0) * turned, a * turned]);
     let radius = (d / 2.0) * grow;
@@ -3803,7 +3962,7 @@ fn shelf_arrow_button(ui: &mut Ui, glyph: char, on: bool, name: &str, hover: Opt
     } else {
         theme::with_alpha(theme::text_dim(), 0.35)
     };
-    let press = if on && resp.is_pointer_button_down_on() { c.press_scale } else { 1.0 + (c.hover_scale - 1.0) * h };
+    let press = if on { icon_tactile_scale(h_raw, resp.is_pointer_button_down_on()) } else { 1.0 };
     let sz = 16.0 * press * grow;
     if degrees != 0.0 {
         icon_turned(ui, rect.center(), glyph, sz, color, degrees);
@@ -3819,7 +3978,7 @@ pub fn shelf_header_action(ui: &mut Ui, title: &str, strap: Option<&str>, strap_
     let mut res = (false, false);
     let mut clicked = false;
     let look = &crate::preset::active().app;
-    ui.add_space(26.0);
+    ui.add_space(theme::SPACE_BLOCK);
     ui.horizontal(|ui| {
         if let Some(url) = strap_thumb {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
@@ -3837,9 +3996,9 @@ pub fn shelf_header_action(ui: &mut Ui, title: &str, strap: Option<&str>, strap_
         ui.vertical(|ui| {
             ui.set_max_width((ui.available_width() - room).max(40.0));
             if let Some(s) = strap {
-                ui.label(egui::RichText::new(s.to_uppercase()).font(theme::semibold(12.0)).color(theme::with_alpha(theme::text_dim(), look.strap_alpha)));
+                ui.label(egui::RichText::new(s.to_uppercase()).font(theme::type_meta()).color(theme::text_meta()));
             }
-            let title_px = (look.heading_px * 0.88).clamp(18.0, 24.0);
+            let title_px = (look.heading_px * 0.84).clamp(18.0, 20.0);
             ui.label(
                 egui::RichText::new(title.to_uppercase())
                     .font(theme::display(title_px))

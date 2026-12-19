@@ -246,8 +246,8 @@ fn release_card_row(ui: &mut Ui, id: &str, title: &str, cards: &[Card], acts: &m
     let (l, r) = arrive::item(ui, g, 0, 10.0, |ui| shelf_header(ui, title, None, None, Some(shelf_arrows(ui, id, more))));
     let nudge = r as i32 - l as i32;
     let card_refs: Vec<&Card> = cards.iter().collect();
-    h_scroll_cards(ui, id, nudge, &card_refs, CARD, 18.0, |ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
+    h_scroll_cards(ui, id, nudge, &card_refs, CARD, theme::SPACE_CARD, |ui| {
+        ui.spacing_mut().item_spacing.x = theme::SPACE_CARD;
         for (i, c) in cards.iter().enumerate() {
             arrive::item(ui, g, 1 + i, 16.0, |ui| card(ui, c, CARD, false, None, acts));
         }
@@ -623,10 +623,10 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     if let Some(h) = &app.home
         && !h.chips.is_empty()
     {
-        ui.add_space(6.0);
+        ui.add_space(theme::SPACE_SM);
         let g = arrive::group(ui, "home-chips");
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+            ui.spacing_mut().item_spacing = vec2(theme::SPACE_SM, theme::SPACE_SM);
             for (i, c) in h.chips.iter().enumerate() {
                 if arrive::item(ui, g, i, 6.0, |ui| chip(ui, browse_label(&c.title), c.selected)).clicked() {
                     let params = if c.selected { None } else { c.params.clone() };
@@ -650,8 +650,14 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     let picks = crate::model::quick_picks(&h.shelves, app.locale.hl);
     // Each chip's feed scrolls on its own.
     let chip = h.chips.iter().find(|c| c.selected).map(|c| c.title.as_str());
-    for (i, s) in h.shelves.iter().enumerate() {
-        if app.hidden_home.contains(&s.title) {
+    // Hard-pin MY MUZIZ (quick picks) to render first at the very top of Home even on cached feeds.
+    let render_order: Vec<usize> = picks
+        .into_iter()
+        .chain((0..h.shelves.len()).filter(|&i| Some(i) != picks))
+        .collect();
+    for i in render_order {
+        let s = &h.shelves[i];
+        if picks != Some(i) && app.hidden_home.contains(&s.title) {
             continue;
         }
         let id = format!("{:?}", ("home", i, &s.title, chip));
@@ -767,8 +773,8 @@ fn cards_shelf(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>, id:
         }
     }
     let nudge = r as i32 - l as i32;
-    h_scroll_cards(ui, id, nudge, cards, CARD, 18.0, |ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
+    h_scroll_cards(ui, id, nudge, cards, CARD, theme::SPACE_CARD, |ui| {
+        ui.spacing_mut().item_spacing.x = theme::SPACE_CARD;
         for (i, c) in cards.iter().enumerate() {
             let is_liked = matches!(&c.target, Target::Song(t) if liked.contains(&t.id));
             arrive::item(ui, g, 1 + i, 16.0, |ui| card(ui, c, CARD, is_liked, None, acts));
@@ -794,8 +800,8 @@ fn speed_dial_shelf(ui: &mut Ui, liked: &HashSet<String>, acts: &mut Vec<Action>
         }
     }
     let nudge = r as i32 - l as i32;
-    h_scroll_cards(ui, id, nudge, cards, CARD, 18.0, |ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
+    h_scroll_cards(ui, id, nudge, cards, CARD, theme::SPACE_CARD, |ui| {
+        ui.spacing_mut().item_spacing.x = theme::SPACE_CARD;
         for (i, c) in cards.iter().enumerate() {
             let is_liked = matches!(&c.target, Target::Song(t) if liked.contains(&t.id));
             arrive::item(ui, g, 1 + i, 16.0, |ui| card(ui, c, CARD, is_liked, None, acts));
@@ -885,7 +891,7 @@ fn mood_grid(ui: &mut Ui, g: &crate::ytm::MoodGroup, group_idx: usize, acts: &mu
     let arr = arrive::group(ui, ("moods", &g.title));
     arrive::item(ui, arr, 0, 10.0, |ui| shelf_header(ui, browse_label(&g.title), None, None, None));
     let style = super::explore_cards::group_style(&g.title, group_idx);
-    let gap = 16.0;
+    let gap = theme::SPACE_CARD;
     let w = ui.available_width();
     let cols = ((w + gap) / (190.0 + gap)).floor().clamp(2.0, 6.0);
     // A little under the exact share, so rounding never pushes the last one to a new line.
@@ -903,7 +909,7 @@ fn mood_grid(ui: &mut Ui, g: &crate::ytm::MoodGroup, group_idx: usize, acts: &mu
             }
         }
     });
-    ui.add_space(10.0);
+    ui.add_space(theme::SPACE_SM);
 }
 
 /// A Moods & genres category: its shelves of playlists.
@@ -931,8 +937,8 @@ fn mood(app: &mut App, ui: &mut Ui, params: &str, now: f64) {
 }
 
 pub(super) fn page_title(ui: &mut Ui, title: &str) {
-    ui.add_space(14.0);
-    ui.label(RichText::new(title.to_uppercase()).font(theme::display(28.0)).extra_letter_spacing(0.7).color(theme::text()));
+    ui.add_space(theme::SPACE_CARD);
+    ui.label(RichText::new(title.to_uppercase()).font(theme::type_page_title()).extra_letter_spacing(0.7).color(theme::text()));
 }
 
 // ------------------------------------------------------------------ search
@@ -1185,8 +1191,8 @@ fn search_wide_video_shelf(
     let nudge = r as i32 - l as i32;
     let card_refs: Vec<&Card> = cards.iter().collect();
     let start_actions = acts.len();
-    h_scroll_cards(ui, id, nudge, &card_refs, CARD, 18.0, |ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
+    h_scroll_cards(ui, id, nudge, &card_refs, CARD, theme::SPACE_CARD, |ui| {
+        ui.spacing_mut().item_spacing.x = theme::SPACE_CARD;
         for (i, c) in cards.iter().enumerate() {
             let is_liked = matches!(&c.target, Target::Song(t) if liked.contains(&t.id));
             arrive::item(ui, g, 1 + i, 16.0, |ui| card(ui, c, CARD, is_liked, None, acts));
@@ -1205,7 +1211,7 @@ fn search_wide_video_shelf(
 /// A search section's heading, with Show all at its end when there's more than it shows.
 fn search_heading(ui: &mut Ui, title: &str, show_all: bool) -> bool {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(title.to_uppercase()).font(theme::display(21.0)).extra_letter_spacing(0.5));
+        ui.label(RichText::new(title.to_uppercase()).font(theme::type_section_title()).extra_letter_spacing(0.5));
         show_all && show_all_pill(ui)
     })
     .inner
@@ -1335,10 +1341,13 @@ fn scope_tabs(app: &mut App, ui: &mut Ui, q: &str) {
     crate::shader::frost(ui.painter(), capsule.outer, crate::shader::Frost { look: glass_look, radius: capsule.outer_radius, opacity: 1.0, fade: 0.0 });
     super::nowplaying::paint_liquid_glass_capsule(ui.painter(), capsule.outer, capsule.outer_radius, false, 0.06);
 
-    let slide = theme::anim_bool(ui.ctx(), "search-scope-pill-slide", is_video, 0.22);
+    let (active_fill, active_rim, active_fg) = theme::active_tab_colors(ui.ctx());
+    let slide = theme::anim_spring_tier(ui.ctx(), "search-scope-pill-slide", if is_video { 1.0 } else { 0.0 }, theme::SpringTier::Tap);
     let thumb = capsule.thumb(slide);
     let active_hovered = if is_video { video_resp.hovered() } else { yt_resp.hovered() };
-    super::nowplaying::paint_liquid_glass_thumb(ui, thumb, capsule.inner_radius, active_hovered);
+    let thumb_fill = if active_hovered { theme::lerp_color(active_fill, Color32::WHITE, 0.06) } else { active_fill };
+    ui.painter().rect_filled(thumb, capsule.inner_radius, thumb_fill);
+    ui.painter().rect_stroke(thumb, capsule.inner_radius, egui::Stroke::new(1.0, active_rim), egui::StrokeKind::Inside);
 
     let slide_clamped = slide.clamp(0.0, 1.0);
     for (i, (label, resp, active_t)) in [
@@ -1350,12 +1359,12 @@ fn scope_tabs(app: &mut App, ui: &mut Ui, q: &str) {
     {
         let idle = if theme::light() { 0.66 } else { 0.84 };
         let hover_a = if theme::light() { 0.90 } else { 0.96 };
-        let alpha = egui::lerp((if resp.hovered() { hover_a } else { idle })..=1.0, active_t);
-        let text_col = if theme::light() {
-            Color32::from_rgba_unmultiplied(18, 18, 22, (alpha * 255.0).round() as u8)
+        let off_col = if theme::light() {
+            theme::with_alpha(Color32::from_rgb(18, 18, 22), if resp.hovered() { hover_a } else { idle })
         } else {
-            theme::with_alpha(Color32::WHITE, alpha)
+            theme::with_alpha(Color32::WHITE, if resp.hovered() { hover_a } else { idle })
         };
+        let text_col = theme::lerp_color(off_col, active_fg, active_t);
         let font = if active_t >= 0.5 { active_font.clone() } else { idle_font.clone() };
         ui.painter().text(capsule.segments[i].center(), egui::Align2::CENTER_CENTER, label, font, text_col);
         widgets::focus_ring(ui, resp, capsule.segments[i], capsule.inner_radius);
@@ -2124,9 +2133,9 @@ fn more_link(ui: &mut Ui, label: &str) -> bool {
 
 fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
     page_title(ui, tr!("nav-library"));
-    ui.add_space(12.0);
+    ui.add_space(theme::SPACE_MD);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.spacing_mut().item_spacing = vec2(theme::SPACE_SM, theme::SPACE_SM);
         let podcasts = app.show_podcasts;
         for t in LibTab::ALL.into_iter().filter(|t| podcasts || *t != LibTab::Podcasts) {
             if chip(ui, t.label(), tab == t).clicked() {
@@ -2140,12 +2149,12 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
             }
         }
     });
-    ui.add_space(12.0);
+    ui.add_space(theme::SPACE_MD);
     // Downloads are on this computer; the rest is the account's.
     if !app.logged_in && tab != LibTab::Downloads {
-        ui.add_space(10.0);
-        widgets::note(ui, crate::tr!("nav-library-sign-in"), egui::TextStyle::Body.resolve(ui.style()), theme::text_dim());
-        ui.add_space(12.0);
+        ui.add_space(theme::SPACE_SM);
+        widgets::note(ui, crate::tr!("nav-library-sign-in"), theme::type_subtitle(), theme::text_subtitle());
+        ui.add_space(theme::SPACE_MD);
         if pill(ui, crate::tr!("settings-sign-in-with-google"), Some(icon::CIRCLE_USER), true).clicked() {
             app.start_sign_in(ui.ctx());
         }
@@ -2155,7 +2164,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
     let grid = |ui: &mut Ui, cards: &[Card], order: &[usize], side: Option<(&[String], &[String])>, acts: &mut Vec<Action>| {
         let g = arrive::group(ui, "library-grid");
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(20.0, 22.0);
+            ui.spacing_mut().item_spacing = vec2(theme::SPACE_CARD, 20.0);
             for (k, &i) in order.iter().enumerate() {
                 let pin = side.map(|(pinned, hidden)| {
                     let has = |list: &[String]| matches!(&cards[i].target, Target::Playlist(id) | Target::Album(id) if list.contains(id));
@@ -2194,9 +2203,9 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                     find_box_right(ui, &mut app.find, &mut app.selection, &app.page, up);
                 }
             });
-            ui.add_space(6.0);
-            ui.label(RichText::new(crate::tr!("nav-upload-drop")).font(theme::regular(13.0)).color(theme::text_dim()));
-            ui.add_space(12.0);
+            ui.add_space(theme::SPACE_SM);
+            ui.label(RichText::new(crate::tr!("nav-upload-drop")).font(theme::type_subtitle()).color(theme::text_subtitle()));
+            ui.add_space(theme::SPACE_MD);
             if app.uploads.is_none() {
                 placeholder(app, ui, now, 1, 48.0);
                 return;
@@ -2501,7 +2510,7 @@ impl SettingsTab {
             Self::Content => tr!("settings-hide-explicit-songs-desc"),
             Self::General => tr!("settings-group-app"),
             Self::Downloads => tr!("settings-downloads-note"),
-            Self::Advanced => tr!("settings-proxy-desc"),
+            Self::Advanced => tr!("settings-advanced-desc"),
             Self::About => tr!("settings-about-tagline"),
         }
     }
@@ -2671,7 +2680,7 @@ fn step_settings_history(app: &mut App, ctx: &egui::Context, delta: isize) {
 /// Settings, as a macOS System Settings split sheet over the app: sidebar on the left,
 /// header navigation + grouped content cards on the right.
 pub(super) fn settings_sheet(app: &mut App, ctx: &egui::Context, region: Rect) {
-    let e = theme::anim_spring(ctx, "settings-sheet", if app.settings_open { 1.0 } else { 0.0 }, 0.30, 0.96).clamp(0.0, 1.0);
+    let e = theme::anim_spring_tier(ctx, "settings-sheet", if app.settings_open { 1.0 } else { 0.0 }, theme::SpringTier::Sheet).clamp(0.0, 1.0);
     if e <= 0.001 {
         // Opened again, a narrow window starts at the list of categories.
         app.settings_page = false;
@@ -2700,14 +2709,16 @@ pub(super) fn settings_sheet(app: &mut App, ctx: &egui::Context, region: Rect) {
         super::titlebar::drag_area(ui, Rect::from_min_size(region.min, vec2(region.width(), top)), "settings-scrim");
         ui.multiply_opacity(e);
         let light = theme::light();
-        let outer_fill = if light { Color32::from_rgb(238, 238, 241) } else { LINER_BG };
-        let pane_fill = if light { Color32::from_rgb(248, 248, 250) } else { LINER_PANE };
-        let outer_rim = if light { Color32::from_black_alpha(26) } else { Color32::from_white_alpha(20) };
-        let pane_rim = if light { Color32::from_black_alpha(18) } else { Color32::from_white_alpha(16) };
+        let accent = app.accent_color();
+        let outer_fill = if light { theme::tint_surface(Color32::from_rgb(238, 238, 241), accent, 0.03) } else { theme::tint_surface(LINER_BG, accent, 0.05) };
+        let pane_fill = if light { theme::tint_surface(Color32::from_rgb(248, 248, 250), accent, 0.02) } else { theme::tint_surface(LINER_PANE, accent, 0.055) };
+        let outer_rim = theme::tier2_border();
+        let pane_rim = theme::tier2_border();
+        // Perfect Corner: right pane inset = 8px, pane radius = 12px => outer sheet radius = 20px.
         let radius = if narrow {
-            egui::CornerRadius { nw: 16, ne: 16, sw: 0, se: 0 }
+            egui::CornerRadius { nw: 20, ne: 20, sw: 0, se: 0 }
         } else {
-            egui::CornerRadius::same(16)
+            egui::CornerRadius::same(20)
         };
         let frame = egui::Frame::new()
             .fill(outer_fill)
@@ -2719,6 +2730,9 @@ pub(super) fn settings_sheet(app: &mut App, ctx: &egui::Context, region: Rect) {
                 egui::epaint::Shadow { offset: [0, 22], blur: 62, spread: 0, color: Color32::from_black_alpha(170) }
             });
         ui.painter().add(frame.paint(sheet));
+        // Any frosted overlay/dialog drawn over Settings must re-sample the dark Settings
+        // sheet rather than reusing the main page's blurred album art from earlier in the frame.
+        crate::shader::invalidate_glass_frame();
         // Clicks on the sheet are its own.
         ui.interact(sheet, ui.scope_id().with("sheet"), Sense::click());
         if narrow {
@@ -2769,8 +2783,8 @@ pub(super) fn settings_sheet(app: &mut App, ctx: &egui::Context, region: Rect) {
                 pos2(nav.right() + 2.0, sheet.top() + 8.0),
                 pos2(sheet.right() - 8.0, sheet.bottom() - 8.0),
             );
-            ui.painter().rect_filled(main, 14.0, pane_fill);
-            ui.painter().rect_stroke(main, 14.0, egui::Stroke::new(1.0, pane_rim), egui::StrokeKind::Inside);
+            ui.painter().rect_filled(main, 12.0, pane_fill);
+            ui.painter().rect_stroke(main, 12.0, egui::Stroke::new(1.0, pane_rim), egui::StrokeKind::Inside);
             settings_header(app, ui, Rect::from_min_size(main.min, vec2(main.width(), SETTINGS_HEAD)), false);
             settings_body(app, ui, main.with_min_y(main.top() + SETTINGS_HEAD));
         }
@@ -3032,18 +3046,20 @@ fn settings_account_card(app: &mut App, ui: &mut Ui) {
     };
     let resp = named(resp, &name).on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+    let accent = app.accent_color();
     let card_bg = if light {
-        Color32::from_rgb(248, 248, 250)
+        theme::tint_surface(Color32::from_rgb(248, 248, 250), accent, 0.03)
     } else if selected {
-        theme::lerp_color(LINER_PANE, LINER_NAV_ACTIVE, 0.65)
+        theme::tint_surface(theme::lerp_color(LINER_PANE, LINER_NAV_ACTIVE, 0.65), accent, 0.08)
     } else {
-        theme::lerp_color(LINER_PANE, LINER_NAV_ACTIVE, 0.35 * h)
+        theme::tint_surface(theme::lerp_color(LINER_PANE, LINER_NAV_ACTIVE, 0.35 * h), accent, 0.06)
     };
-    let rim = if light { Color32::from_black_alpha(18) } else { Color32::from_white_alpha(18) };
-    ui.painter().rect_filled(rect, 12.0, card_bg);
-    ui.painter().rect_stroke(rect, 12.0, egui::Stroke::new(1.0, rim), egui::StrokeKind::Inside);
+    let rim = theme::tier2_border();
+    // Perfect Corner: avatar radius 8px + 8px padding = 16px outer card radius.
+    ui.painter().rect_filled(rect, 16.0, card_bg);
+    ui.painter().rect_stroke(rect, 16.0, egui::Stroke::new(1.0, rim), egui::StrokeKind::Inside);
 
-    let av_r = Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), Vec2::splat(34.0));
+    let av_r = Rect::from_center_size(pos2(rect.left() + 25.0, rect.center().y), Vec2::splat(34.0));
     paint_settings_avatar(app, ui, av_r, 8.0, card_bg);
 
     // Optional right-side quick sign-out button when logged in (matches Liner's footer action icon).
@@ -3141,6 +3157,8 @@ fn settings_nav(app: &mut App, ui: &mut Ui, chevrons: bool) {
     let group_col = if light { Color32::from_black_alpha(120) } else { Color32::from_white_alpha(104) };
     egui::ScrollArea::vertical().id_salt("settings-nav").auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
+        let pill_slot = ui.painter().add(egui::Shape::Noop);
+        let mut active_rect: Option<Rect> = None;
         for (i, (group, tabs)) in SettingsTab::groups().into_iter().enumerate() {
             ui.add_space(if i == 0 { 4.0 } else { 14.0 });
             let (hdr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
@@ -3148,10 +3166,34 @@ fn settings_nav(app: &mut App, ui: &mut Ui, chevrons: bool) {
             ui.add_space(2.0);
             for &tab in tabs {
                 let selected = !chevrons && !filtering() && tab == app.settings_tab;
-                if settings_nav_row(ui, tab, selected, chevrons).clicked() {
+                let resp = settings_nav_row(ui, tab, selected, chevrons);
+                if selected {
+                    active_rect = Some(resp.rect);
+                }
+                if resp.clicked() {
                     pick = Some(tab);
                 }
             }
+        }
+        // Sliding Pill Indicator gliding smoothly between Settings tabs via SpringTier::Tap,
+        // tinted by the active song's poster palette with automatic WCAG text contrast.
+        let (active_fill, active_rim, _) = theme::active_tab_colors(ui.ctx());
+        let pill_vis = theme::anim_spring_tier(ui.ctx(), "settings-nav-pill-vis", if active_rect.is_some() { 1.0 } else { 0.0 }, theme::SpringTier::Tap).clamp(0.0, 1.0);
+        let last_key = egui::Id::unique("settings-nav-pill-last");
+        if let Some(r) = active_rect {
+            ui.ctx().data_mut(|d| d.insert_temp(last_key, r));
+        }
+        if pill_vis > 0.005
+            && let Some(target_r) = active_rect.or_else(|| ui.ctx().data(|d| d.get_temp::<Rect>(last_key)))
+        {
+            let pill_r = theme::anim_spring_rect(ui.ctx(), "settings-nav-pill", target_r, theme::SpringTier::Tap);
+            ui.painter().set(
+                pill_slot,
+                egui::Shape::Vec(vec![
+                    egui::Shape::rect_filled(pill_r, 9.0, active_fill.gamma_multiply(pill_vis)),
+                    egui::Shape::rect_stroke(pill_r, 9.0, egui::Stroke::new(1.0, active_rim.gamma_multiply(pill_vis)), egui::StrokeKind::Inside),
+                ]),
+            );
         }
         ui.add_space(10.0);
     });
@@ -3168,21 +3210,17 @@ fn settings_nav_row(ui: &mut Ui, tab: SettingsTab, selected: bool, chevron: bool
     let text = widgets::galley_based(ui, tab.label(), font, Color32::PLACEHOLDER, room, widgets::ui_base());
     let resp = if widgets::is_elided(&text, tab.label()) { resp.on_hover_text(tab.label()) } else { resp };
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
-    let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.15);
     let light = theme::light();
-    if s > 0.01 {
-        let active_bg = if light { Color32::from_black_alpha((22.0 * s) as u8) } else { theme::with_alpha(LINER_NAV_ACTIVE, s) };
-        let active_rim = if light { Color32::from_black_alpha((16.0 * s) as u8) } else { Color32::from_white_alpha((18.0 * s) as u8) };
-        ui.painter().rect_filled(rect, 9.0, active_bg);
-        ui.painter().rect_stroke(rect, 9.0, egui::Stroke::new(1.0, active_rim), egui::StrokeKind::Inside);
-    } else if h > 0.01 {
+    if !selected && h > 0.01 {
         let hover_bg = if light { Color32::from_black_alpha((12.0 * h) as u8) } else { theme::with_alpha(LINER_NAV_HOVER, h) };
         ui.painter().rect_filled(rect, 9.0, hover_bg);
     }
+    let (_, _, active_fg) = theme::active_tab_colors(ui.ctx());
+    let s = theme::anim_spring_tier(ui.ctx(), resp.id.with("s"), if selected { 1.0 } else { 0.0 }, theme::SpringTier::Tap).clamp(0.0, 1.0);
     let muted_fg = if light { Color32::from_rgb(90, 90, 96) } else { Color32::from_rgb(174, 174, 180) };
     let icon_muted = if light { Color32::from_rgb(104, 104, 110) } else { Color32::from_rgb(154, 154, 160) };
-    let fg = if selected { theme::text() } else { theme::lerp_color(muted_fg, theme::text(), 0.55 * h) };
-    let icon_fg = if selected { theme::text() } else { theme::lerp_color(icon_muted, theme::text(), 0.55 * h) };
+    let fg = theme::lerp_color(theme::lerp_color(muted_fg, theme::text(), 0.55 * h), active_fg, s);
+    let icon_fg = theme::lerp_color(theme::lerp_color(icon_muted, theme::text(), 0.55 * h), active_fg, s);
     tab.paint_icon(ui, pos2(rect.left() + 18.0, rect.center().y), 15.0, icon_fg, selected);
     ui.painter().galley(pos2(rect.left() + 38.0, rect.center().y - text.size().y / 2.0), text, fg);
     if chevron {
@@ -4270,6 +4308,17 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 toggle(ui, &mut app.mascot_enabled, "Linh vật Muziz");
             },
         );
+        if app.mascot_enabled {
+            divider(ui);
+            setting_row(
+                ui,
+                "Viền Mochi theo màu bài hát",
+                Some("Mặc định dùng màu Neon thương hiệu; bật để viền và hào quang Mochi hòa tệp theo màu poster đang phát."),
+                |ui| {
+                    toggle(ui, &mut app.mascot_follow_poster, "Viền Mochi theo màu bài hát");
+                },
+            );
+        }
         divider(ui);
         setting_row(ui, tr!("settings-always-show-seek-knob"), Some(tr!("settings-always-show-seek-knob-desc")), |ui| {
             toggle(ui, &mut app.seek_knob_always, tr!("settings-always-show-seek-knob"));
@@ -4606,8 +4655,12 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
     });
 }
 
-/// Settings › Advanced: how the window's drawn, which takes a restart.
+/// Settings › Advanced: platform-specific window options (hidden on macOS when empty).
 fn settings_advanced(app: &mut App, ui: &mut Ui) {
+    if !cfg!(target_os = "linux") && !cfg!(windows) {
+        let _ = (app, ui);
+        return;
+    }
     settings_section(ui, tr!("settings-advanced"), None, None, |ui| {
         if cfg!(target_os = "linux") {
             use super::titlebar::Choice;
@@ -4627,22 +4680,8 @@ fn settings_advanced(app: &mut App, ui: &mut Ui) {
                     }
                 });
             });
-            divider(ui);
         }
-        let api = crate::renderer::api_name();
-        let title = tr!("settings-draw-with", api = api);
-        let desc = tr!("extra-renderer-desc", api = api);
-        setting_row(ui, &title, Some(&desc), |ui| {
-            if toggle(ui, &mut app.wgpu_renderer, &title).changed() {
-                use crate::renderer::Renderer;
-                let r = if app.wgpu_renderer { Renderer::Wgpu } else { Renderer::OpenGl };
-                if let Err(e) = crate::renderer::save(app.backend.data_dir(), r) {
-                    log::warn!("renderer: couldn't save the setting: {e}");
-                }
-            }
-        });
         if cfg!(windows) {
-            divider(ui);
             let title = tr!("settings-disable-rtss");
             let desc = tr!("settings-disable-rtss-desc");
             setting_row(ui, title, Some(desc), |ui| {
@@ -4653,15 +4692,6 @@ fn settings_advanced(app: &mut App, ui: &mut Ui) {
                 }
             });
         }
-        divider(ui);
-        setting_row(ui, tr!("settings-settings-file"), Some(tr!("settings-settings-file-desc")), |ui| {
-            if pill(ui, tr!("settings-import-settings"), None, false).clicked() {
-                app.pick_settings_import(ui.ctx());
-            }
-            if pill(ui, tr!("settings-export-settings"), None, false).clicked() {
-                app.pick_settings_export(ui.ctx());
-            }
-        });
     });
 }
 
@@ -5523,26 +5553,36 @@ fn speaker_row(ui: &mut Ui, r: &crate::destination::Receiver, selected: bool, st
         RemoteState::Failed(why) if selected => Some(why.as_str()),
         _ => None,
     };
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if why.is_some() { 52.0 } else { 34.0 }), Sense::click());
+    let mac = in_settings_ui();
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if why.is_some() { 52.0 } else if mac { 32.0 } else { 34.0 }), Sense::click());
     let resp = widgets::named(resp, &r.name).on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
     if h > 0.0 || selected {
-        ui.painter().rect_filled(rect, theme::menu_item_radius(), theme::glass(0.05 * selected as u8 as f32 + 0.08 * h));
+        let radius = if mac { 7.0 } else { theme::menu_item_radius() };
+        ui.painter().rect_filled(rect, radius, settings_option_fill(mac, selected, h));
     }
     let kind = r.best();
-    let y = rect.top() + 17.0;
+    let y = rect.top() + if mac && why.is_none() { 16.0 } else { 17.0 };
     let x = rect.left() + 38.0;
     widgets::icon_at(ui, pos2(rect.left() + 20.0, y), kind.icon(), 15.0, theme::text_dim());
     let label = ui.painter().layout_no_wrap(kind.label().to_owned(), theme::regular(12.0), theme::text_faint());
     // At the edge, leaving room for the check only on the row that has it.
     let label_x = rect.right() - if selected { 36.0 } else { 12.0 } - label.size().x;
     ui.painter().galley(pos2(label_x, y - label.size().y / 2.0), label, theme::text_faint());
-    let font = if selected { theme::semibold(14.0) } else { theme::regular(14.0) };
-    widgets::text_at_elided(ui, pos2(x, y - 9.0), &r.name, font, theme::text(), label_x - 10.0 - x);
+    let font = if mac {
+        if selected { theme::semibold(13.0) } else { theme::regular(13.0) }
+    } else if selected {
+        theme::semibold(14.0)
+    } else {
+        theme::regular(14.0)
+    };
+    widgets::text_at_elided(ui, pos2(x, y - if mac { 8.0 } else { 9.0 }), &r.name, font, theme::text(), label_x - 10.0 - x);
     if selected {
         let mark = pos2(rect.right() - 16.0, y);
         if *state == RemoteState::Connecting {
             spinner(ui, mark, 6.0, theme::text());
+        } else if mac {
+            paint_settings_check(ui, mark, theme::text());
         } else {
             widgets::icon_at(ui, mark, theme::icon::CHECK, 15.0, theme::text());
         }
@@ -5571,7 +5611,9 @@ fn switch_row(ui: &mut Ui, mark: char, on: &mut bool, label: &str, hint: Option<
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), value, label));
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
     if h > 0.0 {
-        ui.painter().rect_filled(rect, theme::menu_item_radius(), theme::glass(0.08 * h));
+        let mac = in_settings_ui();
+        let radius = if mac { 7.0 } else { theme::menu_item_radius() };
+        ui.painter().rect_filled(rect, radius, settings_option_fill(mac, false, h));
     }
     let t = theme::anim_bool(ui.ctx(), resp.id.with("t"), value, 0.16);
     let track = Rect::from_center_size(pos2(rect.right() - 27.0, rect.top() + 17.0), vec2(32.0, 18.0));
@@ -5685,20 +5727,22 @@ fn liner_eq_bands(ui: &mut Ui, gains: &mut crate::audio::eq::Gains, enabled: boo
         let vg = ui.painter().layout_no_wrap(val_text, val_font, val_col);
         ui.painter().galley(pos2(cx - vg.size().x * 0.5, rect.top() + 2.0), vg, val_col);
 
-        // 2. Vertical track slot
-        let track_rect = Rect::from_min_max(pos2(cx - 2.0, track_top), pos2(cx + 2.0, track_bot));
-        ui.painter().rect_filled(track_rect, 2.0, theme::glass(0.11 + 0.05 * h));
+        // 2. Vertical track slot (swells smoothly on hover/drag with soft poster accent glow)
+        let accent = theme::legible_accent(theme::current_accent(ui.ctx()));
+        let half_w = egui::lerp(2.0..=3.0, h);
+        let track_rect = Rect::from_min_max(pos2(cx - half_w, track_top), pos2(cx + half_w, track_bot));
+        ui.painter().rect_filled(track_rect, half_w, theme::glass(0.12 + 0.05 * h));
 
         // 3. Center-origin active fill bar from 0 dB to thumb
         if non_zero {
             let y0 = mid_y.min(thumb_y);
             let y1 = mid_y.max(thumb_y);
-            let fill_col = if enabled {
-                theme::lerp_color(APP_ICON_ACCENT, APP_ICON_ACCENT_HOVER, h)
-            } else {
-                Color32::from_white_alpha(95)
-            };
-            ui.painter().rect_filled(Rect::from_min_max(pos2(cx - 2.2, y0), pos2(cx + 2.2, y1)), 2.0, fill_col);
+            let fill_col = if enabled { accent } else { Color32::from_white_alpha(95) };
+            let active_rect = Rect::from_min_max(pos2(cx - half_w, y0), pos2(cx + half_w, y1));
+            if enabled && h > 0.01 {
+                ui.painter().rect_filled(active_rect.expand2(vec2(2.6, 1.0)), half_w + 2.6, theme::with_alpha(fill_col, 0.20 * h));
+            }
+            ui.painter().rect_filled(active_rect, half_w, fill_col);
         }
 
         // 4. Liner-style horizontal capsule pill thumb (`16 x 9.5`)
@@ -5772,8 +5816,14 @@ pub(super) fn liner_eq_panel(app: &mut App, ui: &mut Ui, width: f32) {
     let (tabs_rect, _) = ui.allocate_exact_size(vec2(width, tabs_h), Sense::hover());
     ui.painter().rect_filled(tabs_rect, 10.0, theme::glass(0.055));
     ui.painter().rect_stroke(tabs_rect, 10.0, egui::Stroke::new(1.0, theme::glass(0.08)), egui::StrokeKind::Inside);
+    let (active_fill, active_rim, active_fg) = theme::active_tab_colors(ui.ctx());
     let inner_tabs = tabs_rect.shrink(3.0);
     let tab_w = inner_tabs.width() / PresetCategory::ALL.len() as f32;
+    let active_idx = PresetCategory::ALL.iter().position(|&c| c == app.eq_tab).unwrap_or(0) as f32;
+    let slide_idx = theme::anim_spring_tier(ui.ctx(), ui.scope_id().with("liner-eq-tab-slide"), active_idx, theme::SpringTier::Tap);
+    let pill_r = Rect::from_min_size(pos2(inner_tabs.left() + slide_idx * tab_w, inner_tabs.top()), vec2(tab_w, inner_tabs.height()));
+    ui.painter().rect_filled(pill_r, 7.0, active_fill);
+    ui.painter().rect_stroke(pill_r, 7.0, egui::Stroke::new(1.0, active_rim), egui::StrokeKind::Inside);
     for (idx, cat) in PresetCategory::ALL.into_iter().enumerate() {
         let tr = Rect::from_min_size(pos2(inner_tabs.left() + idx as f32 * tab_w, inner_tabs.top()), vec2(tab_w, inner_tabs.height()));
         let active = app.eq_tab == cat;
@@ -5781,13 +5831,10 @@ pub(super) fn liner_eq_panel(app: &mut App, ui: &mut Ui, width: f32) {
             .interact(tr, ui.scope_id().with(("liner-eq-tab", idx)), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
-        if active {
-            ui.painter().rect_filled(tr, 7.5, theme::glass(0.15));
-            ui.painter().rect_stroke(tr, 7.5, egui::Stroke::new(1.0, theme::glass(0.12)), egui::StrokeKind::Inside);
-        } else if h > 0.0 {
-            ui.painter().rect_filled(tr, 7.5, theme::glass(0.07 * h));
+        if !active && h > 0.0 {
+            ui.painter().rect_filled(tr, 7.0, theme::glass(0.07 * h));
         }
-        let col = if active { Color32::WHITE } else { theme::lerp_color(theme::text_dim(), theme::text(), h) };
+        let col = if active { active_fg } else { theme::lerp_color(theme::text_dim(), theme::text(), h) };
         let font = if active { theme::semibold(12.5) } else { theme::regular(12.5) };
         let g = ui.painter().layout_no_wrap(cat.label(vi).to_owned(), font, col);
         ui.painter().galley(pos2(tr.center().x - g.size().x * 0.5, tr.center().y - g.size().y * 0.5), g, col);
@@ -6026,8 +6073,16 @@ pub(super) fn ai_sound_panel(app: &mut App, ui: &mut Ui, width: f32) {
     let (tabs_rect, _) = ui.allocate_exact_size(vec2(width, tabs_h), Sense::hover());
     ui.painter().rect_filled(tabs_rect, 10.0, theme::glass(0.055));
     ui.painter().rect_stroke(tabs_rect, 10.0, egui::Stroke::new(1.0, theme::glass(0.08)), egui::StrokeKind::Inside);
+    let (active_fill, active_rim, active_fg) = theme::active_tab_colors(ui.ctx());
     let inner_tabs = tabs_rect.shrink(3.0);
     let tab_w = inner_tabs.width() / AiSoundMode::ALL.len() as f32;
+    let active_idx = AiSoundMode::ALL.iter().position(|&m| m == app.ai_sound.mode).unwrap_or(0) as f32;
+    let slide_idx = theme::anim_spring_tier(ui.ctx(), ui.scope_id().with("ai-sound-tab-slide"), active_idx, theme::SpringTier::Tap);
+    let pill_r = Rect::from_min_size(pos2(inner_tabs.left() + slide_idx * tab_w, inner_tabs.top()), vec2(tab_w, inner_tabs.height()));
+    let pill_fill = if app.ai_sound.enabled { active_fill } else { theme::glass(0.15) };
+    let pill_stroke = if app.ai_sound.enabled { active_rim } else { theme::glass(0.14) };
+    ui.painter().rect_filled(pill_r, 7.0, pill_fill);
+    ui.painter().rect_stroke(pill_r, 7.0, egui::Stroke::new(1.0, pill_stroke), egui::StrokeKind::Inside);
     for (idx, mode) in AiSoundMode::ALL.into_iter().enumerate() {
         let tr = Rect::from_min_size(pos2(inner_tabs.left() + idx as f32 * tab_w, inner_tabs.top()), vec2(tab_w, inner_tabs.height()));
         let active = app.ai_sound.mode == mode;
@@ -6036,23 +6091,14 @@ pub(super) fn ai_sound_panel(app: &mut App, ui: &mut Ui, width: f32) {
             .on_hover_text(mode.desc(vi))
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
-        if active {
-            let fill = if app.ai_sound.enabled {
-                theme::with_alpha(APP_ICON_ACCENT, 0.30 + 0.06 * h)
-            } else {
-                theme::glass(0.14 + 0.04 * h)
-            };
-            let stroke = if app.ai_sound.enabled {
-                theme::with_alpha(APP_ICON_ACCENT_HOVER, 0.72)
-            } else {
-                theme::glass(0.14)
-            };
-            ui.painter().rect_filled(tr, 7.5, fill);
-            ui.painter().rect_stroke(tr, 7.5, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
-        } else if h > 0.0 {
-            ui.painter().rect_filled(tr, 7.5, theme::glass(0.07 * h));
+        if !active && h > 0.0 {
+            ui.painter().rect_filled(tr, 7.0, theme::glass(0.07 * h));
         }
-        let col = if active { Color32::WHITE } else { theme::lerp_color(theme::text_dim(), theme::text(), h) };
+        let col = if active {
+            if app.ai_sound.enabled { active_fg } else { Color32::WHITE }
+        } else {
+            theme::lerp_color(theme::text_dim(), theme::text(), h)
+        };
         let font = if active { theme::semibold(12.5) } else { theme::regular(12.5) };
         let g = ui.painter().layout_no_wrap(mode.label(vi).to_owned(), font, col);
         ui.painter().galley(pos2(tr.center().x - g.size().x * 0.5, tr.center().y - g.size().y * 0.5), g, col);
@@ -6101,20 +6147,8 @@ pub(super) fn ai_sound_panel(app: &mut App, ui: &mut Ui, width: f32) {
     let sh = theme::anim_bool(ui.ctx(), sresp.id.with("h"), sresp.hovered() || sresp.dragged(), 0.12);
     let frac = app.ai_sound.intensity.clamp(0.0, 1.0);
     let cy = srect.center().y;
-    let track_rect = Rect::from_min_max(pos2(track_l, cy - 3.0), pos2(track_r, cy + 3.0));
-    ui.painter().rect_filled(track_rect, 3.0, theme::glass(0.12 + 0.04 * sh));
     let thumb_x = egui::lerp(track_l..=track_r, frac);
-    let fill_col = if app.ai_sound.enabled {
-        theme::lerp_color(APP_ICON_ACCENT, APP_ICON_ACCENT_HOVER, sh)
-    } else {
-        Color32::from_white_alpha(95)
-    };
-    if thumb_x > track_l + 1.0 {
-        ui.painter().rect_filled(Rect::from_min_max(pos2(track_l, cy - 3.0), pos2(thumb_x, cy + 3.0)), 3.0, fill_col);
-    }
-    let thumb_r = 6.5 + 1.0 * sh;
-    ui.painter().circle_filled(pos2(thumb_x, cy + 1.0), thumb_r, Color32::from_black_alpha(70));
-    ui.painter().circle_filled(pos2(thumb_x, cy), thumb_r, if app.ai_sound.enabled { Color32::WHITE } else { Color32::from_rgb(185, 188, 194) });
+    widgets::paint_unified_slider(ui.painter(), track_l, track_r, cy, track_l, thumb_x, sh, app.accent_color(), app.ai_sound.enabled, false);
 
     ui.add_space(10.0);
 
@@ -6419,23 +6453,62 @@ pub(super) fn option_row(ui: &mut Ui, label: &str, selected: bool) -> egui::Resp
     option_row_marked(ui, label, None, selected)
 }
 
+/// Subtle row fill for dropdown items: crisp Liner highlight in Settings, theme glass elsewhere.
+fn settings_option_fill(mac: bool, selected: bool, hover: f32) -> Color32 {
+    if !mac {
+        return theme::glass(0.05 * selected as u8 as f32 + 0.08 * hover);
+    }
+    let a = ((if selected { 0.07 } else { 0.0 } + 0.10 * hover) * 255.0).round() as u8;
+    if theme::light() { Color32::from_black_alpha(a) } else { Color32::from_white_alpha(a) }
+}
+
+/// Minimal crisp vector checkmark (`✓`) for Settings dropdown rows, replacing the heavy
+/// filled-square checkbox icon.
+fn paint_settings_check(ui: &Ui, center: egui::Pos2, color: Color32) {
+    let pts = vec![
+        center + vec2(-4.5, 0.2),
+        center + vec2(-1.4, 3.3),
+        center + vec2(4.6, -3.4),
+    ];
+    ui.painter().add(egui::Shape::line(pts, egui::Stroke::new(1.75, color)));
+}
+
 /// An option with an icon before it.
 fn option_row_marked(ui: &mut Ui, label: &str, mark: Option<char>, selected: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    let mac = in_settings_ui();
+    let font = if mac {
+        if selected { theme::semibold(13.0) } else { theme::regular(13.0) }
+    } else if selected {
+        theme::semibold(14.0)
+    } else {
+        theme::regular(14.0)
+    };
+    let text_w = ui.painter().layout_no_wrap(label.to_owned(), font.clone(), theme::text()).size().x;
+    let pad_l = if mark.is_some() { 38.0 } else { 12.0 };
+    let need = (text_w + pad_l + 34.0).min(440.0);
+    widgets::record_menu_width(ui, need);
+    let row_h = if mac { 30.0 } else { 34.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(if ui.is_sizing_pass() { need } else { 0.0 }), row_h), Sense::click());
     let resp = widgets::named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
     if h > 0.0 || selected {
-        ui.painter().rect_filled(rect, theme::menu_item_radius(), theme::glass(0.05 * selected as u8 as f32 + 0.08 * h));
+        let radius = if mac { 7.0 } else { theme::menu_item_radius() };
+        ui.painter().rect_filled(rect, radius, settings_option_fill(mac, selected, h));
     }
-    let font = if selected { theme::semibold(14.0) } else { theme::regular(14.0) };
     let mut x = rect.left() + 12.0;
     if let Some(m) = mark {
         widgets::icon_at(ui, pos2(x + 8.0, rect.center().y), m, 15.0, theme::text_dim());
         x += 26.0;
     }
-    widgets::text_at(ui, pos2(x, rect.center().y - 9.0), label, font, theme::text(), rect.right() - 32.0 - x);
+    let text_y = rect.center().y - if mac { 8.0 } else { 9.0 };
+    widgets::text_at(ui, pos2(x, text_y), label, font, theme::text(), (rect.right() - 32.0 - x).max(12.0));
     if selected {
-        widgets::icon_at(ui, pos2(rect.right() - 16.0, rect.center().y), theme::icon::CHECK, 15.0, theme::text());
+        let mark_pos = pos2(rect.right() - 15.0, rect.center().y);
+        if mac {
+            paint_settings_check(ui, mark_pos, theme::text());
+        } else {
+            widgets::icon_at(ui, mark_pos, theme::icon::CHECK, 15.0, theme::text());
+        }
     }
     resp
 }
@@ -6456,25 +6529,25 @@ pub(super) fn thousands(n: u64) -> String {
 /// Small heading above a settings card, with an optional value on the right.
 pub(super) fn section_label(ui: &mut Ui, title: &str, value: Option<&str>) {
     if in_settings_ui() {
-        ui.add_space(18.0);
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
-        section_heading(ui, rect, title, value);
-        ui.add_space(6.0);
-    } else {
-        ui.add_space(30.0);
+        ui.add_space(20.0);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
         section_heading(ui, rect, title, value);
-        ui.add_space(10.0);
+        ui.add_space(theme::SPACE_SM);
+    } else {
+        ui.add_space(theme::SPACE_BLOCK);
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+        section_heading(ui, rect, title, value);
+        ui.add_space(theme::SPACE_SM);
     }
 }
 
 fn section_heading(ui: &Ui, rect: Rect, title: &str, value: Option<&str>) {
     let mac = in_settings_ui();
-    let font = if mac { theme::semibold(13.5) } else { theme::bold(17.0) };
-    let inset = if mac { 6.0 } else { 2.0 };
+    let font = if mac { theme::semibold(14.0) } else { theme::semibold(18.0) };
+    let inset = if mac { 4.0 } else { 0.0 };
     ui.painter().text(pos2(rect.left() + inset, rect.center().y), Align2::LEFT_CENTER, title, font, theme::text());
     if let Some(v) = value {
-        ui.painter().text(pos2(rect.right() - inset, rect.center().y), Align2::RIGHT_CENTER, v, theme::semibold(12.5), theme::text_dim());
+        ui.painter().text(pos2(rect.right() - inset, rect.center().y), Align2::RIGHT_CENTER, v, theme::type_subtitle(), theme::text_subtitle());
     }
 }
 
@@ -6483,26 +6556,27 @@ fn settings_value(value: Option<&str>) -> Option<String> {
     FILTER.with_borrow(|f| if f.words.is_empty() { value.map(str::to_owned) } else { Some(f.tab.to_owned()) })
 }
 
-fn settings_frame() -> egui::Frame {
+fn settings_frame(ctx: &egui::Context) -> egui::Frame {
     if in_settings_ui() {
         let light = theme::light();
-        let fill = if light { Color32::WHITE } else { LINER_CARD };
-        let stroke = if light { Color32::from_black_alpha(16) } else { Color32::from_white_alpha(16) };
+        let accent = theme::current_accent(ctx);
+        let fill = if light { theme::tint_surface(Color32::WHITE, accent, 0.025) } else { theme::tint_surface(LINER_CARD, accent, 0.065) };
+        let stroke = theme::tier2_border();
         return egui::Frame::new()
             .fill(fill)
             .stroke(egui::Stroke::new(1.0, stroke))
-            .corner_radius(14.0)
-            .inner_margin(egui::Margin::symmetric(18, 6));
+            .corner_radius(16.0)
+            .inner_margin(egui::Margin::symmetric(16, 8));
     }
     egui::Frame::new()
         .fill(theme::glass_panel(0.06))
-        .stroke(egui::Stroke::new(1.0, theme::glass_panel(0.05)))
+        .stroke(egui::Stroke::new(1.0, theme::tier2_border()))
         .corner_radius(theme::panel_radius())
-        .inner_margin(egui::Margin::symmetric(20, 6))
+        .inner_margin(egui::Margin::symmetric(16, 8))
 }
 
 pub(super) fn settings_card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
-    settings_frame().show(ui, |ui| {
+    settings_frame(ui.ctx()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         body(ui);
     });
@@ -6514,13 +6588,13 @@ pub(super) fn settings_section(ui: &mut Ui, title: &str, value: Option<&str>, no
     if !filtering() {
         // The page's own name, above its first card, is already in the hero banner & header.
         if title.is_empty() || FILTER.with_borrow(|f| f.tab == title) {
-            ui.add_space(12.0);
+            ui.add_space(theme::SPACE_MD);
         } else {
             section_label(ui, title, value);
         }
         if let Some(n) = note {
-            widgets::note(ui, n, theme::regular(12.5), theme::text_dim());
-            ui.add_space(10.0);
+            widgets::note(ui, n, theme::type_subtitle(), theme::text_subtitle());
+            ui.add_space(theme::SPACE_SM);
         }
         settings_card(ui, body);
         return;
@@ -6534,7 +6608,7 @@ pub(super) fn settings_section(ui: &mut Ui, title: &str, value: Option<&str>, no
     let area = ui.available_rect_before_wrap();
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("settings-section", title)).max_rect(area).layout(egui::Layout::top_down(egui::Align::Min)));
     child.add_space(HEADING);
-    let mut card = settings_frame().begin(&mut child);
+    let mut card = settings_frame(&child.ctx().clone()).begin(&mut child);
     let w = card.content_ui.available_width();
     card.content_ui.set_width(w);
     body(&mut card.content_ui);
@@ -6755,23 +6829,11 @@ pub(super) fn slider_track_home(ui: &mut Ui, v: &mut f32, (lo, hi, step): (f32, 
     resp.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), value as f64, name));
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || resp.dragged(), 0.12);
-    let mac = in_settings_ui();
-    let accent = if mac {
-        APP_ICON_ACCENT_HOVER
-    } else {
-        ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::RED)
-    };
+    let accent = theme::current_accent(ui.ctx());
     let x = |v: f32| egui::lerp(track.left()..=track.right(), (v - lo) / (hi - lo));
-    let knob = pos2(x(value), track.center().y);
-    let from = x(fill_from.unwrap_or(lo));
-    ui.painter().rect_filled(track, 2.0, theme::glass(0.15));
-    ui.painter().rect_filled(Rect::from_min_max(pos2(from.min(knob.x), track.min.y), pos2(from.max(knob.x), track.max.y)), 2.0, accent);
-    let kr = if mac { 8.0 + 0.6 * h } else { 7.0 + h };
-    ui.painter().circle_filled(knob + vec2(0.0, 1.0), kr, theme::shade(0.28));
-    ui.painter().circle_filled(knob, kr, Color32::WHITE);
-    if mac {
-        ui.painter().circle_stroke(knob, kr, egui::Stroke::new(1.0, Color32::from_black_alpha(30)));
-    }
+    let knob_x = x(value);
+    let from_x = x(fill_from.unwrap_or(lo));
+    widgets::paint_unified_slider(ui.painter(), track.left(), track.right(), track.center().y, from_x, knob_x, h, accent, ui.is_enabled(), false);
     resp
 }
 

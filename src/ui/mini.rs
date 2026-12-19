@@ -569,30 +569,29 @@ fn mini_icon_button(ui: &mut Ui, glyph: char, size: f32, name: &str, active: boo
         titlebar::block_mini_drag(ui.ctx());
     }
     let resp = named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+    let h_raw = widgets::icon_hover(ui.ctx(), resp.id, resp.hovered());
+    let h = h_raw.clamp(0.0, 1.0);
     let c = &crate::preset::active().app.controls;
     let is_lyrics = glyph == icon::MIC_VOCAL;
     if h > 0.0 {
         ui.painter().circle_filled(rect.center(), d / 2.0, theme::glass(0.10 * h));
-        if c.ghost_outline.max(c.hover_border) > 0.0 {
-            ui.painter().circle_stroke(rect.center(), d / 2.0, egui::Stroke::new(1.0, theme::glass(c.ghost_outline.max(c.hover_border) * h)));
-        }
     }
     if c.press_fill > 0.0 && resp.is_pointer_button_down_on() {
         ui.painter().circle_filled(rect.center(), d / 2.0, theme::glass(c.press_fill));
     }
     widgets::focus_ring(ui, &resp, rect, d / 2.0);
-    let color = if active { Color32::WHITE } else { theme::lerp_color(sub_ink(), Color32::WHITE, h) };
-    let press = if resp.is_pointer_button_down_on() { c.press_scale } else { 1.0 + (c.hover_scale - 1.0) * h };
+    let accent = theme::legible_accent(theme::current_accent(ui.ctx()));
+    let color = if active { accent } else { theme::lerp_color(sub_ink(), Color32::WHITE, h) };
+    let press = widgets::icon_tactile_scale(h_raw, resp.is_pointer_button_down_on());
     if is_lyrics {
         widgets::lyrics_icon(ui, rect.center(), size * press, active, color);
         if active {
-            ui.painter().circle_filled(rect.center() + vec2(0.0, 13.0), 2.0, Color32::WHITE);
+            widgets::paint_active_dot(ui.painter(), rect.center() + vec2(0.0, 13.0), accent);
         }
     } else {
         icon_at(ui, rect.center(), glyph, size * press, color);
-        if glyph == icon::PIN && active {
-            ui.painter().circle_filled(rect.center() + vec2(0.0, 13.0), 2.0, Color32::WHITE);
+        if active && matches!(glyph, icon::PIN | icon::SHUFFLE | icon::REPEAT | icon::REPEAT_1) {
+            widgets::paint_active_dot(ui.painter(), rect.center() + vec2(0.0, 13.0), accent);
         }
     }
     resp
@@ -630,17 +629,18 @@ fn mini_spatial_button(
     } else {
         resp
     };
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), live && resp.hovered(), 0.15);
-    let c = &crate::preset::active().app.controls;
+    let h_raw = widgets::icon_hover(ui.ctx(), resp.id, live && resp.hovered());
+    let h = h_raw.clamp(0.0, 1.0);
     if h > 0.0 {
         ui.painter().circle_filled(center, hit_d / 2.0, theme::glass(0.12 * h * alpha));
     }
     widgets::focus_ring(ui, &resp, rect, hit_d / 2.0);
-    let base = if sp_on { Color32::WHITE } else { theme::lerp_color(sub_ink(), Color32::WHITE, h) };
-    let press = if live && resp.is_pointer_button_down_on() { c.press_scale } else { 1.0 + (c.hover_scale - 1.0) * h };
+    let accent_lit = theme::legible_accent(accent);
+    let base = if sp_on { accent_lit } else { theme::lerp_color(sub_ink(), Color32::WHITE, h) };
+    let press = widgets::icon_tactile_scale(h_raw, live && resp.is_pointer_button_down_on());
     super::spatial_icon::paint(ui, center, icon_size * press, sp_on, base.gamma_multiply(alpha));
-    if sp_on {
-        ui.painter().circle_filled(center + vec2(0.0, dot_dy), 2.0, accent.gamma_multiply(alpha));
+    if sp_on && alpha > 0.01 {
+        widgets::paint_active_dot(ui.painter(), center + vec2(0.0, dot_dy), accent_lit.gamma_multiply(alpha));
     }
     if live {
         if resp.clicked() {
@@ -672,6 +672,9 @@ struct AmbientBgState {
     changed_at: f64,
     last_upload_at: f64,
     last_aspect: f32,
+    /// Continuous motion clock that only advances while playing (pausing freezes cleanly with zero idle repaints).
+    anim_phase: f64,
+    last_tick_at: f64,
     tex: Option<egui::TextureHandle>,
 }
 
@@ -686,6 +689,8 @@ impl Default for AmbientBgState {
             changed_at: f64::NEG_INFINITY,
             last_upload_at: f64::NEG_INFINITY,
             last_aspect: -1.0,
+            anim_phase: 0.0,
+            last_tick_at: 0.0,
             tex: None,
         }
     }
@@ -1249,8 +1254,9 @@ impl Mini {
                 let _: () = msg_send![&*window, _setPreventsActivation: value];
             }
             // A click on the mini player didn't make this the active app, so the full
-            // window would come back behind the one in front.
-            if !self.showing() {
+            // window would come back behind the one in front. Never steal focus from
+            // macOS Control Center / Menu Bar / Spotlight overlays.
+            if !self.showing() && !crate::fullscreen::system_ui_frontmost() {
                 ctx.send_viewport_cmd(ViewportCommand::Focus);
             }
         }
@@ -1293,7 +1299,7 @@ impl Mini {
 
     #[cfg(target_os = "macos")]
     pub(super) fn sync_spaces(&mut self, frame: &eframe::Frame) {
-        use objc2_app_kit::{NSNormalWindowLevel, NSPopUpMenuWindowLevel, NSView, NSWindowLevel};
+        use objc2_app_kit::{NSFloatingWindowLevel, NSNormalWindowLevel, NSView, NSWindowLevel};
         use objc2_foundation::NSProcessInfo;
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -1320,9 +1326,11 @@ impl Mini {
                 window.setCollectionBehavior(next);
             }
 
-            // Stay above regular windows, Dock, menu bar, and full-screen overlays while remaining
-            // below NSMenu popups (101), Spotlight/overlays (102), and system lock screens.
-            let target_level: NSWindowLevel = NSPopUpMenuWindowLevel - 1;
+            // Standard macOS floating PiP level (`NSFloatingWindowLevel = 3`) stays above regular
+            // and full-screen app windows (`FullScreenAuxiliary`) without ever blocking or
+            // dismissing macOS Control Center (`25`), Menu Bar (`24`), Dock (`20`), Notification
+            // Center, Spotlight, or system alerts (`8`).
+            let target_level: NSWindowLevel = NSFloatingWindowLevel;
             let first_level = self.full_level.is_none();
             if first_level {
                 self.full_level = Some(window.level());
@@ -1330,12 +1338,8 @@ impl Mini {
             if window.hidesOnDeactivate() {
                 window.setHidesOnDeactivate(false);
             }
-            let changed = next != current || window.level() != target_level || first_spaces || first_level;
             if window.level() != target_level {
                 window.setLevel(target_level);
-            }
-            if changed && window.isVisible() {
-                window.orderFrontRegardless();
             }
         } else {
             if let Some(saved) = self.full_spaces.take() {
@@ -1726,7 +1730,10 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
         }
         let resp = named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
         let down = resp.is_pointer_button_down_on();
-        let fg = if cfg!(target_os = "macos") {
+        let accent = theme::legible_accent(theme::current_accent(ui.ctx()));
+        let fg = if on {
+            accent
+        } else if cfg!(target_os = "macos") {
             let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || resp.has_focus(), 0.12);
             theme::text().gamma_multiply(0.84 + 0.16 * h)
         } else {
@@ -1735,12 +1742,11 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
                 let fill = if close { Color32::from_rgb(0xC4, 0x2B, 0x1C).gamma_multiply(h) } else { theme::glass(if down { 0.16 } else { 0.10 } * h) };
                 ui.painter().rect_filled(b, 6.0, fill.gamma_multiply(reveal));
             }
-            let idle = if on { Color32::WHITE } else { sub_ink() };
-            theme::lerp_color(idle, Color32::WHITE, h)
+            theme::lerp_color(sub_ink(), Color32::WHITE, h)
         };
         icon_at(ui, b.center(), glyph, if down { 13.0 } else { 14.0 }, fg.gamma_multiply(reveal));
-        if glyph == icon::PIN && on {
-            ui.painter().circle_filled(b.center() + vec2(0.0, 12.0), 2.0, Color32::WHITE.gamma_multiply(reveal));
+        if glyph == icon::PIN && on && reveal > 0.01 {
+            widgets::paint_active_dot(ui.painter(), b.center() + vec2(0.0, 12.0), accent.gamma_multiply(reveal));
         }
         if resp.has_focus() {
             ui.painter().rect_stroke(b.shrink(1.0), 6.0, egui::Stroke::new(1.5, theme::text()), egui::StrokeKind::Inside);
@@ -2152,18 +2158,22 @@ fn pill_row(app: &mut App, ui: &mut Ui, rect: Rect, reveal: f32, toast: Option<S
         let center = pos2(right - dx, cy);
         let resp = button(ui, center, key, name);
         let hot = live && resp.hovered();
-        if hot {
-            ui.painter().circle_filled(center, 14.0, theme::glass(0.14 * reveal));
+        let h_raw = widgets::icon_hover(&ctx, resp.id, hot);
+        let h = h_raw.clamp(0.0, 1.0);
+        if h > 0.01 {
+            ui.painter().circle_filled(center, 14.0, theme::glass(0.14 * h * reveal));
         }
+        let scale = widgets::icon_tactile_scale(h_raw, live && resp.is_pointer_button_down_on());
         let active_lyrics = key == "lyrics" && app.mini.lyrics;
-        let color = if active_lyrics || hot { Color32::WHITE } else { sub_ink() };
+        let accent = theme::legible_accent(app.accent_color());
+        let color = if active_lyrics { accent } else { theme::lerp_color(sub_ink(), Color32::WHITE, h) };
         if key == "lyrics" {
-            widgets::lyrics_icon(ui, center, 17.0, app.mini.lyrics, color.gamma_multiply(reveal));
-            if active_lyrics {
-                ui.painter().circle_filled(center + vec2(0.0, 12.0), 2.0, Color32::WHITE.gamma_multiply(reveal));
+            widgets::lyrics_icon(ui, center, 17.0 * scale, app.mini.lyrics, color.gamma_multiply(reveal));
+            if active_lyrics && reveal > 0.01 {
+                widgets::paint_active_dot(ui.painter(), center + vec2(0.0, 12.0), accent.gamma_multiply(reveal));
             }
         } else {
-            icon_at(ui, center, glyph, if key == "close" { 14.0 } else { 17.0 }, color.gamma_multiply(reveal));
+            icon_at(ui, center, glyph, (if key == "close" { 14.0 } else { 17.0 }) * scale, color.gamma_multiply(reveal));
         }
         if resp.clicked() {
             let play_id = app.playing_id().map(str::to_owned);
@@ -3140,7 +3150,7 @@ fn card_body(app: &mut App, ui: &mut Ui, cr: Rect, lyrics_open: f32, grow: f32, 
         app.toggle_shuffle();
     }
     if app.queue.shuffled() {
-        ui.painter().circle_filled(spos + vec2(0.0, 14.0), 2.0, app.accent_color());
+        widgets::paint_active_dot(ui.painter(), spos + vec2(0.0, 14.0), app.accent_color());
     }
 
     use super::Repeat;
@@ -3154,7 +3164,7 @@ fn card_body(app: &mut App, ui: &mut Ui, cr: Rect, lyrics_open: f32, grow: f32, 
         app.queue.repeat = app.queue.repeat.next();
     }
     if rep_on {
-        ui.painter().circle_filled(rpos + vec2(0.0, 14.0), 2.0, app.accent_color());
+        widgets::paint_active_dot(ui.painter(), rpos + vec2(0.0, 14.0), app.accent_color());
     }
 
     // Unified One UI 9 dual-layer flowing sound wave seek bar & timestamps.
@@ -4195,37 +4205,34 @@ fn paint_ambient_bg(app: &mut App, ui: &mut Ui, rect: Rect, cr: egui::CornerRadi
     let ease = trans_raw * trans_raw * (3.0 - 2.0 * trans_raw);
     state.cur = lerp_mini_bg_palette(state.from, state.to, ease);
 
+    let dt = if state.last_tick_at > 0.0 { (now - state.last_tick_at).clamp(0.0, 0.1) } else { 0.0 };
+    state.last_tick_at = now;
+    if playing && !reduced {
+        state.anim_phase += dt;
+    }
+    let t_anim = state.anim_phase;
+
     let (breath, sway, drift, tide) = if reduced {
         (0.5_f32, 0.5_f32, 0.5_f32, 0.5_f32)
     } else {
-        let b = (0.5 - 0.5 * (now * std::f64::consts::TAU / 6.0).cos()) as f32;
-        let s = (0.5 - 0.5 * (now * std::f64::consts::TAU / 7.5 + 0.9).cos()) as f32;
-        let d = (0.5 - 0.5 * (now * std::f64::consts::TAU / 9.2 + 2.1).cos()) as f32;
-        let c = (0.5 - 0.5 * (now * std::f64::consts::TAU / 11.0 + 3.4).cos()) as f32;
+        let b = (0.5 - 0.5 * (t_anim * std::f64::consts::TAU / 6.0).cos()) as f32;
+        let s = (0.5 - 0.5 * (t_anim * std::f64::consts::TAU / 7.5 + 0.9).cos()) as f32;
+        let d = (0.5 - 0.5 * (t_anim * std::f64::consts::TAU / 9.2 + 2.1).cos()) as f32;
+        let c = (0.5 - 0.5 * (t_anim * std::f64::consts::TAU / 11.0 + 3.4).cos()) as f32;
         (b, s, d, c)
     };
 
     if trans_raw < 1.0 {
         super::pace::repaint_smooth(&ctx);
-    } else if !reduced {
-        if playing {
-            super::pace::repaint_after(&ctx, Duration::from_millis(33));
-        } else {
-            super::pace::repaint_after(&ctx, Duration::from_millis(100));
-        }
+    } else if !reduced && playing {
+        super::pace::repaint_after(&ctx, Duration::from_millis(33));
     }
 
     let aspect = (rect.width() / rect.height().max(1.0)).clamp(0.5, 8.0);
-    let upload_interval = if trans_raw < 1.0 {
-        0.0
-    } else if playing {
-        1.0 / 30.0
-    } else {
-        0.10
-    };
     let need_rebuild = state.tex.is_none()
         || (aspect - state.last_aspect).abs() > 0.02
-        || (!reduced && (now - state.last_upload_at >= upload_interval || trans_raw < 1.0));
+        || trans_raw < 1.0
+        || (playing && !reduced && now - state.last_upload_at >= 1.0 / 30.0);
     if need_rebuild {
         state.last_upload_at = now;
         state.last_aspect = aspect;

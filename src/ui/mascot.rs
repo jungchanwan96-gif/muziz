@@ -961,6 +961,8 @@ pub struct Signals {
     pub is_late_night: bool,
     pub window_focused: bool,
     pub user_interacted: bool,
+    /// Optional poster-matched rim accent when user enables "Viền Mochi theo màu bài hát".
+    pub poster_rim: Option<Color32>,
 }
 
 /// Continuously damped live rig & palette state so EVERY mood switch, cute action,
@@ -3044,6 +3046,19 @@ fn compute_pose(st: &MascotState, now: f64) -> RigPose {
 
 // ================================================================== Rendering
 
+/// Derive a harmonious 5-stop luminous rim, 3-stop belly gradient, and glow directly from
+/// the playing track's poster accent when "Viền Mochi theo màu bài hát" is enabled.
+fn poster_harmonized_spec(mut base: MoodSpec, poster: Color32) -> MoodSpec {
+    let deep = theme::lerp_color(poster, Color32::from_rgb(18, 16, 28), 0.36);
+    let hi = theme::lerp_color(poster, Color32::WHITE, 0.72);
+    let soft = theme::lerp_color(poster, Color32::WHITE, 0.34);
+    let shimmer = theme::lerp_color(poster, Color32::from_rgb(245, 228, 255), 0.22);
+    base.rim = [deep, poster, hi, soft, shimmer];
+    base.belly = [poster, hi, soft];
+    base.glow = poster;
+    base
+}
+
 /// Paint Mochi Neon perched on top of the floating player dock at `anchor_bottom_center`
 /// (`pos2(play_button_center_x, floating_bar_top + 1.5)`).
 pub fn paint_on_toolbar(
@@ -3141,7 +3156,11 @@ pub fn paint_on_toolbar(
     });
 
     let pose = compute_pose(st, now);
-    let spec = mood_spec(st.mood);
+    let base_spec = mood_spec(st.mood);
+    let spec = match sig.poster_rim {
+        Some(poster) => poster_harmonized_spec(base_spec, poster),
+        None => base_spec,
+    };
     st.rig.step(&pose, spec, dt);
     let rig = st.rig;
     // Smooth sine-bell eyelid blink (0.0 = open, 1.0 = closed) instead of binary 1-frame snap.
@@ -3179,11 +3198,7 @@ pub fn paint_on_toolbar(
         paint_ellipse_stroke(painter, to_screen_raw(210.0, 260.0), 94.0 * svg_scale * sx, 11.0 * svg_scale * sy, Stroke::new(1.5 * (1.0 - bf * 0.7), theme::with_alpha(rig.glow, alpha)));
     }
 
-    // 2. Spatial sonic wave rings, Karaoke Overhead Spotlight & Disco Ball + Beams (smoothly faded!).
-    if rig.alpha_karaoke > 0.015 {
-        let kp = pose.karaoke_phase.unwrap_or_else(|| (now * 0.85).fract() as f32);
-        paint_karaoke_spotlight(painter, &to_screen_raw, svg_scale, kp, rig.alpha_karaoke);
-    }
+    // 2. Spatial sonic wave rings & Disco Ball + Volumetric Spotlight Beams (smoothly faded!).
     if rig.alpha_disco > 0.015 {
         let dp = pose.disco_phase.unwrap_or_else(|| (now * 0.55).fract() as f32);
         paint_disco_ball_and_beams(painter, &to_screen_raw, svg_scale, dp, now as f32, rig.alpha_disco);
@@ -3638,49 +3653,6 @@ fn paint_disco_ball_and_beams(
     painter.circle_filled(orb_c + vec2(-r * 0.34, -r * 0.36), (r * 0.16).max(1.1), theme::with_alpha(Color32::WHITE, 0.92 * a));
 }
 
-/// Overhead stage spotlight cone + dual-tone blue/pink floor glow for `Mood::Lyrics` karaoke mode.
-fn paint_karaoke_spotlight(
-    painter: &egui::Painter,
-    to_screen_raw: &impl Fn(f32, f32) -> Pos2,
-    sc: f32,
-    phase: f32,
-    alpha: f32,
-) {
-    let a = alpha.clamp(0.0, 1.0);
-    let sway = (phase * TAU).sin() * 5.0;
-    let pulse = 0.88 + 0.12 * (phase * TAU * 2.0).cos();
-
-    // Soft outer volumetric violet-blue stage beam from overhead down across Mochi
-    let outer_beam = vec![
-        to_screen_raw(174.0 + sway * 0.25, 10.0),
-        to_screen_raw(246.0 + sway * 0.25, 10.0),
-        to_screen_raw(322.0 + sway, 260.0),
-        to_screen_raw(98.0 + sway, 260.0),
-    ];
-    painter.add(egui::Shape::convex_polygon(
-        outer_beam,
-        theme::with_alpha(hex(0x7B8CFF), 0.12 * pulse * a),
-        Stroke::NONE,
-    ));
-
-    // Warmer inner magenta-lavender core cone
-    let inner_beam = vec![
-        to_screen_raw(186.0 + sway * 0.2, 10.0),
-        to_screen_raw(234.0 + sway * 0.2, 10.0),
-        to_screen_raw(294.0 + sway * 0.75, 260.0),
-        to_screen_raw(126.0 + sway * 0.75, 260.0),
-    ];
-    painter.add(egui::Shape::convex_polygon(
-        inner_beam,
-        theme::with_alpha(hex(0xC49BFF), 0.10 * pulse * a),
-        Stroke::NONE,
-    ));
-
-    // Dual-tone neon floor pool right under Mochi (cobalt left, pink-white right)
-    paint_ellipse_filled(painter, to_screen_raw(172.0, 260.0), 62.0 * sc, 7.5 * sc, theme::with_alpha(hex(0x3B66FF), 0.22 * a));
-    paint_ellipse_filled(painter, to_screen_raw(248.0, 260.0), 62.0 * sc, 7.5 * sc, theme::with_alpha(hex(0xFFA6D6), 0.24 * a));
-}
-
 /// Handheld glowing neon karaoke microphone with diagonal criss-cross mesh grille,
 /// pulsing acoustic wave rings, and Mochi's right paw clasping the handle.
 fn paint_karaoke_mic(
@@ -4037,7 +4009,19 @@ mod tests {
             is_late_night: false,
             window_focused: true,
             user_interacted: false,
+            poster_rim: None,
         }
+    }
+
+    #[test]
+    fn poster_harmonized_rim_maps_mochi_aura_to_cover_accent() {
+        let base = mood_spec(Mood::Idle);
+        let poster = Color32::from_rgb(240, 168, 72);
+        let tinted = poster_harmonized_spec(base, poster);
+        assert_eq!(tinted.glow, poster);
+        assert_eq!(tinted.rim[1], poster);
+        assert_eq!(tinted.belly[0], poster);
+        assert_eq!(tinted.blush, base.blush);
     }
 
     #[test]

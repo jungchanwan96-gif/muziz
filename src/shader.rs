@@ -1857,6 +1857,8 @@ pub fn paint_pill_wave_plus_lighter(painter: &egui::Painter, rect: egui::Rect, p
             gl.uniform_4_f32(locs[7].as_ref(), params.time, params.alpha, params.wave_amp, params.beat);
             gl.uniform_4_f32(locs[8].as_ref(), params.bass, params.peak, vp.width_px as f32, vp.height_px as f32);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            gl.bind_vertex_array(None);
+            gl.use_program(None);
         }
     });
     painter.add(egui::PaintCallback { rect, callback: Arc::new(cb) });
@@ -1941,6 +1943,8 @@ pub fn paint_plus_lighter_meshes(painter: &egui::Painter, meshes: Vec<egui::Mesh
             gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(pl.mesh_ebo));
             gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, slice_bytes(&indices), glow::STREAM_DRAW);
             gl.draw_elements(glow::TRIANGLES, indices.len() as i32, glow::UNSIGNED_INT, 0);
+            gl.bind_vertex_array(None);
+            gl.use_program(None);
         }
     });
     painter.add(egui::PaintCallback { rect, callback: Arc::new(cb) });

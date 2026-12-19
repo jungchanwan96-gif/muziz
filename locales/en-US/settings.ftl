@@ -16,6 +16,7 @@ settings-general = General
 settings-about = About
 settings-content-and-ratings = Content & ratings
 settings-advanced = Advanced
+settings-advanced-desc = Configure network proxy, local device scanning, and cache storage.
 # The headings the categories are grouped under, down the side.
 settings-group-listening = Listening
 settings-group-look = Look

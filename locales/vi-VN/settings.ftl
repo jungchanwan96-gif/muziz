@@ -165,7 +165,7 @@ settings-0-db = 0 dB
 ## Speed and effects
 
 settings-playback-speed = Tốc độ và hiệu ứng
-settings-playback-speed-desc = Phát bài hát nhanh hoặc chậm hơn, ở tông khác hoặc với tiếng vang, cũng có thể chỉnh từ nút trên thanh phát nhạc. Lời bài hát vẫn khớp nhịp. Trở về bình thường mỗi khi mở ytm-rs.
+settings-playback-speed-desc = Phát bài hát nhanh hoặc chậm hơn, đổi cao độ hoặc thêm vang, cũng có thể chỉnh nhanh trên thanh phát nhạc. Lời bài hát vẫn khớp nhịp và tự đặt lại mặc định mỗi khi mở Muziz.
 settings-speed = Tốc độ
 settings-keep-pitch = Giữ cao độ
 settings-keep-pitch-desc = Nhanh hơn hoặc chậm hơn mà không cao giọng hay trầm hơn. Tắt thì cao độ đổi theo tốc độ, như đĩa than.
@@ -348,12 +348,12 @@ settings-app-icon-warp = Warp
 settings-stream-deck = Stream Deck
 settings-stream-deck-desc = Cho phép plugin Stream Deck trên máy tính này điều khiển quá trình phát lại.
 settings-lastfm-connected = Ghi lại những gì bạn chơi vào hồ sơ của { $name }.
-settings-lastfm-allow = Cho phép ytm-rs trên trang Last.fm đã mở trong trình duyệt của bạn.
+settings-lastfm-allow = Cấp quyền cho Muziz trên trang Last.fm vừa mở trong trình duyệt của bạn.
 # After "Last.fm: ", when signing in wasn't allowed on that page in time.
 settings-lastfm-not-allowed = Last.fm chưa được cấp phép kịp thời
-settings-lastfm-desc = Ghi nhanh nội dung bạn chơi vào hồ sơ Last.fm của bạn.
-# When this copy of ytm-rs was built without a Last.fm API key, as builds from source are.
-settings-lastfm-unavailable = Last.fm không khả dụng trong bản dựng ytm-rs này.
+settings-lastfm-desc = Tự động ghi lịch sử nghe nhạc vào hồ sơ Last.fm của bạn.
+# When this copy of Muziz was built without a Last.fm API key, as builds from source are.
+settings-lastfm-unavailable = Last.fm không khả dụng trong bản dựng Muziz này.
 # A notice when Last.fm no longer accepts the saved sign-in, for example after an update.
 settings-lastfm-signed-out = Last.fm đã đăng xuất bạn. Hãy kết nối lại trong Cài đặt để tiếp tục scrobble.
 settings-disconnect = Ngắt kết nối
@@ -419,7 +419,7 @@ settings-media-controls = Điều khiển trên Màn hình khóa & Hệ thống
 settings-media-controls-desc = Hiển thị trình phát mini (ảnh bìa, tên bài, tua tiến độ và nút phát/chuyển bài) trên Màn hình khóa macOS, Trung tâm điều khiển và phím media.
 settings-close-to-tray-restart-desc = Trên Wayland, cửa sổ chỉ có thể ẩn trong khay và quay lại sau khi khởi động lại. Cho đến lúc đó × giảm thiểu nó.
 settings-title-bar = Thanh tiêu đề
-settings-title-bar-desc = Ai vẽ thanh tiêu đề và các nút của cửa sổ. Tự động sử dụng ytm-rs trong đó máy tính để bàn không vẽ gì (GNOME trên Wayland).
+settings-title-bar-desc = Chọn thành phần vẽ thanh tiêu đề và các nút cửa sổ. Chế độ Tự động sẽ dùng thanh tiêu đề của Muziz trên các môi trường không vẽ sẵn (như GNOME trên Wayland).
 settings-title-bar-restart-desc = Thanh tiêu đề thay đổi kể từ lần bắt đầu tiếp theo.
 settings-collapse-sidebar = Thu gọn thanh bên
 settings-collapse-sidebar-desc = Chỉ hiển thị các biểu tượng trong thanh bên, dành cho các cửa sổ hẹp. Nút menu ở trên cùng của nó cũng làm như vậy.
@@ -470,15 +470,15 @@ settings-backup-stream-prompt-body = YouTube đã dừng bài hát này để ki
 settings-backup-stream-prompt-enable = Bật và thử lại
 settings-backup-stream-prompt-settings = Cài đặt
 settings-backup-stream-prompt-dismiss = Để sau
-settings-proxy = Ủy nhiệm
+settings-proxy = Proxy
 settings-proxy-use-system = Dùng cài đặt Windows
 settings-proxy-use-system-system = Dùng cài đặt hệ thống
-settings-proxy-off = Không proxy
-settings-proxy-desc = Gửi mọi thứ ytm-rs tìm nạp thông qua proxy: bài hát, lời bài hát, đăng nhập và Nghe cùng nhau.
-settings-proxy-windows-uses = Windows được đặt để sử dụng { $proxy }.
-settings-proxy-windows-none = Windows không được đặt để sử dụng proxy, vì vậy ytm-rs kết nối trực tiếp.
-settings-proxy-environment-sets = Bộ môi trường { $proxy }.
-settings-proxy-environment-none = Không có HTTPS_PROXY hoặc ALL_PROXY nào được đặt, vì vậy ytm-rs kết nối trực tiếp.
+settings-proxy-off = Không dùng proxy
+settings-proxy-desc = Gửi mọi kết nối của Muziz thông qua proxy: phát nhạc, lời bài hát, đăng nhập và Nghe cùng nhau.
+settings-proxy-windows-uses = Windows đang được cấu hình dùng { $proxy }.
+settings-proxy-windows-none = Windows chưa cấu hình proxy nên Muziz kết nối trực tiếp.
+settings-proxy-environment-sets = Biến môi trường đang dùng { $proxy }.
+settings-proxy-environment-none = Không có HTTPS_PROXY hoặc ALL_PROXY nên Muziz kết nối trực tiếp.
 settings-windows-proxy = Proxy Windows
 settings-system-proxy = Proxy hệ thống
 settings-proxy-address = Địa chỉ proxy
@@ -514,37 +514,37 @@ settings-size-gb = { $size } GB
 settings-size-under-mb = Dưới 1 MB
 settings-storage = Lưu trữ
 settings-clearing = Đang dọn dẹp…
-settings-measuring = Đo…
+settings-measuring = Đang tính…
 settings-cache = Bộ nhớ đệm
 settings-clear-cache = Xóa bộ nhớ đệm
 
 ## Keyboard shortcuts
 
-settings-play-pause = Phát/tạm dừng
-settings-space = Không gian
-settings-next-previous-song = Bài hát tiếp theo/trước đó
+settings-play-pause = Phát / tạm dừng
+settings-space = Space
+settings-next-previous-song = Bài tiếp theo / trước đó
 settings-ctrl = Ctrl
-settings-volume-up-down = Tăng/giảm âm lượng
+settings-volume-up-down = Tăng / giảm âm lượng
 settings-shortcut-seek = Lùi / tiến 5 giây trong bài
 settings-shortcut-command-palette = Bảng lệnh: trang, cài đặt, danh sách phát và hành động
 settings-search = Tìm kiếm
 settings-shortcut-find-in-list = Tìm trong danh sách bài hát
-settings-shift = Chuyển đổi
-settings-lyrics-and-now-playing = Lời bài hát và hiện đang phát
+settings-shift = Shift
+settings-lyrics-and-now-playing = Lời bài hát và Đang phát
 settings-shortcut-queue = Hiện / ẩn hàng đợi
 settings-shortcut-full-screen = Toàn màn hình đang phát: lời bài hát hoặc video
-settings-shortcut-video-fill = Video toàn màn hình: lấp đầy màn hình hoặc vừa với nó
-settings-mini-player-on-off = Bật/tắt trình phát mini
+settings-shortcut-video-fill = Video toàn màn hình: lấp đầy màn hình hoặc vừa khung
+settings-mini-player-on-off = Bật / tắt trình phát mini
 settings-back-forward = Quay lại / tiến lên
-settings-alt = Thay thế
-settings-shortcut-back-forward-mouse = Tiến/lùi bằng chuột
+settings-alt = Alt
+settings-shortcut-back-forward-mouse = Tiến / lùi bằng nút chuột bên
 settings-side-buttons = Nút bên
 settings-refresh-the-page = Làm mới trang
 settings-f5-ctrl-r = F5 / Ctrl + R
 settings-zoom-in-out = Phóng to / thu nhỏ
-settings-shortcut-zoom-reset = Thu phóng trở lại 100%
-settings-shortcut-leave = Rời khỏi toàn màn hình, đang phát hoặc chọn
-settings-esc = Thoát
+settings-shortcut-zoom-reset = Đặt lại thu phóng về 100%
+settings-shortcut-leave = Rời toàn màn hình, Đang phát hoặc chế độ chọn
+settings-esc = Esc
 
 ## Updates
 
@@ -570,4 +570,56 @@ settings-copy = Sao chép
 settings-version-copied = Đã sao chép phiên bản
 settings-log-files = Tệp nhật ký
 settings-fonts-and-icons = Phông chữ và biểu tượng
+
+## Bổ sung Việt hóa đầy đủ cho toàn bộ mục Cài đặt
+
+settings-advanced-desc = Cấu hình mạng, proxy, thiết bị phát cục bộ và quản lý bộ nhớ đệm của Muziz.
+
+settings-sign-in-with-cookies = Đăng nhập bằng cookie
+settings-sign-in-with-cookies-desc = Dán dòng tiêu đề Cookie từ youtube.com hoặc music.youtube.com trong trình duyệt của bạn.
+settings-paste-cookies = Dán cookie
+settings-open-in-browser = Mở trong trình duyệt
+settings-cookie-instructions = Đăng nhập youtube.com hoặc music.youtube.com trong cửa sổ ẩn danh rồi mở Công cụ phát triển (F12 hoặc ⌥⌘I trên Mac). Vào tab Mạng (Network), tải lại trang, bấm một yêu cầu bất kỳ và sao chép dòng Cookie. Sau đó đóng cửa sổ ẩn danh mà không đăng xuất để trình duyệt không dùng phiên đó nữa.
+settings-cookie-hint = Tiêu đề Cookie (SAPISID=…; SID=…)
+settings-sign-in = Đăng nhập
+
+settings-shuffle-unplayed-albums = Chỉ trộn các bài chưa phát trong album
+settings-shuffle-unplayed-albums-desc = Khi bật xáo bài giữa chừng trong một album, chỉ những bài chưa phát trong hàng đợi hiện tại mới được trộn tiếp theo.
+
+settings-rubber-band-scrolling = Cuộn đàn hồi
+settings-rubber-band-scrolling-desc = Tạo hiệu ứng kéo giãn nhẹ và bật lại khi cuộn đến đầu hoặc cuối trang. Khi tắt, trang sẽ dừng cứng ở hai đầu.
+
+settings-auto-mini-player = Tự chuyển sang trình phát mini khi rời cửa sổ
+settings-auto-mini-player-desc = Khi bạn chuyển sang ứng dụng khác, cửa sổ sẽ tự thu gọn thành trình phát mini. Quay lại Muziz sẽ mở lại cửa sổ lớn; bấm vào trình phát mini để giữ nguyên dạng thu gọn.
+settings-mini-swipe = Vuốt để đưa về góc màn hình
+settings-mini-swipe-desc = Vuốt 2 ngón tay trên bàn di chuột phía trên trình phát mini để đẩy nó về góc màn hình thay vì chỉnh âm lượng.
+settings-mini-pill-opacity = Độ mờ nền viên thuốc
+settings-mini-pill-opacity-desc = Điều chỉnh độ đặc của nền trình phát mini dạng viên thuốc và thẻ không có ảnh bìa. Chữ, ảnh bìa và nút điều khiển luôn rõ nét.
+settings-mini-all-spaces = Hiển thị trên mọi màn hình làm việc
+settings-mini-all-spaces-desc = Tắt tùy chọn này để giữ trình phát mini đang ghim chỉ hiện trên một màn hình (Space) duy nhất.
+
+settings-sharing = Chia sẻ
+settings-youtube-links = Sao chép dưới dạng liên kết YouTube
+settings-youtube-links-desc = Các liên kết sao chép và chia sẻ sẽ trỏ về youtube.com thay vì music.youtube.com.
+
+settings-hidden-home = Mục đã ẩn trên Trang chủ
+settings-hidden-home-none = Chưa có mục nào bị ẩn. Để ẩn một khối trên Trang chủ, hãy bấm biểu tượng ⋮ cạnh tiêu đề của khối đó.
+settings-hidden-home-show = Hiện lại
+
+settings-settings-file = Tệp cài đặt
+settings-settings-file-desc = Sao lưu tùy chỉnh ra tệp hoặc nhập lại từ máy khác. Không bao gồm tài khoản đăng nhập, kích thước cửa sổ, thiết bị loa và thư mục tải nhạc.
+settings-export-settings = Xuất…
+settings-import-settings = Nhập…
+settings-export-settings-title = Xuất tệp cài đặt
+settings-import-settings-title = Nhập tệp cài đặt
+
+settings-kept-cleanup = Tự xóa bài đã rời danh sách tải tự động
+settings-kept-cleanup-desc = Tự động xóa tệp nhạc khi bài hát bị gỡ khỏi danh sách phát đang tải ngoại tuyến hoặc khi bạn bỏ thích (nếu đang bật Tải bài đã thích). Các bài bạn tự tải thủ công hoặc còn nằm trong danh sách khác vẫn được giữ lại.
+
+settings-shortcut-like = Thích hoặc bỏ thích bài hát đang phát
+settings-shortcut-open-settings = Mở Cài đặt
+settings-shortcut-toggle-window = Hiện hoặc ẩn cửa sổ
+settings-other-keyboard-shortcuts = Phím tắt khác trong ứng dụng
+settings-shortcut-undo = Hoàn tác thao tác vừa thực hiện
+settings-shortcut-quit = Thoát hẳn ứng dụng (kể cả khi bật Thu nhỏ xuống khay)
 # { $shown } is { $count } written with its thousands separators.

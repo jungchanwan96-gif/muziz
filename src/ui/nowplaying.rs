@@ -25,15 +25,15 @@ pub fn layer() -> egui::LayerId {
 }
 
 pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64) {
-    let t = theme::anim_spring(
+    let t = theme::anim_spring_tier(
         ctx,
         "np-open",
         if app.np_open && app.current().is_some() { 1.0 } else { 0.0 },
-        (app.look().app.np_open_secs * 0.72).max(0.28),
-        0.96,
+        theme::SpringTier::Stage,
     )
     .clamp(0.0, 1.0);
     if t <= 0.001 {
+        ctx.set_transform_layer(layer(), egui::emath::TSTransform::IDENTITY);
         // Closed: nothing to decode for. It picks up from the music's place when opened.
         app.drop_cover_clip(now);
         if app.video.take().is_some() {
@@ -44,10 +44,19 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64) {
         return;
     }
     let screen = ctx.content_rect();
-    // One sheet the size of the window, coming up from its bottom edge. The player bar
-    // stays over it (on its own layer, above this one), so it slides up behind the bar,
-    // and around a floating bar it shows the whole way.
+    // One sheet the size of the window, coming up from its bottom edge with subtle Apple-style
+    // stage depth (rising scale 0.985 -> 1.0 and soft elevation rim while the underlying page recedes).
     let sheet = screen.translate(vec2(0.0, screen.height() * (1.0 - t)));
+    if !app.fullscreen && t < 0.999 {
+        let s = egui::lerp(0.985..=1.0, t);
+        let c = sheet.center().to_vec2();
+        ctx.set_transform_layer(
+            layer(),
+            egui::emath::TSTransform::from_translation(c) * egui::emath::TSTransform::from_scaling(s) * egui::emath::TSTransform::from_translation(-c),
+        );
+    } else {
+        ctx.set_transform_layer(layer(), egui::emath::TSTransform::IDENTITY);
+    }
     // Its content, where it sits once the sheet is up: above the bar, moving with the sheet.
     let content_h = if app.fullscreen { screen.height() } else { screen.height() - app.bar_height() };
     let rect = Rect::from_min_size(sheet.min, vec2(sheet.width(), content_h));
@@ -68,10 +77,12 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64) {
             if !app.fullscreen && t < 1.0 {
                 let under = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(screen);
                 if sheet.top() > screen.top() {
-                    under.rect_filled(Rect::from_min_max(screen.min, pos2(screen.max.x, sheet.top())), 0.0, Color32::from_black_alpha((t * 96.0).round() as u8));
+                    under.rect_filled(Rect::from_min_max(screen.min, pos2(screen.max.x, sheet.top())), 0.0, Color32::from_black_alpha((t * 135.0).round() as u8));
                 }
-                let band = Rect::from_min_max(pos2(sheet.left(), sheet.top() - 28.0), pos2(sheet.right(), sheet.top()));
-                super::shell::vgradient(&under, band, Color32::TRANSPARENT, theme::shade(0.3));
+                let band = Rect::from_min_max(pos2(sheet.left(), sheet.top() - 44.0), pos2(sheet.right(), sheet.top()));
+                super::shell::vgradient(&under, band, Color32::TRANSPARENT, theme::shade(0.42 * t));
+                // Subtle luminous edge along the rising stage top while in motion.
+                under.hline(sheet.x_range(), sheet.top() + 0.5, egui::Stroke::new(1.0, Color32::from_white_alpha(((1.0 - t) * 44.0).round() as u8)));
             }
             // Swallow input so the page underneath doesn't react.
             let sheet_id = ui.allocate_rect(shown, Sense::click_and_drag()).id;
@@ -236,14 +247,20 @@ fn backdrop(app: &mut App, ui: &mut Ui, rect: Rect, clip: Rect, now: f64, behind
         }
     }
     let k = b.scrim / 0.3;
+    let bright_extra = theme::bright_cover_scrim_alpha(app.art_brightness) * 0.75;
     if themed && let Some([from, to]) = b.scrim_gradient {
         if b.scrim_across {
-            super::shell::hgradient(&painter, rect, theme::shade(from), theme::shade(to));
+            super::shell::hgradient(&painter, rect, theme::shade((from + bright_extra).min(0.95)), theme::shade((to + bright_extra * 0.6).min(0.95)));
         } else {
-            super::shell::vgradient(&painter, rect, theme::shade(from), theme::shade(to));
+            super::shell::vgradient(&painter, rect, theme::shade((from + bright_extra).min(0.95)), theme::shade((to + bright_extra * 0.6).min(0.95)));
         }
     } else if themed && k > 0.0 {
-        super::shell::vgradient(&painter, rect, theme::shade((0.18 * k).min(0.95)), theme::shade((0.42 * k).min(0.95)));
+        super::shell::vgradient(
+            &painter,
+            rect,
+            theme::shade((0.18 * k + bright_extra).min(0.95)),
+            theme::shade((0.42 * k + bright_extra * 0.6).min(0.95)),
+        );
     }
     if themed {
         for o in &b.overlays {
@@ -472,7 +489,6 @@ fn header_extras(app: &mut App, ui: &mut Ui, full_w: f32, t: f32, alpha: f32, co
     if compact {
         ui.spacing_mut().item_spacing.x = 4.0;
     }
-    let chip = |ui: &mut Ui, label: &str, on: bool| if compact { super::titlebar::notch_chip(ui, label, on) } else { widgets::default_chip(ui, label, on) };
     let (g, name) = if app.fullscreen { (icon::SHRINK, crate::tr!("player-exit-full-screen")) } else { (icon::EXPAND, crate::tr!("player-full-screen")) };
     let fs_btn = if compact { super::titlebar::notch_button(ui, g, 15.0, name, false) } else { icon_button(ui, g, 18.0, name, false) };
     if fs_btn.clicked() {
@@ -488,15 +504,44 @@ fn header_extras(app: &mut App, ui: &mut Ui, full_w: f32, t: f32, alpha: f32, co
     if !app.show_comments && app.np_tab == NpTab::Comments {
         app.np_tab = NpTab::Art;
     }
-    let com = app.show_comments.then(|| chip(ui, crate::tr!("player-comments"), app.np_tab == NpTab::Comments));
+    let (active_fill, active_rim, active_fg) = theme::active_tab_colors(ui.ctx());
+    let resting_slot = ui.painter().add(egui::Shape::Noop);
+    let pill_slot = ui.painter().add(egui::Shape::Noop);
+    let mut resting_shapes: Vec<egui::Shape> = Vec::new();
+    let mut active_tab_rect: Option<Rect> = None;
+    let mut chip_tab = |ui: &mut Ui, label: &str, on: bool| -> egui::Response {
+        let resp = if compact {
+            super::titlebar::notch_chip(ui, label, on)
+        } else {
+            let g = widgets::galley(ui, label, if on { theme::semibold(13.5) } else { theme::regular(13.5) }, Color32::PLACEHOLDER, 200.0);
+            let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 28.0, 34.0), Sense::click());
+            let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let h = theme::anim_spring_tier(ui.ctx(), resp.id.with("h"), if resp.hovered() { 1.0 } else { 0.0 }, theme::SpringTier::Tap).clamp(0.0, 1.0);
+            let s = theme::anim_spring_tier(ui.ctx(), resp.id.with("s"), if on { 1.0 } else { 0.0 }, theme::SpringTier::Tap).clamp(0.0, 1.0);
+            let r = rect.height() * 0.5;
+            // Subtle resting glass capsule matching Home & Library chips so every tab group shares one style.
+            resting_shapes.push(egui::Shape::rect_filled(rect, r, Color32::from_white_alpha(((0.09 + 0.07 * h) * 255.0) as u8)));
+            resting_shapes.push(egui::Shape::rect_stroke(rect, r, egui::Stroke::new(1.0, Color32::from_white_alpha(23)), egui::StrokeKind::Inside));
+            let off_fg = Color32::from_white_alpha(((0.82 + 0.18 * h) * 255.0) as u8);
+            let fg = theme::lerp_color(off_fg, active_fg, s);
+            ui.painter().galley(rect.center() - g.size() * 0.5, g, fg);
+            widgets::focus_ring(ui, &resp, rect, r);
+            resp
+        };
+        if on {
+            active_tab_rect = Some(resp.rect);
+        }
+        resp
+    };
+    let com = app.show_comments.then(|| chip_tab(ui, crate::tr!("player-comments"), app.np_tab == NpTab::Comments));
     if com.as_ref().is_some_and(|c| c.clicked()) {
         app.np_tab = if app.np_tab == NpTab::Comments { NpTab::Art } else { NpTab::Comments };
     }
-    let rel = chip(ui, crate::tr!("player-related"), app.np_tab == NpTab::Related);
+    let rel = chip_tab(ui, crate::tr!("player-related"), app.np_tab == NpTab::Related);
     if rel.clicked() {
         app.np_tab = if app.np_tab == NpTab::Related { NpTab::Art } else { NpTab::Related };
     }
-    let up = chip(ui, crate::tr!("ui-up-next"), app.np_tab == NpTab::UpNext);
+    let up = chip_tab(ui, crate::tr!("ui-up-next"), app.np_tab == NpTab::UpNext);
     if up.clicked() {
         app.np_tab = if app.np_tab == NpTab::UpNext { NpTab::Art } else { NpTab::UpNext };
     }
@@ -507,10 +552,34 @@ fn header_extras(app: &mut App, ui: &mut Ui, full_w: f32, t: f32, alpha: f32, co
             ui.disable();
             ui.multiply_opacity(0.45);
         }
-        chip(ui, crate::tr!("settings-lyrics"), app.np_tab == NpTab::Lyrics && !no_lyrics).on_disabled_hover_text(if video_mode { crate::tr!("player-video-lyrics") } else { crate::tr!("player-no-lyrics") })
+        chip_tab(ui, crate::tr!("settings-lyrics"), app.np_tab == NpTab::Lyrics && !no_lyrics).on_disabled_hover_text(if video_mode { crate::tr!("player-video-lyrics") } else { crate::tr!("player-no-lyrics") })
     });
     if lyr.inner.clicked() {
         app.np_tab = if app.np_tab == NpTab::Lyrics { NpTab::Art } else { NpTab::Lyrics };
+    }
+    if !resting_shapes.is_empty() {
+        ui.painter().set(resting_slot, egui::Shape::Vec(resting_shapes));
+    }
+    // Sliding Pill Indicator gliding smoothly across Lyrics / Up Next / Related / Comments,
+    // tinted dynamically by the active song's poster palette.
+    let pill_vis = theme::anim_spring_tier(ui.ctx(), "np-tabs-pill-vis", if active_tab_rect.is_some() { 1.0 } else { 0.0 }, theme::SpringTier::Tap).clamp(0.0, 1.0);
+    let last_key = egui::Id::unique("np-tabs-pill-last");
+    if let Some(r) = active_tab_rect {
+        ui.ctx().data_mut(|d| d.insert_temp(last_key, r));
+    }
+    if !compact
+        && pill_vis > 0.005
+        && let Some(target_r) = active_tab_rect.or_else(|| ui.ctx().data(|d| d.get_temp::<Rect>(last_key)))
+    {
+        let pill_r = theme::anim_spring_rect(ui.ctx(), "np-tabs-pill", target_r, theme::SpringTier::Tap);
+        let r = pill_r.height() * 0.5;
+        ui.painter().set(
+            pill_slot,
+            egui::Shape::Vec(vec![
+                egui::Shape::rect_filled(pill_r, r, active_fill.gamma_multiply(pill_vis)),
+                egui::Shape::rect_stroke(pill_r, r, egui::Stroke::new(1.0, active_rim.gamma_multiply(pill_vis)), egui::StrokeKind::Inside),
+            ]),
+        );
     }
     focused |= up.has_focus() || rel.has_focus() || lyr.inner.has_focus() || com.is_some_and(|c| c.has_focus());
     (ui.min_rect().width(), focused)
@@ -1247,14 +1316,24 @@ fn cover_glyph(ui: &Ui, c: egui::Pos2, glyph: char, px: f32, key: &str, name: &s
     let d = px + 22.0;
     let rect = Rect::from_center_size(c, Vec2::splat(d));
     let resp = named(ui.interact(rect, ui.scope_id().with(("np-cover-player", key)), Sense::click()), name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+    let h_raw = widgets::icon_hover(ui.ctx(), resp.id, resp.hovered());
+    let h = h_raw.clamp(0.0, 1.0);
     if h > 0.0 {
         ui.painter().circle_filled(c, d / 2.0, theme::with_alpha(Color32::WHITE, 0.14 * h));
     }
     widgets::focus_ring(ui, &resp, rect, d / 2.0);
-    let press = if resp.is_pointer_button_down_on() { 0.9 } else { 1.0 + 0.08 * h };
-    let a = if on { 1.0 } else { 0.6 + 0.4 * h };
-    widgets::icon_at(ui, c, glyph, px * press, theme::with_alpha(Color32::WHITE, a));
+    let is_toggle = matches!(glyph, icon::SHUFFLE | icon::REPEAT | icon::REPEAT_1);
+    let press = widgets::icon_tactile_scale(h_raw, resp.is_pointer_button_down_on());
+    let accent = theme::legible_accent(theme::current_accent(ui.ctx()));
+    let col = if is_toggle && on {
+        accent
+    } else {
+        theme::with_alpha(Color32::WHITE, if on { 1.0 } else { 0.6 + 0.4 * h })
+    };
+    widgets::icon_at(ui, c, glyph, px * press, col);
+    if is_toggle && on {
+        widgets::paint_active_dot(ui.painter(), c + vec2(0.0, px * 0.5 + 7.5), accent);
+    }
     resp
 }
 
@@ -1756,69 +1835,6 @@ pub(super) fn paint_liquid_glass_capsule(painter: &egui::Painter, rect: Rect, ra
     painter.add(egui::Shape::mesh(rim));
 }
 
-/// Paint the selected tab's borderless frosted Liquid Glass cushion pill.
-pub(super) fn paint_liquid_glass_thumb(ui: &Ui, rect: Rect, radius: f32, hover: bool) {
-    let painter = ui.painter();
-    let pts = capsule_perimeter(rect, radius);
-    let n = pts.len();
-    if n < 4 {
-        return;
-    }
-
-    let light_mode = theme::light();
-    let hover_add = if hover { 0.04 } else { 0.0 };
-    paint_liquid_glass_capsule_shadow(painter, rect.translate(vec2(0.0, 1.5)), radius, 12.0, 0.07);
-
-    let center = rect.center();
-    let mut mesh = egui::Mesh::default();
-    let core_col = if light_mode {
-        theme::with_alpha(Color32::WHITE, 0.78 + hover_add)
-    } else {
-        Color32::from_rgba_unmultiplied(255, 255, 255, ((0.145 + hover_add) * 255.0).round() as u8)
-    };
-    mesh.colored_vertex(center, core_col);
-
-    for (pt, norm) in &pts {
-        let top_lift = (-norm.y).max(0.0).powf(1.5) * 0.055;
-        let edge_fresnel = 0.045;
-        let edge_a = if light_mode {
-            (0.84 + hover_add).min(0.95)
-        } else {
-            (0.145 + edge_fresnel + top_lift + hover_add).min(0.32)
-        };
-        let col = if light_mode {
-            theme::with_alpha(Color32::WHITE, edge_a)
-        } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, (edge_a * 255.0).round() as u8)
-        };
-        mesh.colored_vertex(*pt, col);
-    }
-    for i in 0..n {
-        let next = (i + 1) % n;
-        mesh.add_triangle(0, (i + 1) as u32, (next + 1) as u32);
-    }
-    painter.add(egui::Shape::mesh(mesh));
-
-    // Delicate top-edge specular sheen only (fades to transparent cleanly with no visible outline box).
-    if !light_mode {
-        let mut sheen = egui::Mesh::default();
-        for (pt, norm) in &pts {
-            let top = (-norm.y).max(0.0).powf(2.0);
-            let a = (0.11 + if hover { 0.04 } else { 0.0 }) * top;
-            sheen.colored_vertex(*pt, Color32::from_rgba_unmultiplied(255, 255, 255, (a * 255.0).round() as u8));
-            sheen.colored_vertex(*pt - *norm * 1.0, Color32::TRANSPARENT);
-        }
-        for i in 0..n {
-            let next = (i + 1) % n;
-            let a0 = (i * 2) as u32;
-            let b0 = (next * 2) as u32;
-            sheen.add_triangle(a0, a0 + 1, b0);
-            sheen.add_triangle(a0 + 1, b0 + 1, b0);
-        }
-        painter.add(egui::Shape::mesh(sheen));
-    }
-}
-
 /// Song or Video, in the middle of the header, as YouTube Music's own apps have it.
 fn song_video_switch(app: &mut App, ui: &mut Ui, header: Rect) {
     let look = app.look().now_playing.switch;
@@ -1844,14 +1860,24 @@ fn song_video_switch(app: &mut App, ui: &mut Ui, header: Rect) {
                 ui.painter().rect_stroke(back, radius, egui::Stroke::new(1.0, theme::with_alpha(Color32::WHITE, look.stroke)), egui::StrokeKind::Inside);
             }
         }
-        if let Some(a) = look.selected {
-            let cell = Rect::from_center_size(header.center() + vec2(if picked { 34.0 } else { -36.0 }, 0.0), vec2(68.0, 34.0));
-            ui.painter().rect_filled(cell, look.radius.unwrap_or(17.0), theme::with_alpha(Color32::WHITE, a));
+        let (active_fill, active_rim, active_fg) = theme::active_tab_colors(ui.ctx());
+        if look.selected.is_some() {
+            let slide = theme::anim_spring_tier(ui.ctx(), "song-video-plain-slide", if picked { 1.0 } else { 0.0 }, theme::SpringTier::Tap);
+            let cell = Rect::from_center_size(header.center() + vec2(egui::lerp(-36.0..=34.0, slide), 0.0), vec2(68.0, 34.0));
+            let rad = look.radius.unwrap_or(17.0);
+            ui.painter().rect_filled(cell, rad, active_fill);
+            ui.painter().rect_stroke(cell, rad, egui::Stroke::new(1.0, active_rim), egui::StrokeKind::Inside);
         }
         let word = |ui: &mut Ui, label: &str, x: f32, on: bool| {
             let r = Rect::from_center_size(header.center() + vec2(x, 0.0), vec2(68.0, 34.0));
             let resp = named(ui.interact(r, ui.scope_id().with(("av", label)), Sense::click()), label).on_hover_cursor(egui::CursorIcon::PointingHand);
-            let c = if on || resp.hovered() { Color32::WHITE } else { theme::text_dim() };
+            let c = if on && look.selected.is_some() {
+                active_fg
+            } else if on || resp.hovered() {
+                Color32::WHITE
+            } else {
+                theme::text_dim()
+            };
             if !super::vector::paint(ui, &label.to_lowercase(), r.center(), 18.0, c) {
                 ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, theme::semibold(13.5), c);
             }
@@ -1884,10 +1910,13 @@ fn song_video_switch(app: &mut App, ui: &mut Ui, header: Rect) {
     crate::shader::frost(ui.painter(), capsule.outer, crate::shader::Frost { look: glass_look, radius: capsule.outer_radius, opacity: 1.0, fade: 0.0 });
     paint_liquid_glass_capsule(ui.painter(), capsule.outer, capsule.outer_radius, look.back_black, look.stroke * 0.4);
 
-    let slide = theme::anim_bool(ui.ctx(), "song-video-pill-slide", picked, 0.24);
+    let (active_fill, active_rim, active_fg) = theme::active_tab_colors(ui.ctx());
+    let slide = theme::anim_spring_tier(ui.ctx(), "song-video-pill-slide", if picked { 1.0 } else { 0.0 }, theme::SpringTier::Tap);
     let thumb = capsule.thumb(slide);
     let active_hovered = if picked { video_resp.hovered() } else { song_resp.hovered() };
-    paint_liquid_glass_thumb(ui, thumb, capsule.inner_radius, active_hovered);
+    let thumb_fill = if active_hovered { theme::lerp_color(active_fill, Color32::WHITE, 0.06) } else { active_fill };
+    ui.painter().rect_filled(thumb, capsule.inner_radius, thumb_fill);
+    ui.painter().rect_stroke(thumb, capsule.inner_radius, egui::Stroke::new(1.0, active_rim), egui::StrokeKind::Inside);
 
     let slide_clamped = slide.clamp(0.0, 1.0);
     for (i, (label, resp, active_t)) in [
@@ -1897,14 +1926,14 @@ fn song_video_switch(app: &mut App, ui: &mut Ui, header: Rect) {
     .into_iter()
     .enumerate()
     {
-        let idle = if theme::light() { 0.62 } else { 0.68 };
-        let hover_a = if theme::light() { 0.88 } else { 0.90 };
-        let alpha = egui::lerp((if resp.hovered() { hover_a } else { idle })..=1.0, active_t);
-        let text_col = if theme::light() {
-            Color32::from_rgba_unmultiplied(18, 18, 22, (alpha * 255.0).round() as u8)
+        let idle = if theme::light() { 0.62 } else { 0.72 };
+        let hover_a = if theme::light() { 0.88 } else { 0.94 };
+        let off_col = if theme::light() {
+            theme::with_alpha(Color32::from_rgb(18, 18, 22), if resp.hovered() { hover_a } else { idle })
         } else {
-            theme::with_alpha(Color32::WHITE, alpha)
+            theme::with_alpha(Color32::WHITE, if resp.hovered() { hover_a } else { idle })
         };
+        let text_col = theme::lerp_color(off_col, active_fg, active_t);
         let font = if active_t >= 0.5 { active_font.clone() } else { idle_font.clone() };
         ui.painter().text(capsule.segments[i].center(), egui::Align2::CENTER_CENTER, label, font, text_col);
         widgets::focus_ring(ui, resp, capsule.segments[i], capsule.inner_radius);
@@ -2057,16 +2086,15 @@ fn seek_line(app: &mut App, ui: &mut Ui, hit: Rect, id: egui::Id, (pos, total): 
     seek.widget_info(|| egui::WidgetInfo::slider(total > 0.0, pos as f64, crate::tr!("ui-seek")));
     app.seek_wheel.hover(&seek);
     let lit = theme::anim_bool(ui.ctx(), id.with("h"), seek.hovered() || seek.dragged(), 0.15);
-    let thick = 3.0 + 2.0 * lit;
+    let thick = egui::lerp(4.0..=6.5, lit);
     let track_r = Rect::from_center_size(pos2(hit.center().x, line_y), vec2(hit.width(), thick));
-    ui.painter().rect_filled(track_r, thick / 2.0, theme::with_alpha(Color32::WHITE, 0.25));
-    let frac = if total > 0.0 { pos / total } else { 0.0 };
-    let filled = Rect::from_min_size(track_r.min, vec2(track_r.width() * frac, thick));
-    ui.painter().rect_filled(filled, thick / 2.0, fill);
+    let frac = if total > 0.0 { (pos / total).clamp(0.0, 1.0) } else { 0.0 };
+    let thumb_x = track_r.left() + track_r.width() * frac;
+    let accent = if fill == Color32::WHITE { theme::current_accent(ui.ctx()) } else { fill };
+    widgets::paint_unified_slider(ui.painter(), track_r.left(), track_r.right(), line_y, track_r.left(), thumb_x, lit, accent, total > 0.0, true);
     super::ab_loop::paint_loop(app, ui, track_r, total, pos, thick / 2.0, Color32::WHITE);
     super::ab_loop::loop_menu(app, ui, &seek, track_r, total, pos);
     if lit > 0.0 && total > 0.0 {
-        ui.painter().circle_filled(pos2(filled.right(), line_y), 6.5 * lit, fill);
         if let Some(p) = seek.hover_pos() {
             let t = ((p.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0) * total;
             let g = widgets::time_galley(ui, &super::fmt_time(t as u32), theme::semibold(12.0), Color32::WHITE);

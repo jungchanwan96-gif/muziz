@@ -915,6 +915,8 @@ pub struct App {
     centered_search_bar: bool,
     /// Show the interactive Mochi Neon mascot perched on top of the player bar (Settings › Appearance).
     mascot_enabled: bool,
+    /// Optional: tint Mochi's neon rim & aura to match the playing song's poster (default: off = brand Neon).
+    mascot_follow_poster: bool,
     /// The time left in place of the song's length beside a running time (click the time).
     time_left: bool,
     /// Skip the parts of music videos SponsorBlock marks as not music.
@@ -1538,6 +1540,7 @@ impl App {
             seek_knob_always: get("seek_knob_always").is_some_and(|v| v == "1"),
             centered_search_bar: get("centered_search_bar").is_some_and(|v| v == "1"),
             mascot_enabled: get("mascot_enabled").is_none_or(|v| v != "0"),
+            mascot_follow_poster: get("mascot_follow_poster").is_some_and(|v| v == "1"),
             time_left: get("time_left").is_some_and(|v| v == "1"),
             sponsorblock: get("sponsorblock").is_some_and(|v| v == "1"),
             gapless: get("gapless").is_none_or(|v| v == "1"),
@@ -2562,6 +2565,9 @@ struct WindowAvailability {
     busy: bool,
     hidden: bool,
     fullscreen: bool,
+    /// True when focus genuinely moved to another regular desktop app (on macOS, false when
+    /// Muziz is still active or Control Center / Menu Bar / Spotlight / Accessory UI is open).
+    other_app_frontmost: bool,
 }
 
 const FOCUS_MINI_RESTORE_DELAY: f64 = 0.05;
@@ -2618,8 +2624,10 @@ fn focus_mini_request(
             *switch_at = Some(change.now + FOCUS_MINI_SWITCH_DELAY);
         } else if change.now >= at {
             *switch_at = None;
-            *active = true;
-            return Some(true);
+            if window.other_app_frontmost {
+                *active = true;
+                return Some(true);
+            }
         }
     }
     if !*active {
@@ -2682,6 +2690,7 @@ impl eframe::App for App {
                 busy: self.mini.busy(),
                 hidden,
                 fullscreen: self.fullscreen,
+                other_app_frontmost: crate::fullscreen::another_regular_app_frontmost(),
             },
             FocusChange { lost: lost_focus, regained: refocused, now },
         ) {
@@ -2929,7 +2938,7 @@ impl eframe::App for App {
         // at 4 fps. Each egui frame re-lays-out the UI, so frame rate is the main CPU cost.
         let playing = self.playing();
         let np_target = if self.np_open && self.current().is_some() { 1.0 } else { 0.0 };
-        let np_progress = theme::anim_spring(ctx, "np-open", np_target, (self.look().app.np_open_secs * 0.72).max(0.28), 0.96).clamp(0.0, 1.0);
+        let np_progress = theme::anim_spring_tier(ctx, "np-open", np_target, theme::SpringTier::Stage).clamp(0.0, 1.0);
         let np_transition = (self.np_open && np_progress < 1.0) || (!self.np_open && np_progress > 0.0);
         let page_transition = now - self.page_changed < 0.45;
         if self.window_hidden {
@@ -2998,9 +3007,21 @@ impl eframe::App for App {
 
         self.sync_look();
         let look = self.look();
-        // Physically-damped Apple-style spring keeps Now Playing smooth even if reversed mid-flight.
+        // Stage-tier physical spring drives Now Playing smoothly even if reversed mid-flight.
         let np_target = if self.np_open && self.current().is_some() { 1.0 } else { 0.0 };
-        let np = theme::anim_spring(&ctx, "np-open", np_target, (look.app.np_open_secs * 0.72).max(0.28), 0.96).clamp(0.0, 1.0);
+        let np = theme::anim_spring_tier(&ctx, "np-open", np_target, theme::SpringTier::Stage).clamp(0.0, 1.0);
+        // Apple-style depth recession: the underlying canvas subtly scales back (1.0 -> 0.968)
+        // while Now Playing glides up over it, resetting cleanly to identity when settled.
+        if !self.fullscreen && np > 0.001 && np < 0.999 {
+            let back_scale = egui::lerp(1.0..=0.968, np);
+            let c = screen.center().to_vec2();
+            ctx.set_transform_layer(
+                egui::LayerId::background(),
+                egui::emath::TSTransform::from_translation(c) * egui::emath::TSTransform::from_scaling(back_scale) * egui::emath::TSTransform::from_translation(-c),
+            );
+        } else {
+            ctx.set_transform_layer(egui::LayerId::background(), egui::emath::TSTransform::IDENTITY);
+        }
         // The pages keep their mode while now playing slides over them. Now playing is dark;
         // once it's most of the way up, so are the player bar and what opens over it.
         theme::set_file_theme(&ctx, self.file_theme());
@@ -3030,7 +3051,21 @@ impl eframe::App for App {
             self.chrome_applied = Some(chrome);
         }
         let accent = self.accent_color();
-        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("accent"), accent));
+        // Keep the playing track's real poster accent & deep backdrop separately so focused tabs
+        // always map to the current song's cover palette even on presets whose theme accent is `#ffffff`.
+        let poster_accent = self.cover_colours().map(|a| a.accent).unwrap_or_else(|| {
+            if self.current().is_some() { self.accent } else { accent }
+        });
+        let poster_bg = self.cover_colours().map(|a| a.mini_bg.deep_dark);
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::unique("accent"), accent);
+            d.insert_temp(egui::Id::unique("poster_accent"), poster_accent);
+            if let Some(bg) = poster_bg {
+                d.insert_temp(egui::Id::unique("poster_bg"), bg);
+            } else {
+                d.remove_temp::<Color32>(egui::Id::unique("poster_bg"));
+            }
+        });
         // The file can change with nothing else going on here.
         if self.accent_source == AccentSource::File {
             ctx.request_repaint_after(Duration::from_secs(2));
@@ -3190,7 +3225,11 @@ impl eframe::App for App {
                         bg.paint(&ui.painter().with_clip_rect(band), screen, crate::shader::Params { time: 0.0, blend: 1.0, intensity: 0.0, saturation: b.saturation, dim: a, scale: b.scale, contrast: 1.0, dither: b.dither, rotate: 0.0, alpha: 1.0 });
                         shell::vgradient(ui.painter(), band, Color32::TRANSPARENT, shell::base_color(self));
                     }
-                    shell::sidebar(self, ui)
+                    shell::sidebar(self, ui);
+                    if matches!(app_style.sidebar, SidebarStyle::Glass) && side_alpha > 0.05 {
+                        let sr = ui.max_rect().expand2(egui::vec2(14.0, 16.0));
+                        ui.painter().vline(sr.right() - 0.5, sr.y_range(), egui::Stroke::new(1.0, theme::glass(0.06)));
+                    }
                 });
             // Once it's all the way open, and Now Playing isn't over it: its edge drags.
             if collapse < 0.01 && !shell::is_rail(self) && (np == 0.0 || shell::sidebar_resizing(&ctx)) {
@@ -3198,7 +3237,7 @@ impl eframe::App for App {
             } else {
                 shell::sidebar_resize_settle(self, &ctx);
             }
-            let q = theme::anim_spring(&ctx, "queue-drawer", if self.queue_open && !self.np_open { 1.0 } else { 0.0 }, 0.32, 0.96).clamp(0.0, 1.0);
+            let q = theme::anim_spring_tier(&ctx, "queue-drawer", if self.queue_open && !self.np_open { 1.0 } else { 0.0 }, theme::SpringTier::Sheet).clamp(0.0, 1.0);
             if q > 0.01 && screen.width() < 1000.0 {
                 // No room to give it without crushing the page: it floats over that instead,
                 // no wider than its default, since it has no edge to drag narrower here.
@@ -3530,6 +3569,7 @@ impl eframe::App for App {
         storage.set_string("seek_knob_always", b(self.seek_knob_always));
         storage.set_string("centered_search_bar", b(self.centered_search_bar));
         storage.set_string("mascot_enabled", b(self.mascot_enabled));
+        storage.set_string("mascot_follow_poster", b(self.mascot_follow_poster));
         storage.set_string("time_left", b(self.time_left));
         storage.set_string("sponsorblock", b(self.sponsorblock));
         storage.set_string("download_liked", b(self.download_liked));
@@ -4142,8 +4182,8 @@ mod start_page_tests {
 mod focus_mini_tests {
     use super::{FocusChange, WindowAvailability, auto_mini_allowed, focus_mini_request};
 
-    const SHOWN: WindowAvailability = WindowAvailability { busy: false, hidden: false, fullscreen: false };
-    const MINI: WindowAvailability = WindowAvailability { busy: true, hidden: false, fullscreen: false };
+    const SHOWN: WindowAvailability = WindowAvailability { busy: false, hidden: false, fullscreen: false, other_app_frontmost: true };
+    const MINI: WindowAvailability = WindowAvailability { busy: true, hidden: false, fullscreen: false, other_app_frontmost: true };
 
     /// The focus state, a frame at a time.
     #[derive(Default)]
@@ -4227,7 +4267,7 @@ mod focus_mini_tests {
     fn minimizing_cancels_a_pending_switch() {
         let mut f = Focus::default();
         assert_eq!(f.frame(true, SHOWN, true, false, 0.0), None);
-        let hidden = WindowAvailability { busy: false, hidden: true, fullscreen: false };
+        let hidden = WindowAvailability { busy: false, hidden: true, fullscreen: false, other_app_frontmost: true };
         assert_eq!(f.frame(true, hidden, false, false, 0.05), None);
         assert_eq!(f.frame(true, SHOWN, false, false, 0.2), None);
         assert!(!f.active);
@@ -4258,9 +4298,30 @@ mod focus_mini_tests {
     }
 
     #[test]
+    fn system_control_center_or_menu_bar_does_not_trigger_auto_mini() {
+        // Clicking macOS Control Center resigns keyWindow while no other regular app is frontmost.
+        let system_ui = WindowAvailability { busy: false, hidden: false, fullscreen: false, other_app_frontmost: false };
+        let mut f = Focus::default();
+        assert_eq!(f.frame(true, system_ui, true, false, 0.0), None);
+        assert_eq!(f.frame(true, system_ui, false, false, 0.1), None);
+        assert_eq!(f.frame(true, system_ui, false, false, 0.5), None);
+        assert!(!f.active);
+    }
+
+    #[test]
+    fn delayed_frontmost_app_switch_still_triggers_auto_mini() {
+        // On macOS, keyWindow resign can arrive one frame before frontmostApplication flips to the new regular app.
+        let transitioning = WindowAvailability { busy: false, hidden: false, fullscreen: false, other_app_frontmost: false };
+        let mut f = Focus::default();
+        assert_eq!(f.frame(true, transitioning, true, false, 0.0), None);
+        assert_eq!(f.frame(true, SHOWN, false, false, 0.1), Some(true));
+        assert!(f.active);
+    }
+
+    #[test]
     fn unavailable_full_windows_do_not_switch() {
         for (busy, hidden, fullscreen) in [(true, false, false), (false, true, false), (false, false, true)] {
-            let window = WindowAvailability { busy, hidden, fullscreen };
+            let window = WindowAvailability { busy, hidden, fullscreen, other_app_frontmost: true };
             let mut f = Focus::default();
             assert_eq!(f.frame(true, window, true, false, 0.0), None);
             assert_eq!(f.frame(true, window, false, false, 0.1), None);

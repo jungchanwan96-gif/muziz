@@ -46,3 +46,17 @@ discord-view-album = Xem album
 status-kept-downloaded = Giữ đã tải: bài thêm vào danh sách phát này cũng được tải
 status-not-kept-downloaded = Không còn giữ đã tải. Bài đã tải vẫn còn
 status-resumed-at = Tiếp từ chỗ bạn dừng, tại { $time }
+
+status-speed-dial-pinned = Đã ghim vào Nghe lại
+status-speed-dial-unpinned = Đã bỏ ghim khỏi Nghe lại
+status-hidden-from-sidebar = Đã ẩn khỏi thanh bên. Bạn có thể hiện lại từ menu trong Thư viện › Danh sách phát.
+status-monthly-audience = { $shown } người nghe hàng tháng
+status-kept-cleaned-up = Đã xóa { $count } bài hát đã rời khỏi danh sách tải tự động
+status-settings-exported = Đã xuất tệp cài đặt
+status-settings-export-failed = Không thể xuất tệp cài đặt: { $error }
+status-settings-imported = Đã nhập tệp cài đặt. Đang khởi động lại…
+status-settings-not-a-settings-file = Đây không phải tệp cài đặt của Muziz hoặc tệp bị hỏng. Chưa có gì thay đổi.
+status-settings-from-newer-app = Tệp cài đặt này thuộc phiên bản Muziz mới hơn. Hãy cập nhật ứng dụng trước. Chưa có gì thay đổi.
+status-settings-file-empty = Tệp cài đặt không có dữ liệu nào. Chưa có gì thay đổi.
+status-settings-file-unreadable = Không thể đọc tệp này. Chưa có gì thay đổi.
+status-settings-bad-value = Tệp cài đặt chứa giá trị không hợp lệ cho mục “{ $setting }”. Chưa có gì thay đổi.
