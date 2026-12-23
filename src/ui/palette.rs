@@ -7,7 +7,7 @@ use crate::model::{Target, Thumb};
 use crate::theme::{self, icon};
 
 use super::pages::SettingsTab;
-use super::{Action, App, LibTab, Page, Repeat, START_PAGES, jam, notes, start_page, widgets};
+use super::{Action, App, LibTab, Page, Repeat, START_PAGES, notes, start_page, widgets};
 
 /// How many commands run lately rank higher.
 const RECENT: usize = 8;
@@ -51,8 +51,6 @@ enum Act {
     Lyrics,
     Queue,
     Mini,
-    FullScreen,
-    Jam,
     NewPlaylist,
     Recognize,
     Spatial,
@@ -94,23 +92,24 @@ struct Entry {
 /// Settings' categories and sections, by their titles. One named as its category opens
 /// that; any other is looked for with Settings' own search.
 /// As Settings titles them, in this run's language: a search for one finds it there.
-fn sections() -> [(&'static str, SettingsTab); 23] {
+fn sections() -> [(&'static str, SettingsTab); 19] {
     use SettingsTab::*;
-    let mut all = [("", Account); 23];
-    // Each category as itself, then the sections that aren't named as theirs.
+    let mut all = [("", Account); 19];
+    // Each category as itself, then the grouped sections inside each tab.
     for (slot, tab) in all.iter_mut().zip(SettingsTab::ALL) {
         *slot = (tab.label(), tab);
     }
-    all[14..].copy_from_slice(&[
+    all[9..].copy_from_slice(&[
         (tr!("settings-playback-speed"), Playback),
+        (tr!("settings-music-videos"), Playback),
+        (tr!("settings-content"), Playback),
+        (tr!("settings-equalizer"), Sound),
         (tr!("settings-lyrics-timing"), Lyrics),
         (tr!("settings-lyrics-sources"), Lyrics),
-        (tr!("settings-content"), Content),
-        (tr!("settings-song-ratings"), Content),
-        (crate::tr!("transfer-import"), Connections),
         (tr!("settings-window"), General),
-        (tr!("settings-network"), Advanced),
-        (tr!("settings-storage"), Advanced),
+        (tr!("settings-downloads"), General),
+        (tr!("settings-storage"), General),
+        (tr!("settings-network"), General),
     ]);
     all
 }
@@ -169,7 +168,6 @@ fn entries(app: &App) -> Vec<Entry> {
             add(Group::Pages, Command::Go(page), &label, "", glyph);
         }
     }
-    add(Group::Pages, Command::Go(Page::Jam), crate::tr!("nav-listen-together"), "", icon::USERS);
     add(Group::Pages, Command::Go(Page::Transfer), crate::tr!("transfer-title"), "", icon::UPLOAD);
     add(Group::Pages, Command::Go(Page::Settings), crate::tr!("settings-title"), "", icon::SETTINGS);
     let song = app.current().is_some();
@@ -188,14 +186,12 @@ fn entries(app: &App) -> Vec<Entry> {
     let act = |a| Command::Act(a);
     if song {
         let playing = app.playing();
-        add(Group::Actions, act(Act::TogglePlay), if playing { crate::tr!("ui-pause") } else { crate::tr!("ui-play") }, crate::tr!("settings-space"), if playing { icon::PAUSE } else { icon::PLAY });
-        add(Group::Actions, act(Act::Next), crate::tr!("player-next-song"), "Ctrl + →", icon::SKIP_FORWARD);
-        add(Group::Actions, act(Act::Prev), crate::tr!("player-previous-song"), "Ctrl + ←", icon::SKIP_BACK);
+        add(Group::Actions, act(Act::TogglePlay), if playing { crate::tr!("ui-pause") } else { crate::tr!("ui-play") }, "", if playing { icon::PAUSE } else { icon::PLAY });
+        add(Group::Actions, act(Act::Next), crate::tr!("player-next-song"), "", icon::SKIP_FORWARD);
+        add(Group::Actions, act(Act::Prev), crate::tr!("player-previous-song"), "", icon::SKIP_BACK);
         add(Group::Actions, act(Act::Shuffle), if app.queue.shuffled() { crate::tr!("player-shuffle-off") } else { crate::tr!("player-shuffle-on") }, "", icon::SHUFFLE);
-        add(Group::Actions, act(Act::Like), if app.heard_liked() { crate::tr!("ui-unlike") } else { crate::tr!("ui-like-song") }, "+", icon::HEART);
-        add(Group::Actions, act(Act::Lyrics), crate::tr!("settings-lyrics-and-now-playing"), "L", icon::MIC_VOCAL);
-        let (label, glyph) = if app.fullscreen { (crate::tr!("player-exit-full-screen"), icon::SHRINK) } else { (crate::tr!("player-full-screen"), icon::EXPAND) };
-        add(Group::Actions, act(Act::FullScreen), label, "F", glyph);
+        add(Group::Actions, act(Act::Like), if app.heard_liked() { crate::tr!("ui-unlike") } else { crate::tr!("ui-like-song") }, "", icon::HEART);
+        add(Group::Actions, act(Act::Lyrics), crate::tr!("settings-lyrics-and-now-playing"), "", icon::MIC_VOCAL);
     }
     // What it turns repeat to.
     let (label, glyph) = match app.queue.repeat.next() {
@@ -204,14 +200,8 @@ fn entries(app: &App) -> Vec<Entry> {
         Repeat::One => (crate::tr!("player-repeat-one"), icon::REPEAT_1),
     };
     add(Group::Actions, act(Act::Repeat), label, "", glyph);
-    add(Group::Actions, act(Act::Queue), if app.queue_shown() { crate::tr!("player-hide-queue") } else { crate::tr!("player-show-queue") }, "Q", icon::LIST_MUSIC);
-    add(Group::Actions, act(Act::Mini), crate::tr!("settings-mini-player"), "Ctrl + M", icon::PICTURE_IN_PICTURE);
-    let jam = match (app.jam.active(), app.jam.is_host()) {
-        (false, _) => crate::tr!("jam-start"),
-        (true, true) => crate::tr!("jam-end"),
-        (true, false) => crate::tr!("jam-leave"),
-    };
-    add(Group::Actions, act(Act::Jam), jam, "", icon::USERS);
+    add(Group::Actions, act(Act::Queue), if app.queue_shown() { crate::tr!("player-hide-queue") } else { crate::tr!("player-show-queue") }, "", icon::LIST_MUSIC);
+    add(Group::Actions, act(Act::Mini), crate::tr!("settings-mini-player"), "", icon::PICTURE_IN_PICTURE);
     add(Group::Actions, act(Act::Recognize), crate::tr!("recognize-song"), crate::tr!("recognize-experimental"), icon::MIC_VOCAL);
     let spatial_label = if app.spatial.enabled && !app.stereo.mono { crate::tr!("player-spatial-on", mode = app.spatial.mode.label()) } else { crate::tr!("player-spatial-off").to_owned() };
     add(Group::Actions, act(Act::Spatial), &spatial_label, "", icon::HEADPHONES);
@@ -453,8 +443,7 @@ fn row(ui: &mut Ui, e: &Entry, selected: bool, unlike: Option<egui::Id>, enter_p
 /// Does what it says, the way its button or key does.
 fn run_command(app: &mut App, ctx: &egui::Context, cmd: Command) {
     // Full screen covers the pages: out of it first, as Esc would.
-    let to_page = matches!(cmd, Command::Go(_) | Command::Setting(..) | Command::Open(_) | Command::Search(_))
-        || (cmd == Command::Act(Act::Jam) && !app.jam.active());
+    let to_page = matches!(cmd, Command::Go(_) | Command::Setting(..) | Command::Open(_) | Command::Search(_));
     if to_page && app.fullscreen {
         app.set_fullscreen(ctx, false);
     }
@@ -489,16 +478,6 @@ fn run_command(app: &mut App, ctx: &egui::Context, cmd: Command) {
             Act::Lyrics => app.toggle_lyrics(),
             Act::Queue => app.toggle_queue(),
             Act::Mini => app.actions.push(Action::Mini(!app.mini.target())),
-            Act::FullScreen => {
-                app.np_open = true;
-                app.toggle_fullscreen(ctx);
-            }
-            Act::Jam if app.jam.active() => jam::leave(app),
-            Act::Jam => {
-                jam::start(app);
-                // Its code and link are there, to share.
-                app.actions.push(Action::Go(Page::Jam));
-            }
             Act::NewPlaylist => app.actions.push(Action::NewPlaylist(Vec::new())),
             Act::Recognize => super::recognize::start(app),
             Act::Spatial => app.toggle_spatial(),

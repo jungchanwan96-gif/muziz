@@ -20,7 +20,6 @@ mod explore_cards;
 mod find;
 mod hotkeys;
 mod integrations;
-mod jam;
 mod karaoke;
 mod lists;
 mod dissolve;
@@ -91,7 +90,10 @@ use dialogs::text_field;
 pub use queue::Repeat;
 
 /// Maximum number of recent search queries saved locally and shown when the search box is empty.
-const MAX_RECENT_SEARCHES: usize = 5;
+/// How many recent search queries are persisted locally so deleting shown items backfills older history.
+const MAX_RECENT_SEARCH_STORED: usize = 50;
+/// How many recent search queries are shown at once in the search dropdown.
+const MAX_RECENT_SEARCH_SHOWN: usize = 10;
 const LOCAL_FORGET_PREFIX: &str = "local:";
 
 #[derive(Clone, PartialEq, Hash, Debug)]
@@ -108,8 +110,6 @@ pub enum Page {
     Settings,
     /// Transfer from Spotify.
     Transfer,
-    /// Listen together.
-    Jam,
 }
 
 #[derive(Clone, Copy, PartialEq, Hash, Debug)]
@@ -291,8 +291,8 @@ pub enum Action {
     /// Take back what the toast up now says was done.
     Undo,
     /// A song to come dragged to the gap between songs (see `Queue::move_track`), if the
-    /// song and its room occurrence, if any, are still at `from`.
-    QueueMove { from: usize, gap: usize, id: String, entry: Option<String> },
+    /// song is still at `from`.
+    QueueMove { from: usize, gap: usize, id: String },
     /// A song dragged in from another list, let go at the gap between songs `gap` (see
     /// `Queue::insert_at`).
     QueueInsert { gap: usize, track: Track },
@@ -613,7 +613,7 @@ pub struct App {
     /// How long until the check after that, doubling each time up to [`ONLINE_WAIT_MOST`].
     online_wait: f64,
     search_text: String,
-    /// Up to `MAX_RECENT_SEARCHES` latest queries searched in the app (most recent first).
+    /// Up to `MAX_RECENT_SEARCH_STORED` (50) latest queries searched in the app (most recent first).
     recent_searches: Vec<String>,
     /// Queries removed during this session so delayed server suggestions don't restore them.
     dismissed_recent: HashSet<String>,
@@ -1010,8 +1010,17 @@ pub struct App {
     fullscreen: bool,
     /// Full screen is the video alone, its controls showing while the pointer moves.
     video_full: bool,
-    /// Enter full-screen video as soon as leaving mini player finishes settling.
+    /// Open Now Playing as soon as leaving mini player finishes settling.
     pending_video_fullscreen: bool,
+    /// When Mini View is requested from OS/System Fullscreen, exit fullscreen first and wait
+    /// until macOS leaves the Fullscreen Space before morphing into Mini View (prevents black screen).
+    pending_mini_after_fs: Option<f64>,
+    /// Chill Night ambient focus mode on Now Playing: dims backdrop and hides all UI chrome
+    /// except the Vinyl Turntable + Album Sleeve.
+    chill_night: bool,
+    /// Non-empty when the currently playing track automatically bypassed an MV intro
+    /// (clean Audio/Topic fallback or SponsorBlock intro skip), displayed as a compact badge.
+    mv_intro_skipped: Option<String>,
     /// The mini player: the window shrunk to a strip.
     mini: mini::Mini,
     /// Every source's lyrics for the current song (by video ID).
@@ -1044,8 +1053,6 @@ pub struct App {
     recognize: Arc<crate::recognize::Recognizer>,
     /// It paused our playback to listen; play again once it has.
     recognizing: recognize::Recognizing,
-    /// Listen together: the room we're in, if any.
-    jam: jam::Session,
     signing_in: Arc<AtomicBool>,
     cookie_import_open: bool,
     cookie_input: String,
@@ -1322,7 +1329,7 @@ impl App {
             search_text: String::new(),
             recent_searches: {
                 let mut list: Vec<String> = get("recent_searches").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
-                list.truncate(MAX_RECENT_SEARCHES);
+                list.truncate(MAX_RECENT_SEARCH_STORED);
                 list
             },
             dismissed_recent: HashSet::new(),
@@ -1617,6 +1624,9 @@ impl App {
             fullscreen: dev_var("YTM_FAKE_FULLSCREEN").is_some(),
             video_full: false,
             pending_video_fullscreen: false,
+            pending_mini_after_fs: None,
+            chill_night: false,
+            mv_intro_skipped: None,
             mini: mini::Mini::load(get),
             lyrics: None,
             lyrics_extras: None,
@@ -1644,7 +1654,6 @@ impl App {
             xfer: Default::default(),
             recognize: crate::recognize::Recognizer::new(),
             recognizing: Default::default(),
-            jam: Default::default(),
             toast: None,
             toast_after_unlike: None,
             undo: None,
@@ -1700,7 +1709,6 @@ impl App {
             Ok("downloads") => app.go(Page::Library(LibTab::Downloads)),
             Ok("settings") => app.go(Page::Settings),
             Ok("transfer") => app.go(Page::Transfer),
-            Ok("jam") => app.go(Page::Jam),
             Ok(p) if p.starts_with("album:") => app.go(Page::Album(p[6..].to_owned())),
             Ok(p) if p.starts_with("mood:") => app.go(Page::Mood(p[5..].to_owned())),
             Ok(p) if p.starts_with("artist:") => app.go(Page::Artist(p[7..].to_owned())),
@@ -1720,9 +1728,9 @@ impl App {
         } else if let Some(f) = dev_var("YTM_IMPORT_SETTINGS").filter(|_| !restarted) {
             *app.settings_file.lock().unwrap() = Some(settings_file::Picked::Import(settings_file::read(f.as_ref())));
         }
-        // Dev hook: YTM_PROXY_INPUT=<address> opens Settings › Network on Custom with it typed in.
+        // Dev hook: YTM_PROXY_INPUT=<address> opens Settings › General on Custom with it typed in.
         if let Some(v) = dev_var("YTM_PROXY_INPUT") {
-            app.settings_tab = pages::SettingsTab::Advanced;
+            app.settings_tab = pages::SettingsTab::General;
             app.settings_page = true;
             app.proxy_mode = crate::proxy::Setting::Custom(String::new());
             app.proxy_url = v.to_owned();
@@ -1738,7 +1746,6 @@ impl App {
             Ok("art") => app.np_tab = NpTab::Art,
             _ => {}
         }
-        app.jam.name = get("jam_name").unwrap_or_default();
         // Last launch's name, picture and playlists, so they show at once; the account
         // menu and the library replace them when they arrive.
         if app.logged_in
@@ -1770,7 +1777,6 @@ impl App {
         if std::env::var_os("YTM_QUEUE").is_some() {
             app.queue_open = true;
         }
-        jam::dev_hooks(&mut app);
         app.audio.set_normalize(app.normalize);
         app.set_gapless();
         app.audio.set_spectrum(false);
@@ -2183,7 +2189,23 @@ impl App {
         push_recent_search(&mut self.recent_searches, &mut self.dismissed_recent, query);
     }
 
-    pub(super) fn merge_empty_suggestions(&self, server_terms: &[crate::ytm::Suggestion]) -> Vec<crate::ytm::Suggestion> {
+    pub(super) fn merge_empty_suggestions(&mut self, server_terms: &[crate::ytm::Suggestion]) -> Vec<crate::ytm::Suggestion> {
+        // Archive server-returned history items locally up to 50 entries so older searches backfill
+        // smoothly whenever the user removes one of the 10 visible items.
+        for s in server_terms {
+            if s.forget.is_none() || self.recent_searches.len() >= MAX_RECENT_SEARCH_STORED {
+                continue;
+            }
+            let q = s.text.trim();
+            let lower = q.to_lowercase();
+            if lower.is_empty()
+                || self.dismissed_recent.contains(&lower)
+                || self.recent_searches.iter().any(|r| r.trim().to_lowercase() == lower)
+            {
+                continue;
+            }
+            self.recent_searches.push(q.to_owned());
+        }
         build_empty_suggestions(&self.recent_searches, &self.dismissed_recent, server_terms)
     }
 
@@ -2740,7 +2762,7 @@ impl eframe::App for App {
         }
         if let Some(m) = &mut self.media {
             // Play and pause from the OS skip the frame while they'd do what `toggle` does.
-            m.set_direct(self.queue.index.is_some() && self.resume_at.is_none() && !self.jam.guest());
+            m.set_direct(self.queue.index.is_some() && self.resume_at.is_none());
             // Not for a song shown without loading, while the last one may still be stopping.
             if self.resume_at.is_none() {
                 m.sync_length(self.audio.status.stream_duration(self.generation));
@@ -2795,10 +2817,8 @@ impl eframe::App for App {
         if std::mem::take(&mut self.resume_on_open_pending) {
             self.resume_on_open();
         }
-        jam::tick(self);
         self.poll_offline_play();
         self.seek_wheel_rest(ctx, now);
-        jam::dev_script(self, ctx, now);
         self.dev_skip(ctx, now);
         if self.page_changed < 0.0 {
             self.page_changed = now;
@@ -2837,6 +2857,15 @@ impl eframe::App for App {
                 }
             }
         }
+        if let Some(since) = self.pending_mini_after_fs {
+            let still_fs = self.fullscreen || ctx.input(|i| i.viewport().fullscreen == Some(true));
+            if (!still_fs && now - since >= 0.18) || now - since >= 1.25 {
+                self.pending_mini_after_fs = None;
+                self.set_mini(ctx, true, now);
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(32));
+            }
+        }
         if let Some(on) = self.mini.take_request() {
             self.set_mini(ctx, on, now);
         }
@@ -2848,12 +2877,7 @@ impl eframe::App for App {
         self.mini.tick(ctx, now, self.fullscreen);
         if self.pending_video_fullscreen && !self.mini.active() && !self.mini.switching() {
             self.pending_video_fullscreen = false;
-            if self.shown_video().is_some() {
-                self.np_open = true;
-                self.set_video_fullscreen(ctx, true);
-            } else {
-                self.set_fullscreen(ctx, true);
-            }
+            self.np_open = true;
         }
         self.mini.snap_after_swipe(ctx, frame, now);
         #[cfg(target_os = "macos")]
@@ -3309,19 +3333,35 @@ impl eframe::App for App {
                 shell::macos_sidebar_button(self, ui, r);
             }
         }
-        if let Some(r) = floating_slot {
-            let mut builder = egui::UiBuilder::new().max_rect(r);
+        if !self.np_open || self.current().is_none() {
+            self.chill_night = false;
+        }
+        let chill_t = theme::anim_spring_tier(
+            &ctx,
+            "chill-night",
+            if self.chill_night && self.np_open && self.current().is_some() { 1.0 } else { 0.0 },
+            theme::SpringTier::Stage,
+        )
+        .clamp(0.0, 1.0);
+        if let Some(r) = floating_slot
+            && chill_t < 0.995
+        {
+            let shifted = r.translate(egui::vec2(0.0, chill_t * 36.0));
+            let mut builder = egui::UiBuilder::new().max_rect(shifted);
             if let Some(layer) = over_np {
                 builder = builder.layer_id(layer);
-                bar_layer_state(&ctx, layer, shell::floating_rect(self.look(), r));
+                bar_layer_state(&ctx, layer, shell::floating_rect(self.look(), shifted));
             }
             let mut bar = ui.new_child(builder);
             bar.set_clip_rect(screen);
+            if chill_t > 0.005 {
+                bar.multiply_opacity((1.0 - chill_t).clamp(0.0, 1.0));
+            }
             let pages = theme::set_mode(&ctx, bar_light);
             if bar_light != light {
                 bar.style_mut().visuals = ctx.global_style().visuals.clone();
             }
-            shell::floating_bar(self, &mut bar, r, now);
+            shell::floating_bar(self, &mut bar, shifted, now);
             theme::set_mode(&ctx, pages);
         }
         // Settings, over the pages; the player bar below it stays in reach. Now playing
@@ -3439,7 +3479,6 @@ impl eframe::App for App {
         storage.set_string("autoplay", b(self.autoplay));
         storage.set_string("smart_shuffle", b(self.smart_shuffle));
         storage.set_string("shuffle_unplayed_albums", b(self.shuffle_unplayed_albums));
-        storage.set_string("jam_name", self.jam.name.clone());
         let cache = self.logged_in.then(|| AccountCache {
             name: self.account_name.clone(),
             avatar: self.account_avatar.clone(),
@@ -3773,11 +3812,11 @@ struct Session {
     list: Option<queue::QueueList>,
 }
 
-/// When the sleep timer pauses: at a moment (the audio thread pauses then, see
-/// `AudioCmd::SleepAt`), or once the song playing ends, holding the next one at its start.
+/// When the sleep timer pauses: at a moment (with original `total` duration for the circular
+/// countdown ring beside the toolbar), or once the song playing ends, holding the next one at its start.
 #[derive(Clone, Copy, PartialEq)]
 enum Sleep {
-    At(std::time::Instant),
+    At { until: std::time::Instant, total: Duration },
     SongEnd,
 }
 
@@ -4981,13 +5020,13 @@ fn push_recent_search(recent: &mut Vec<String>, dismissed: &mut HashSet<String>,
     dismissed.remove(&lower);
     recent.retain(|s| s.trim().to_lowercase() != lower);
     recent.insert(0, q.to_owned());
-    recent.truncate(MAX_RECENT_SEARCHES);
+    recent.truncate(MAX_RECENT_SEARCH_STORED);
 }
 
 fn build_empty_suggestions(recent: &[String], dismissed: &HashSet<String>, server_terms: &[crate::ytm::Suggestion]) -> Vec<crate::ytm::Suggestion> {
-    let mut out: Vec<crate::ytm::Suggestion> = Vec::with_capacity(MAX_RECENT_SEARCHES);
+    let mut out: Vec<crate::ytm::Suggestion> = Vec::with_capacity(recent.len().min(MAX_RECENT_SEARCH_STORED));
     for q in recent {
-        if out.len() >= MAX_RECENT_SEARCHES {
+        if out.len() >= MAX_RECENT_SEARCH_STORED {
             break;
         }
         let lower = q.trim().to_lowercase();
@@ -5002,7 +5041,7 @@ fn build_empty_suggestions(recent: &[String], dismissed: &HashSet<String>, serve
         out.push(crate::ytm::Suggestion { text: q.clone(), forget: Some(tok) });
     }
     for s in server_terms {
-        if out.len() >= MAX_RECENT_SEARCHES {
+        if out.len() >= MAX_RECENT_SEARCH_STORED {
             break;
         }
         if s.forget.is_none() {
@@ -5031,39 +5070,46 @@ mod recent_search_tests {
     use super::*;
 
     #[test]
-    fn keeps_five_most_recent_searches_and_removes_individually() {
+    fn stores_fifty_recent_searches_displays_ten_and_backfills_on_delete() {
         let mut recent = Vec::new();
         let mut dismissed = HashSet::new();
-        for q in ["one", "two", "three", "four", "five", "six"] {
-            push_recent_search(&mut recent, &mut dismissed, q);
+        for i in 1..=55 {
+            push_recent_search(&mut recent, &mut dismissed, &format!("query-{i}"));
         }
-        assert_eq!(recent, vec!["six", "five", "four", "three", "two"]);
+        // Keeps the 50 most recent queries (query-55 down to query-6).
+        assert_eq!(recent.len(), 50);
+        assert_eq!(recent[0], "query-55");
+        assert_eq!(recent[49], "query-6");
 
-        // Re-searching moves the term to the front without duplicating it.
-        push_recent_search(&mut recent, &mut dismissed, "Three");
-        assert_eq!(recent, vec!["Three", "six", "five", "four", "two"]);
+        // Re-searching an older item moves it to the front without duplicating it.
+        push_recent_search(&mut recent, &mut dismissed, "Query-40");
+        assert_eq!(recent.len(), 50);
+        assert_eq!(recent[0], "Query-40");
 
-        let merged = build_empty_suggestions(
+        // Dropdown exposes all stored recent items (up to 50) in a scrollable 10-row viewport.
+        let shown = build_empty_suggestions(
             &recent,
             &dismissed,
-            &[crate::ytm::Suggestion { text: "six".into(), forget: Some("srv-six".into()) }],
+            &[crate::ytm::Suggestion { text: "query-55".into(), forget: Some("srv-55".into()) }],
         );
-        assert_eq!(merged.len(), 5);
-        assert_eq!(merged[0].forget.as_deref(), Some("local:Three"));
-        assert_eq!(merged[1].forget.as_deref(), Some("srv-six"));
+        assert_eq!(shown.len(), 50);
+        assert_eq!(shown[0].text, "Query-40");
+        assert_eq!(shown[1].forget.as_deref(), Some("srv-55"));
+        assert_eq!(shown[9].text, "query-47");
 
-        // Removing a server-backed search deletes locally and returns the server token.
-        assert_eq!(delete_recent_search(&mut recent, &mut dismissed, "six", "srv-six").as_deref(), Some("srv-six"));
-        assert_eq!(recent, vec!["Three", "five", "four", "two"]);
-        assert!(delete_recent_search(&mut recent, &mut dismissed, "four", "local:four").is_none());
-        assert_eq!(recent, vec!["Three", "five", "two"]);
+        // Deleting two items removes them and shifts #11 and #12 ("query-46", "query-45") into slots #9-#10.
+        assert_eq!(delete_recent_search(&mut recent, &mut dismissed, "query-55", "srv-55").as_deref(), Some("srv-55"));
+        assert!(delete_recent_search(&mut recent, &mut dismissed, "query-50", "local:query-50").is_none());
+        assert_eq!(recent.len(), 48);
 
-        // Dismissed term doesn't come back from stale server terms until re-searched.
-        let after = build_empty_suggestions(
+        let backfilled = build_empty_suggestions(
             &recent,
             &dismissed,
-            &[crate::ytm::Suggestion { text: "six".into(), forget: Some("srv-six".into()) }],
+            &[crate::ytm::Suggestion { text: "query-55".into(), forget: Some("srv-55".into()) }],
         );
-        assert!(!after.iter().any(|s| s.text == "six"));
+        assert_eq!(backfilled.len(), 48);
+        assert!(!backfilled.iter().any(|s| s.text == "query-55" || s.text == "query-50"));
+        assert_eq!(backfilled[8].text, "query-46");
+        assert_eq!(backfilled[9].text, "query-45");
     }
 }

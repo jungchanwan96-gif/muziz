@@ -30,7 +30,6 @@ impl App {
             start_ms,
             end_ms: (dur > 0).then_some(start_ms + dur),
             paused: !self.playing() || self.buffering,
-            jam: self.jam.code().map(crate::jam::share_link),
         })
     }
 

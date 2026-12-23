@@ -129,10 +129,14 @@ pub mod solar {
     const AI_SOUND: &str = include_str!("../../assets/icons/solar/ai_sound.svg");
     const SLIDERS_H: &str = include_str!("../../assets/icons/solar/sliders_h.svg");
     const VIDEOS: &str = include_str!("../../assets/icons/solar/videos.svg");
+    #[allow(dead_code)]
     const SHIELD: &str = include_str!("../../assets/icons/solar/shield.svg");
+    #[allow(dead_code)]
     const ADVANCED: &str = include_str!("../../assets/icons/solar/advanced.svg");
     const ABOUT: &str = include_str!("../../assets/icons/solar/about.svg");
     const PENCIL: &str = include_str!("../../assets/icons/solar/pencil.svg");
+    const CHILL_NIGHT: &str = include_str!("../../assets/icons/solar/chill_night.svg");
+    const SPEED: &str = include_str!("../../assets/icons/solar/speed.svg");
 
     pub fn paint_appearance(ui: &Ui, c: Pos2, sz: f32, col: Color32) {
         paint_cached_24(ui, c, sz * 1.12, col, "solar-appearance", APPEARANCE);
@@ -153,9 +157,11 @@ pub mod solar {
     pub fn paint_videos(ui: &Ui, c: Pos2, sz: f32, col: Color32) {
         paint_cached_24(ui, c, sz * 1.12, col, "solar-videos", VIDEOS);
     }
+    #[allow(dead_code)]
     pub fn paint_shield(ui: &Ui, c: Pos2, sz: f32, col: Color32) {
         paint_cached_24(ui, c, sz * 1.12, col, "solar-shield", SHIELD);
     }
+    #[allow(dead_code)]
     pub fn paint_advanced(ui: &Ui, c: Pos2, sz: f32, col: Color32) {
         paint_cached_24(ui, c, sz * 1.12, col, "solar-advanced", ADVANCED);
     }
@@ -164,6 +170,14 @@ pub mod solar {
     }
     pub fn paint_pencil(ui: &Ui, c: Pos2, sz: f32, col: Color32) {
         paint_cached_24(ui, c, sz * 1.10, col, "solar-pencil", PENCIL);
+    }
+    /// Chill Night moon & stars icon from Figma `4229:7959` (`24x24` viewBox).
+    pub fn paint_chill_night(ui: &Ui, c: Pos2, sz: f32, col: Color32) {
+        paint_cached_24(ui, c, sz * 1.08, col, "solar-chill-night", CHILL_NIGHT);
+    }
+    /// Playback speed gauge icon from Figma `4198:3172` (`24x24` viewBox).
+    pub fn paint_speed(ui: &Ui, c: Pos2, sz: f32, col: Color32) {
+        paint_cached_24(ui, c, sz * 1.08, col, "solar-speed", SPEED);
     }
     pub fn paint_play_on(painter: &egui::Painter, ctx: &egui::Context, c: Pos2, sz: f32, col: Color32) {
         paint_cached_24_on(painter, ctx, c, sz, col, "solar-play", PLAY);
@@ -727,7 +741,7 @@ mod tests {
         const WM_SVG: &str = include_str!("../../assets/muziz-watermark.svg");
         let els = parse_svg_elements(WM_SVG);
         assert!(!els.is_empty(), "MY MUZIZ watermark SVG should parse at least 1 union path");
-        let alpha = rasterize_svg_alpha_rect(&els, 1096.5, 374.29, 220, 75);
+        let alpha = rasterize_svg_alpha_rect(&els, 1137.0, 374.92, 228, 75);
         let solid = alpha.iter().filter(|&&a| a > 0.5).count();
         assert!(solid > 2000, "MY MUZIZ watermark should fill generous vector area ({solid})");
     }

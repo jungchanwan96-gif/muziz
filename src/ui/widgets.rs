@@ -419,7 +419,7 @@ pub fn marquee_text(
     let badge_w = if explicit { badge_gap + badge_side } else { 0.0 };
     let total_w = g.size().x + badge_w;
     let approx_area = Rect::from_min_size(pos, vec2(max_w, g.size().y.max(badge_side)));
-    if total_w <= max_w || theme::anim_off() || !ui.input(|i| i.focused) || !ui.is_rect_visible(approx_area) {
+    if total_w <= max_w || theme::anim_off() || !ui.is_rect_visible(approx_area) {
         return title_at_elided(ui, pos, text, explicit, font, color, max_w);
     }
 
@@ -584,8 +584,22 @@ pub fn song_name(title: &str, explicit: bool) -> std::borrow::Cow<'_, str> {
     if explicit { crate::tr!("player-song-explicit", title = title).into() } else { title.into() }
 }
 
+/// Navigate to an artist's page (`Page::Artist(id)`), or fall back to searching by artist
+/// name if no browse ID is available. When triggered from Mini View (`from_mini`), exits
+/// Mini View first so the artist page opens immediately in the full window.
+pub fn push_artist_open(acts: &mut Vec<Action>, artist: &Link, from_mini: bool) {
+    if from_mini {
+        acts.push(Action::Mini(false));
+    }
+    if let Some(id) = &artist.id {
+        acts.push(Action::Open(Target::Artist(id.clone())));
+    } else if !artist.name.trim().is_empty() {
+        acts.push(Action::Go(super::Page::Search(artist.name.trim().to_owned())));
+    }
+}
+
 /// Single-line text whose artist names are links: underlined on hover, and a click
-/// opens the artist's page. Names without a channel id stay plain text.
+/// opens the artist's page (falling back to artist search when a track lacks a channel id).
 #[allow(clippy::too_many_arguments)]
 pub fn linked_text(
     ui: &Ui,
@@ -597,6 +611,21 @@ pub fn linked_text(
     width: f32,
     acts: &mut Vec<Action>,
 ) -> Rect {
+    linked_text_opts(ui, pos, text, links, font, color, width, false, acts)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn linked_text_opts(
+    ui: &Ui,
+    pos: Pos2,
+    text: &str,
+    links: &[Link],
+    font: egui::FontId,
+    color: Color32,
+    width: f32,
+    from_mini: bool,
+    acts: &mut Vec<Action>,
+) -> Rect {
     let g = galley(ui, text, font, color, width);
     let rect = Rect::from_min_size(pos, g.size());
     // Names are found in the text as shown: right-to-left text is reordered, its names
@@ -605,6 +634,9 @@ pub fn linked_text(
     let rtl = crate::bidi::has_rtl(text);
     let mut search_from = 0;
     for (i, l) in links.iter().enumerate() {
+        if l.name.trim().is_empty() {
+            continue;
+        }
         let name = crate::bidi::visual(&l.name);
         let from = if rtl { 0 } else { search_from };
         let Some(off) = shown[from..].find(name.as_ref()) else { continue };
@@ -612,7 +644,6 @@ pub fn linked_text(
         let end = start + name.len();
         // A shorter linked name can also occur inside a preceding unlinked name.
         search_from = end;
-        let Some(id) = &l.id else { continue };
         let c0 = shown[..start].chars().count();
         let c1 = shown[..end].chars().count();
         let x0 = g.pos_from_cursor(egui::text::CCursor::new(c0)).min.x;
@@ -622,12 +653,15 @@ pub fn linked_text(
         }
         let r = Rect::from_min_max(pos2(pos.x + x0, rect.top()), pos2(pos.x + x1, rect.bottom()));
         let resp = ui.interact(r, ui.scope_id().with(("artist-link", text, i, pos.x as i32, pos.y as i32)), Sense::click());
+        if from_mini && resp.is_pointer_button_down_on() {
+            super::titlebar::block_mini_drag(ui.ctx());
+        }
         let resp = named(resp, &l.name).on_hover_cursor(egui::CursorIcon::PointingHand);
         if resp.hovered() {
             ui.painter().hline(r.x_range(), r.bottom() - 1.0, egui::Stroke::new(1.0, color));
         }
         if resp.clicked() {
-            acts.push(Action::Open(Target::Artist(id.clone())));
+            push_artist_open(acts, l, from_mini);
         }
     }
     ui.painter().galley(pos, g.clone(), color);
@@ -635,6 +669,79 @@ pub fn linked_text(
         tip_if_elided(ui, rect, &g, text);
     }
     rect
+}
+
+/// Auto-scrolling marquee text for artist bylines where every artist remains clickable to open
+/// their Artist page (both when short and when smoothly gliding across `max_w`).
+#[allow(clippy::too_many_arguments)]
+pub fn marquee_linked_text(
+    ui: &Ui,
+    pos: Pos2,
+    text: &str,
+    links: &[Link],
+    font: egui::FontId,
+    color: Color32,
+    max_w: f32,
+    salt: &str,
+    now: f64,
+    from_mini: bool,
+    acts: &mut Vec<Action>,
+) -> (Rect, bool) {
+    if text.is_empty() || max_w <= 12.0 {
+        return (Rect::from_min_size(pos, Vec2::ZERO), false);
+    }
+    let g = if crate::bidi::has_rtl(text) {
+        ui.fonts_mut(|f| f.layout_job(crate::bidi::job_based(text, font.clone(), color, None)))
+    } else {
+        ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color)
+    };
+    let approx_area = Rect::from_min_size(pos, vec2(max_w, g.size().y));
+    if g.size().x <= max_w || theme::anim_off() || !ui.is_rect_visible(approx_area) {
+        let r = linked_text_opts(ui, pos, text, links, font, color, max_w, from_mini, acts);
+        return (r, g.size().x > max_w);
+    }
+    let (area, overflowed) = marquee_text(ui, pos, text, false, font, color, max_w, salt, now);
+    if !links.is_empty() {
+        let resp = ui.interact(area, ui.scope_id().with(("marquee-artist", salt, text)), Sense::click());
+        if from_mini && resp.is_pointer_button_down_on() {
+            super::titlebar::block_mini_drag(ui.ctx());
+        }
+        let resp = named(resp, text).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if resp.hovered() {
+            ui.painter().hline(area.x_range(), area.bottom() - 1.0, egui::Stroke::new(1.0, color.gamma_multiply(0.75)));
+        }
+        if resp.clicked() {
+            // Pick the specific artist under the cursor at the current marquee phase when possible,
+            // falling back cleanly to the primary (first) artist.
+            let picked = resp.interact_pointer_pos().and_then(|pt| {
+                let id = egui::Id::unique(("marquee-start", salt, text, false));
+                let start = ui.ctx().data(|d| d.get_temp::<f64>(id)).unwrap_or(now);
+                let cycle = g.size().x + 42.0;
+                let (shift, _) = marquee_shift((now - start).max(0.0), cycle, 1.6, 32.0, 0.45);
+                let local_x = (pt.x - area.left() + shift).rem_euclid(cycle);
+                let shown = &g.job.text;
+                let mut from = 0;
+                for l in links {
+                    let name = crate::bidi::visual(&l.name);
+                    if let Some(off) = shown[from..].find(name.as_ref()) {
+                        let s = from + off;
+                        let e = s + name.len();
+                        from = e;
+                        let x0 = g.pos_from_cursor(egui::text::CCursor::new(shown[..s].chars().count())).min.x;
+                        let x1 = g.pos_from_cursor(egui::text::CCursor::new(shown[..e].chars().count())).min.x;
+                        if local_x >= x0 - 4.0 && local_x <= x1 + 4.0 {
+                            return Some(l);
+                        }
+                    }
+                }
+                None
+            }).or_else(|| links.first());
+            if let Some(artist) = picked {
+                push_artist_open(acts, artist, from_mini);
+            }
+        }
+    }
+    (area, overflowed)
 }
 
 pub fn icon_at(ui: &Ui, center: Pos2, glyph: char, size: f32, color: Color32) {
@@ -1160,15 +1267,69 @@ pub fn paint_cover(ui: &Ui, rect: Rect, thumbs: &[Thumb], radius: f32, zoom: f32
     cover_shown(ui, rect, thumbs, radius, zoom);
 }
 
+/// Compute an aspect-preserving `object-fit: cover` UV crop from the actual loaded GPU
+/// texture dimensions (`tex_size`) to `dest_size`, trimming YouTube 4:3 `ytimg.com`
+/// letterbox bars first so thumbnails never stretch, squash, or show black bars.
+pub(super) fn cover_fit_uv(tex_size: Vec2, dest_size: Vec2, url: &str, zoom: f32) -> Rect {
+    if tex_size.x <= 1.0 || tex_size.y <= 1.0 || dest_size.x <= 1.0 || dest_size.y <= 1.0 {
+        return Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    }
+    let tex_ratio = tex_size.x / tex_size.y;
+    // YouTube 4:3 thumbnails (`hqdefault.jpg` 480x360, `sddefault.jpg` 640x480) bake a 16:9
+    // picture into the middle 75% vertically with black letterbox bars top & bottom.
+    let (u0, v0, u1, v1) = if url.contains("ytimg.com") && (1.25..=1.42).contains(&tex_ratio) {
+        (0.0_f32, 0.125_f32, 1.0_f32, 0.875_f32)
+    } else {
+        (0.0, 0.0, 1.0, 1.0)
+    };
+    let mut uv = Rect::from_min_max(pos2(u0, v0), pos2(u1, v1));
+    let content_aspect = (uv.width() * tex_size.x) / (uv.height() * tex_size.y);
+    let dest_aspect = dest_size.x / dest_size.y;
+    if content_aspect > dest_aspect * 1.005 {
+        let keep_w = uv.width() * (dest_aspect / content_aspect);
+        uv = Rect::from_center_size(uv.center(), vec2(keep_w, uv.height()));
+    } else if content_aspect < dest_aspect * 0.995 {
+        let keep_h = uv.height() * (content_aspect / dest_aspect);
+        uv = Rect::from_center_size(uv.center(), vec2(uv.width(), keep_h));
+    }
+    let z = zoom.max(1.0);
+    if z > 1.001 {
+        uv = Rect::from_center_size(uv.center(), uv.size() / z);
+    }
+    uv
+}
+
+/// Reconcile a metadata-derived UV crop with the actual loaded GPU texture size: if the
+/// metadata UV would distort the aspect ratio (e.g. missing/wrong JSON width/height on a
+/// 16:9 or 4:3 thumbnail) or leave YouTube letterbox bars, replace it with an exact cover crop
+/// while preserving any caller zoom.
+pub(super) fn reconcile_cover_uv(uv: Rect, tex_size: Vec2, dest_size: Vec2, url: &str) -> Rect {
+    if tex_size.x <= 1.0 || tex_size.y <= 1.0 || dest_size.x <= 1.0 || dest_size.y <= 1.0 {
+        return uv;
+    }
+    let tex_ratio = tex_size.x / tex_size.y;
+    let letterboxed_yt = url.contains("ytimg.com") && (1.25..=1.42).contains(&tex_ratio) && uv.top() < 0.05 && uv.bottom() > 0.95;
+    let sampled_w = (uv.width() * tex_size.x).max(1e-3);
+    let sampled_h = (uv.height() * tex_size.y).max(1e-3);
+    let sampled_aspect = sampled_w / sampled_h;
+    let dest_aspect = dest_size.x / dest_size.y;
+    let distorted = (sampled_aspect / dest_aspect - 1.0).abs() > 0.03;
+    if !distorted && !letterboxed_yt {
+        return uv;
+    }
+    let zoom = (1.0 / uv.width().max(uv.height()).max(0.05)).clamp(1.0, 4.0);
+    cover_fit_uv(tex_size, dest_size, url, zoom)
+}
+
 /// Resolve the loaded GPU texture handle and square crop UVs for `thumbs` at `px` logical pixels.
 pub(super) fn cover_texture(ui: &Ui, thumbs: &[Thumb], px: u32) -> Option<(egui::TextureId, Rect)> {
     let px = fetch_px(px);
     let t = pick_thumb(thumbs, px.min(544))?;
     let url = steady_url(ui.ctx(), &t.url, px);
-    let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url).load_for_size(ui.ctx(), Vec2::splat(px as f32)) else {
+    let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url.as_str()).load_for_size(ui.ctx(), Vec2::splat(px as f32)) else {
         return None;
     };
-    Some((texture.id, t.square_uv()))
+    Some((texture.id, cover_fit_uv(texture.size, Vec2::splat(1.0), &url, 1.0)))
 }
 
 /// The album cover tilted toward `tilt`, with `radius` corners. The flat cover is cut into
@@ -1736,7 +1897,7 @@ fn paint_preview_cover_projected(
         ui.painter().rect_filled(r, radius * scale, theme::glass_panel(0.08 * (tint.a() as f32 / 255.0)));
         return;
     };
-    paint_projected_texture(ui, rect, radius, texture.id, thumb.square_uv(), offset, roll, tilt, scale, persp, tint);
+    paint_projected_texture(ui, rect, radius, texture.id, cover_fit_uv(texture.size, rect.size(), &url, 1.0), offset, roll, tilt, scale, persp, tint);
 }
 
 /// Paint any square or widescreen (`wide = true`) poster with interactive 3D hover tilt, cursor
@@ -1818,14 +1979,6 @@ pub fn paint_interactive_poster_opts(
 
     let ppp = ui.ctx().pixels_per_point();
     let zoom = zoom.max(1.0);
-    let zoom_uv = |mut uv: Rect| {
-        if zoom > 1.0 {
-            let c = uv.center();
-            let h = uv.size() / (2.0 * zoom);
-            uv = Rect::from_center_size(c, h * 2.0);
-        }
-        uv
-    };
 
     let ready_tex = if wide {
         let w_px = fetch_px((rect.width() * ppp) as u32);
@@ -1835,13 +1988,13 @@ pub fn paint_interactive_poster_opts(
                 && let Some(big) = crate::model::ytimg_max(&t.url)
                 && let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(big.as_str()).load_for_size(ui.ctx(), rect.size())
             {
-                return Some((texture.id, zoom_uv(Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)))));
+                return Some((texture.id, cover_fit_uv(texture.size, rect.size(), &big, zoom)));
             }
             let url = steady_wide_url(ui.ctx(), &t.url, w_px, h_px);
             let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url.as_str()).load_for_size(ui.ctx(), rect.size()) else {
                 return None;
             };
-            Some((texture.id, zoom_uv(t.wide_uv())))
+            Some((texture.id, cover_fit_uv(texture.size, rect.size(), &url, zoom)))
         })
     } else {
         let px = fetch_px((rect.width() * ppp) as u32);
@@ -1850,14 +2003,13 @@ pub fn paint_interactive_poster_opts(
                 && let Some(big) = crate::model::ytimg_max(&t.url)
                 && let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(big.as_str()).load_for_size(ui.ctx(), rect.size())
             {
-                let wide_sq = Thumb { url: String::new(), width: 1280, height: 720 }.square_uv();
-                return Some((texture.id, zoom_uv(wide_sq)));
+                return Some((texture.id, cover_fit_uv(texture.size, rect.size(), &big, zoom)));
             }
             let url = steady_url(ui.ctx(), &t.url, px);
             let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url.as_str()).load_for_size(ui.ctx(), rect.size()) else {
                 return None;
             };
-            Some((texture.id, zoom_uv(t.square_uv())))
+            Some((texture.id, cover_fit_uv(texture.size, rect.size(), &url, zoom)))
         })
     };
 
@@ -2204,15 +2356,14 @@ pub fn paint_cover_feathered_flip(
     };
     let mut drawn_tex: Option<(egui::TextureId, Rect)> = None;
     let url = steady_url(ui.ctx(), &t.url, px);
-    if let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url).load_for_size(ui.ctx(), rect.size()) {
-        drawn_tex = Some((texture.id, t.square_uv()));
+    if let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url.as_str()).load_for_size(ui.ctx(), rect.size()) {
+        drawn_tex = Some((texture.id, cover_fit_uv(texture.size, rect.size(), &url, 1.0)));
     }
     if px > t.height
         && let Some(big) = crate::model::ytimg_max(&t.url)
         && let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(&big).load_for_size(ui.ctx(), rect.size())
     {
-        let wide = Thumb { url: String::new(), width: 1280, height: 720 }.square_uv();
-        drawn_tex = Some((texture.id, wide));
+        drawn_tex = Some((texture.id, cover_fit_uv(texture.size, rect.size(), &big, 1.0)));
     }
     let Some((tex_id, uv)) = drawn_tex else {
         paint_rounded_feathered_quad_tilted(ui.painter(), None, rect, Rect::ZERO, 0.20, 0.28, 1.0, theme::glass_panel(0.08).gamma_multiply(flip_tint.a() as f32 / 255.0), tilt, scale);
@@ -2291,8 +2442,8 @@ pub fn paint_disc(ui: &Ui, center: Pos2, r: f32, thumbs: &[Thumb], angle: f32, t
     let Some(t) = pick_thumb(thumbs, px.min(544)) else { return };
     let url = steady_url(ui.ctx(), &t.url, px);
     // While it loads, the loader wakes the UI once it's ready.
-    let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url).load_for_size(ui.ctx(), Vec2::splat(r * 2.0)) else { return };
-    let uv = t.square_uv();
+    let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url.as_str()).load_for_size(ui.ctx(), Vec2::splat(r * 2.0)) else { return };
+    let uv = cover_fit_uv(texture.size, Vec2::splat(1.0), &url, 1.0);
     let (uc, uh) = (uv.center(), uv.width() / 2.0);
     let mut mesh = egui::Mesh::with_texture(texture.id);
     mesh.vertices.push(egui::epaint::Vertex { pos: center, uv: uc, color: tint });
@@ -2660,9 +2811,14 @@ fn popup_extras(ctx: &egui::Context, id: egui::Id) {
 }
 
 /// Elevated Tier-3 popover frame harmonized with the active track's poster theme and obeying
-/// the Perfect Corner rule (`Outer Radius = Inner Radius + Padding`).
+/// the Perfect Corner rule (`Outer Radius = Inner Radius + Padding`). Uses unified frosted
+/// glass outside Settings so EQ, AI Sound, and menus share one consistent smoked-glass look.
 pub fn popover_panel_frame(ctx: &egui::Context, pad: i8, inner_radius: f32) -> egui::Frame {
-    let (fill, border, shadow) = theme::tier3_surface(ctx);
+    let (fill, border, shadow) = if super::pages::in_settings_ui() {
+        theme::tier3_surface(ctx)
+    } else {
+        theme::frosted_popup_surface(ctx)
+    };
     let outer = theme::concentric_radius(inner_radius, f32::from(pad)).round().clamp(4.0, 32.0) as u8;
     egui::Frame::new()
         .fill(fill)
@@ -2683,11 +2839,12 @@ fn settings_menu_frame(ctx: &egui::Context) -> egui::Frame {
 }
 
 /// Elevated Tier-3 panel popup (e.g. Equalizer & AI Sound) with exact Perfect Corner geometry,
-/// Sheet-tier spring pop originating from the trigger anchor, and zero frosted bleed-through.
+/// Sheet-tier spring pop originating from the trigger anchor, and unified frosted glass blur.
 pub fn panel_popup<'a>(resp: &Response, pad: i8, inner_radius: f32) -> egui::Popup<'a> {
     let id = egui::Popup::default_response_id(resp);
     let open = egui::Popup::is_id_open(&resp.ctx, id);
     let spring_id = id.with("panel-pop");
+    let outer = theme::concentric_radius(inner_radius, f32::from(pad)).round().clamp(4.0, 32.0);
     if !open {
         resp.ctx.data_mut(|d| d.remove::<f64>(id.with("opened")));
         theme::reset_spring(&resp.ctx, spring_id);
@@ -2699,11 +2856,37 @@ pub fn panel_popup<'a>(resp: &Response, pad: i8, inner_radius: f32) -> egui::Pop
             let anchor = pos2(resp.rect.center().x.clamp(rect.left(), rect.right()), rect.bottom()).to_vec2();
             let layer = egui::LayerId::new(egui::Order::Foreground, id);
             resp.ctx.set_transform_layer(layer, egui::emath::TSTransform::from_translation(anchor) * egui::emath::TSTransform::from_scaling(scale) * egui::emath::TSTransform::from_translation(-anchor));
+            let settings_ui = super::pages::in_settings_ui();
+            if !settings_ui
+                && !theme::light()
+                && let Some(glass) = crate::preset::active().app.glass.menu
+            {
+                crate::shader::frost(
+                    &resp.ctx.layer_painter(layer),
+                    rect,
+                    crate::shader::Frost { look: glass, radius: outer, opacity: 1.0, fade: 0.0 },
+                );
+            }
         }
     }
     egui::Popup::menu(resp)
         .gap(8.0)
         .frame(popover_panel_frame(&resp.ctx, pad, inner_radius))
+}
+
+/// Unified frosted-glass nested submenu (Sleep Timer, Spatial Audio, Lyrics Source, etc.)
+/// matching the exact blur radius, smoked tint, and 1px rim of top-level popups.
+pub fn submenu_popup(ui: &mut Ui, resp: &Response, contents: impl FnOnce(&mut Ui)) {
+    let sub_id = egui::containers::menu::SubMenu::id_from_widget_id(resp.id);
+    popup_extras(ui.ctx(), sub_id);
+    let prev_fill = ui.visuals().window_fill;
+    let prev_stroke = ui.visuals().window_stroke;
+    let (fill, border, _) = theme::frosted_popup_surface(ui.ctx());
+    ui.visuals_mut().window_fill = fill;
+    ui.visuals_mut().window_stroke = egui::Stroke::new(1.0, border);
+    egui::containers::menu::SubMenu::new().show(ui, resp, contents);
+    ui.visuals_mut().window_fill = prev_fill;
+    ui.visuals_mut().window_stroke = prev_stroke;
 }
 
 /// Frost behind an open dialog, and the line along its bottom if the theme has only that.
@@ -3053,7 +3236,7 @@ pub fn song_actions_rest(ui: &mut Ui, t: &Track, album: Option<&str>, queued: Op
         && menu_action(ui, Some(icon::USER), crate::tr!("player-go-to-artist")) {
             acts.push(Action::Open(Target::Artist(id.to_owned())));
         }
-    if crate::jam::is_video_id(&t.id) && menu_action(ui, Some(icon::MUSIC), crate::tr!("ui-song-info")) {
+    if crate::model::is_video_id(&t.id) && menu_action(ui, Some(icon::MUSIC), crate::tr!("ui-song-info")) {
         acts.push(Action::SongInfo(t.clone()));
     }
     if crate::ytm::upload_entity(&t.id).is_some() {
@@ -4351,6 +4534,7 @@ fn remote_shown(ui: &Ui, url: &str, rect: Rect, radius: f32, uv: Rect, tint: Col
             if a < 1.0 {
                 ctx.request_repaint();
             }
+            let uv = reconcile_cover_uv(uv, texture.size, rect.size(), url);
             let tint = tint.gamma_multiply(theme::ease_out(a));
             if crate::preset::active().app.squircle && radius >= 6.0 {
                 paint_squircle_image(ui.painter(), texture.id, rect, radius, uv, tint);
@@ -5212,5 +5396,38 @@ mod menu_width_tests {
         let rim = geo.rim_mesh(egui::Color32::WHITE);
         assert!(!rim.indices.is_empty());
         assert!(rim.vertices.iter().all(|v| v.pos.x.is_finite() && v.pos.y.is_finite() && (v.pos - rect.center()).length() < 160.0));
+    }
+
+    #[test]
+    fn cover_fit_uv_preserves_aspect_for_16_9_and_4_3_ytimg_thumbnails() {
+        // 16:9 thumbnail into 1:1 square -> crops left/right symmetrically so sampled region is 720x720 (1:1).
+        let uv_16_9 = super::cover_fit_uv(vec2(1280.0, 720.0), vec2(200.0, 200.0), "https://i.ytimg.com/vi/abc/maxresdefault.jpg", 1.0);
+        let sampled_w = uv_16_9.width() * 1280.0;
+        let sampled_h = uv_16_9.height() * 720.0;
+        assert!((sampled_w - sampled_h).abs() < 1.0, "expected 1:1 crop, got {sampled_w}x{sampled_h}");
+
+        // 4:3 YouTube hqdefault (480x360) with top/bottom black bars -> trims 12.5% top/bottom first, then crops to 1:1 (270x270).
+        let uv_4_3 = super::cover_fit_uv(vec2(480.0, 360.0), vec2(200.0, 200.0), "https://i.ytimg.com/vi/abc/hqdefault.jpg", 1.0);
+        assert!((uv_4_3.top() - 0.125).abs() < 1e-4);
+        assert!((uv_4_3.bottom() - 0.875).abs() < 1e-4);
+        let sw = uv_4_3.width() * 480.0;
+        let sh = uv_4_3.height() * 360.0;
+        assert!((sw - sh).abs() < 1.0, "expected 1:1 crop inside 4:3 ytimg, got {sw}x{sh}");
+
+        // Reconcile detects distorted metadata UV (0..1 on a 16:9 image drawn into 1:1 square) and fixes it.
+        let full = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));
+        let fixed = super::reconcile_cover_uv(full, vec2(1280.0, 720.0), vec2(200.0, 200.0), "https://i.ytimg.com/vi/abc/maxresdefault.jpg");
+        assert!((fixed.width() * 1280.0 - fixed.height() * 720.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn push_artist_open_navigates_with_id_and_falls_back_to_search_from_mini() {
+        let mut acts = Vec::new();
+        super::push_artist_open(&mut acts, &crate::model::Link { name: "Sơn Tùng M-TP".into(), id: Some("UC123".into()) }, true);
+        assert!(matches!(acts.as_slice(), [super::Action::Mini(false), super::Action::Open(crate::model::Target::Artist(id))] if id == "UC123"));
+
+        acts.clear();
+        super::push_artist_open(&mut acts, &crate::model::Link { name: "J97".into(), id: None }, false);
+        assert!(matches!(acts.as_slice(), [super::Action::Go(super::super::Page::Search(q))] if q == "J97"));
     }
 }

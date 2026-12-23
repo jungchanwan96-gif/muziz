@@ -670,7 +670,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         let under_cut = under.as_ref().is_some_and(|g| widgets::is_elided(g, label));
         let full = ((collapsed && !item.rail_labels) || under_cut || (t < 0.01 && widgets::is_elided(&text, label))).then_some(label);
         // Clicking the page you're on reloads it; say so where that loads anything.
-        let refresh = (page == p && (matches!(page, Page::Home | Page::Explore) || (logged_in && matches!(page, Page::Library(_))))).then(|| crate::tr!("nav-refresh-shortcut"));
+        let refresh = (page == p && (matches!(page, Page::Home | Page::Explore) || (logged_in && matches!(page, Page::Library(_))))).then(|| crate::tr!("nav-refresh"));
         let tip = match (full, refresh) {
             (Some(l), Some(r)) => Some(format!("{l}\n{r}")),
             (Some(s), None) | (None, Some(s)) => Some(s.to_owned()),
@@ -735,14 +735,9 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     let r_home = nav(ui, icon::HOUSE, crate::tr!("settings-home"), Page::Home, p == Page::Home, true, &mut go_to);
     let r_explore = nav(ui, icon::COMPASS, crate::tr!("nav-explore"), Page::Explore, matches!(p, Page::Explore | Page::Mood(_)), true, &mut go_to);
     let r_lib = nav(ui, icon::LIBRARY, crate::tr!("nav-library"), Page::Library(LibTab::Playlists), matches!(p, Page::Library(_)), true, &mut go_to);
-    let jam_label = match app.jam.member_count() {
-        n if app.jam.active() && n > 0 => crate::tr!("jam-listening-count", count = n),
-        _ => crate::tr!("nav-listen-together").to_owned(),
-    };
-    let r_jam = nav(ui, icon::USERS, &jam_label, Page::Jam, p == Page::Jam, true, &mut go_to);
-    let active_nav_rect = r_home.or(r_explore).or(r_lib).or(r_jam);
+    let active_nav_rect = r_home.or(r_explore).or(r_lib);
 
-    // Paint the Sidebar Sliding Pill Indicator cleanly behind the 4 primary navigation rows.
+    // Paint the Sidebar Sliding Pill Indicator cleanly behind the primary navigation rows.
     let pill_vis = theme::anim_spring_tier(ui.ctx(), "sidebar-nav-pill-vis", if active_nav_rect.is_some() { 1.0 } else { 0.0 }, theme::SpringTier::Tap).clamp(0.0, 1.0);
     let last_key = egui::Id::unique("sidebar-nav-pill-last");
     if let Some(r) = active_nav_rect {
@@ -1154,7 +1149,7 @@ fn refresh_button(ui: &mut Ui) -> egui::Response {
     const SIZE: f32 = 18.0;
     let d = SIZE + 18.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(d), Sense::click());
-    let resp = named(resp, crate::tr!("nav-refresh")).on_hover_text(crate::tr!("nav-refresh-shortcut")).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let resp = named(resp, crate::tr!("nav-refresh")).on_hover_text(crate::tr!("nav-refresh")).on_hover_cursor(egui::CursorIcon::PointingHand);
     let h_raw = widgets::icon_hover(ui.ctx(), resp.id, resp.hovered());
     let h = h_raw.clamp(0.0, 1.0);
     if h > 0.0 {
@@ -1432,22 +1427,28 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
             accepted_ghost = true;
         }
         let hint = if app.show_podcasts { crate::tr!("nav-search-podcasts") } else { crate::tr!("nav-search-music") };
+        let edit_id = egui::Id::unique("main-search-input");
         let edit = ui.put(
             inner,
             egui::TextEdit::singleline(&mut app.search_text)
+                .id(edit_id)
                 .hint_text(egui::RichText::new(hint).color(theme::text_faint()))
                 .font(theme::regular(15.0))
                 .frame(egui::Frame::NONE)
+                .margin(egui::Margin::symmetric(4, 2))
                 .align(egui::Align2::LEFT_CENTER)
                 .desired_width(inner.width()),
-        ).accessible_name(hint);
+        ).accessible_name(hint).on_hover_cursor(egui::CursorIcon::Text);
+        if edit.hovered() || field.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
         // Subtle inline predictive ghost suffix right after what the user typed (Tab to accept).
         if !accepted_ghost
             && edit.has_focus()
             && let Some((ref suffix, _)) = ghost_completion
         {
             let typed_w = ui.painter().layout_no_wrap(app.search_text.clone(), theme::regular(15.0), theme::text()).size().x;
-            let gx = inner.left() + typed_w + 1.0;
+            let gx = inner.left() + 4.0 + typed_w + 1.0;
             let avail = inner.right() - gx - 4.0;
             if avail > 12.0 {
                 let g = widgets::galley(ui, suffix, theme::regular(15.0), theme::text_faint().gamma_multiply(0.58), avail);
@@ -1456,10 +1457,23 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
             }
         }
         app.search_rect = Some(rect);
-        if std::mem::take(&mut app.search_refocus) {
+        let wants_focus = std::mem::take(&mut app.search_refocus)
+            || field.clicked()
+            || ui.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::F));
+        if wants_focus {
             edit.request_focus();
+            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
+                let end = egui::text::CCursor::new(app.search_text.chars().count());
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                state.store(ui.ctx(), edit_id);
+            }
+            ui.ctx().request_repaint();
         }
-        app.search_focused = edit.has_focus();
+        app.search_focused = edit.has_focus() || wants_focus;
+        if edit.has_focus() {
+            // Keep the text cursor blinking reliably even when the rest of the UI is idle.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+        }
         if edit.gained_focus() {
             let now = ui.input(|i| i.time);
             if app.search_text.trim().is_empty() {
@@ -1512,9 +1526,6 @@ pub fn top_bar(app: &mut App, ui: &mut Ui) -> Rect {
                 }
                 edit.request_focus();
             }
-        }
-        if field.clicked() || ui.input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::F)) {
-            edit.request_focus();
         }
         if edit.changed() || accepted_ghost {
             app.suggest_sel = None;
@@ -1637,9 +1648,14 @@ pub fn suggestions(app: &mut App, ctx: &egui::Context) {
                     if app.forget_held {
                         app.search_refocus = true;
                     }
-                    // No taller than the room under the box: kept inside the window, a taller
-                    // list would be pushed up over the box, hiding what's typed. The rest scrolls.
-                    let room = (ctx.content_rect().bottom() - rect.bottom() - gap - 20.0).max(80.0);
+                    // No taller than the room under the box; when browsing search history (empty query),
+                    // cap visible viewport to 10 items (~440px) so longer histories scroll smoothly inside.
+                    let max_history_h = if app.search_text.trim().is_empty() {
+                        super::MAX_RECENT_SEARCH_SHOWN as f32 * 44.0
+                    } else {
+                        f32::INFINITY
+                    };
+                    let room = (ctx.content_rect().bottom() - rect.bottom() - gap - 20.0).min(max_history_h).max(80.0);
                     // The area is only as tall as last frame (at first egui's default 400): let it grow.
                     ui.set_max_height(room);
                     // The row picked with the arrow keys scrolls into view, once each time it
@@ -1701,9 +1717,12 @@ pub fn suggestions(app: &mut App, ctx: &egui::Context) {
                                 if pick(&xr) && !app.forget_held {
                                     app.forget_held = true;
                                     super::dissolve::trigger(ui.ctx(), super::dissolve::DissolveSpec::row(r, sl.item_radius, &term, None));
-                                    // One still folding away is done.
+                                    // One still folding away is done: backfill older history up to 10 shown.
                                     if let Some((t, _)) = app.forgetting.take() {
                                         app.suggestions.1.retain(|s| s.forget.as_deref() != Some(t.as_str()));
+                                        if app.suggestions.0.is_empty() {
+                                            app.sync_empty_suggestions();
+                                        }
                                     }
                                     app.forgetting = Some((token.clone(), now));
                                     app.suggest_sel = None;
@@ -1725,6 +1744,10 @@ pub fn suggestions(app: &mut App, ctx: &egui::Context) {
                         }
                         if let Some((t, _)) = app.forgetting.take_if(|(_, at)| now - *at >= theme::secs(0.18)) {
                             app.suggestions.1.retain(|s| s.forget.as_deref() != Some(t.as_str()));
+                            // Backfill older persisted history (#11..#50) into the 10th slot once the removed row folds away.
+                            if app.suggestions.0.is_empty() {
+                                app.sync_empty_suggestions();
+                            }
                             // The rows below moved up: a pick made while it folded away would
                             // now be another one, maybe a song where it was a search.
                             app.suggest_sel = None;
@@ -1748,12 +1771,11 @@ fn suggesting_any(app: &App) -> bool {
 
 /// In place of suggestions, what Enter does with a link in the search box.
 fn link_row(ui: &mut Ui, app: &mut App, link: Link) {
-    let hint = crate::tr!("link-queue-hint");
     let item_radius = app.look().app.search_look.item_radius;
     let resp = match app.link_preview.as_ref().filter(|(l, _)| *l == link).map(|(_, song)| song.as_ref()) {
         Some(Ok(t)) if !(app.hide_explicit && t.explicit) => {
             let c = Card { title: t.title.clone(), subtitle: String::new(), thumbs: t.thumbs.clone(), target: Target::Song(t.clone()), round: false, links: Vec::new(), album: None, wide: false };
-            hit_row(ui, item_radius, &c, &format!("{} • {hint}", t.artist_line()), true)
+            hit_row(ui, item_radius, &c, &t.artist_line(), true)
         }
         // Not looked up yet, or nothing to show for it.
         preview => {
@@ -1763,9 +1785,8 @@ fn link_row(ui: &mut Ui, app: &mut App, link: Link) {
                 Link::Page(Target::Playlist(_)) => (icon::LIST_MUSIC, crate::tr!("link-open-playlist")),
                 Link::Page(Target::Artist(_)) => (icon::USER, crate::tr!("link-open-artist")),
                 Link::Resolve(_) => (icon::LINK, crate::tr!("link-open")),
-                Link::Jam(_) => (icon::USERS, crate::tr!("nav-listen-together")),
             };
-            let line = matches!(link, Link::Song { .. }).then(|| preview.and_then(Result::err).map_or(hint, String::as_str));
+            let line = matches!(link, Link::Song { .. }).then(|| preview.and_then(Result::err).map(String::as_str)).flatten();
             // With a line under it, as tall as with its song.
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if line.is_some() { 56.0 } else { 40.0 }), Sense::click());
             ui.painter().rect_filled(r, item_radius, theme::glass(0.08));
@@ -1940,6 +1961,137 @@ pub fn floating_rect(_look: &crate::preset::Preset, slot: Rect) -> Rect {
     Rect::from_center_size(slot.center(), vec2(w, h))
 }
 
+/// Compact circular sleep-timer countdown clock rendered beside the right edge of the
+/// floating toolbar whenever a sleep timer is active (Figma `4196:3145`, `#FF6E3E` ring).
+fn paint_sleep_countdown_dock(app: &mut App, ui: &mut Ui, dock: Rect, slot: Rect) {
+    use std::time::{Duration, Instant};
+
+    let Some(sleep) = app.sleep else { return };
+    let (frac, tip) = match sleep {
+        super::Sleep::At { until, total } => {
+            let rem = until.saturating_duration_since(Instant::now());
+            let total_s = total.as_secs_f32().max(1.0);
+            let frac = (rem.as_secs_f32() / total_s).clamp(0.0, 1.0);
+            let secs = rem.as_secs();
+            let tip = if secs >= 3600 {
+                format!("Hẹn giờ tắt: {}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+            } else {
+                format!("Hẹn giờ tắt: {:02}:{:02}", secs / 60, secs % 60)
+            };
+            // Tick smoothly so the rotating clock hand and progress ring sweep fluidly.
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+            (frac, tip)
+        }
+        super::Sleep::SongEnd => {
+            let total = app
+                .audio
+                .status
+                .duration()
+                .map(|d| d.as_secs_f32())
+                .or_else(|| app.current().and_then(|t| t.duration).map(|d| d as f32))
+                .unwrap_or(0.0);
+            let pos = app.audio.status.position_smooth().as_secs_f32();
+            let frac = if total > 0.0 { (1.0 - pos / total).clamp(0.0, 1.0) } else { 1.0 };
+            if app.playing() {
+                ui.ctx().request_repaint_after(Duration::from_millis(250));
+            }
+            (frac, format!("Hẹn giờ tắt: {}", crate::tr!("player-sleep-song-end")))
+        }
+    };
+
+    let size = 38.0_f32;
+    let rad = size * 0.5;
+    let screen = ui.ctx().content_rect();
+    let _ = slot;
+    // Keep right beside the dock whenever room permits; overlap gracefully only on ultra-narrow windows.
+    let cx = if dock.right() + 14.0 + size <= screen.right() - 8.0 {
+        dock.right() + 14.0 + rad
+    } else {
+        screen.right() - rad - 8.0
+    };
+    let rect = Rect::from_center_size(pos2(cx, dock.center().y), Vec2::splat(size));
+    let resp = named(ui.interact(rect, ui.scope_id().with("dock-sleep-clock"), Sense::click()), &tip)
+        .on_hover_text(&tip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.14);
+    let scale = if resp.is_pointer_button_down_on() { 0.94 } else { 1.0 + 0.06 * h };
+    let draw_r = rad * scale;
+    let draw_rect = Rect::from_center_size(rect.center(), Vec2::splat(draw_r * 2.0));
+
+    widgets::soft_shadow(ui, draw_rect.translate(vec2(0.0, 5.0)), draw_r, 18.0, 0.30);
+    if crate::shader::glass_ready() && !theme::light() {
+        crate::shader::frost(ui.painter(), draw_rect, crate::shader::Frost { look: [25.0, 1.12, 0.92], radius: draw_r, opacity: 1.0, fade: 0.0 });
+    }
+    let accent = theme::legible_accent(theme::poster_accent(ui.ctx()));
+    let fill = if theme::light() {
+        Color32::from_rgba_unmultiplied(244, 245, 250, 224)
+    } else {
+        theme::tint_surface(Color32::from_rgba_unmultiplied(12, 13, 19, (148.0 + 28.0 * h) as u8), accent, 0.08)
+    };
+    ui.painter().circle_filled(rect.center(), draw_r, fill);
+    ui.painter().circle_stroke(rect.center(), draw_r, egui::Stroke::new(1.0, theme::with_alpha(accent, 0.24 + 0.20 * h)));
+
+    // Outer muted track ring + theme-tinted progress arc + live rotating clock hand synced to countdown.
+    let ring_r = draw_r * (11.0 / 15.0);
+    let stroke_w = (2.8 * scale).max(2.2);
+    let track_col = if theme::light() { Color32::from_black_alpha(38) } else { Color32::from_white_alpha(52) };
+    ui.painter().circle_stroke(rect.center(), ring_r, egui::Stroke::new(stroke_w, track_col));
+
+    let sweep = (frac * std::f32::consts::TAU).clamp(0.06, std::f32::consts::TAU);
+    let start_a = -std::f32::consts::FRAC_PI_2;
+    let tip_a = start_a + sweep;
+    let steps = ((sweep / std::f32::consts::TAU * 48.0).ceil() as usize).clamp(6, 48);
+    let pts: Vec<egui::Pos2> = (0..=steps)
+        .map(|i| {
+            let a = start_a + sweep * (i as f32 / steps as f32);
+            rect.center() + vec2(a.cos(), a.sin()) * ring_r
+        })
+        .collect();
+    if let (Some(&first), Some(&last)) = (pts.first(), pts.last()) {
+        ui.painter().add(egui::Shape::Path(egui::epaint::PathShape::line(pts, egui::epaint::PathStroke::new(stroke_w, accent))));
+        ui.painter().circle_filled(first, stroke_w * 0.5, accent);
+        ui.painter().circle_filled(last, stroke_w * 0.5, accent);
+    }
+    // Live rotating radial clock hand pointing directly at the remaining-time sweep edge.
+    let hand_w = (2.4 * scale).max(1.8);
+    let hand_len = ring_r * 0.58;
+    let hand_end = rect.center() + vec2(tip_a.cos(), tip_a.sin()) * hand_len;
+    ui.painter().line_segment([rect.center(), hand_end], egui::Stroke::new(hand_w, accent));
+    ui.painter().circle_filled(rect.center(), hand_w * 0.68, accent);
+    ui.painter().circle_filled(hand_end, hand_w * 0.5, accent);
+
+    // Quick click menu to adjust or cancel the sleep timer directly from the toolbar clock.
+    let mut pick = None;
+    let minutes = |m: u64| crate::tr!("player-sleep-minutes", minutes = m);
+    widgets::menu_popup(&resp)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .align(egui::RectAlign::TOP_END)
+        .show(|ui| {
+            widgets::menu_body(ui, 200.0);
+            super::nowplaying::menu_caption(ui, &tip);
+            widgets::menu_divider(ui);
+            if widgets::menu_choice(ui, crate::tr!("player-sleep-off"), false) {
+                pick = Some(None);
+                ui.close();
+            }
+            for m in [15, 30, 45, 60] {
+                let total = Duration::from_secs(m * 60);
+                let active = matches!(app.sleep, Some(super::Sleep::At { total: t, .. }) if t == total);
+                if widgets::menu_choice(ui, &minutes(m), active) {
+                    pick = Some(Some(super::Sleep::At { until: Instant::now() + total, total }));
+                    ui.close();
+                }
+            }
+            if widgets::menu_choice(ui, crate::tr!("player-sleep-song-end"), app.sleep == Some(super::Sleep::SongEnd)) {
+                pick = Some(Some(super::Sleep::SongEnd));
+                ui.close();
+            }
+        });
+    if let Some(next) = pick {
+        app.set_sleep(next);
+    }
+}
+
 /// Seamless subpixel-antialiased 1px inside capsule stroke whose luminance falls off smoothly
 /// from a subtle top specular highlight around both rounded ends to a softer bottom edge.
 fn paint_glass_pill_rim(painter: &egui::Painter, r: Rect, radius: f32) {
@@ -2016,6 +2168,12 @@ pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
     let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(r));
     bar.set_clip_rect(r);
     player_bar(app, &mut bar, now);
+
+    // Compact circular sleep-timer countdown clock beside the floating player dock
+    // (Figma `4196:3145`: dark frosted glass circle + `#FF6E3E` progress arc + inner tick).
+    if app.sleep.is_some() {
+        paint_sleep_countdown_dock(app, ui, r, slot);
+    }
 
     // Mochi Neon Mascot perched on top of the floating dock, centered above the Play button.
     if !app.mascot_enabled {
@@ -2288,8 +2446,7 @@ fn equalizer_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, a
 /// pitch or reverb isn't normal, and its tooltip says what's set. Opens sliders for them.
 #[allow(dead_code)]
 fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accent: Color32, dot_floor: f32) {
-    let jam = app.jam.active();
-    let changed = !jam && app.tempo_changed();
+    let changed = app.tempo_changed();
     let name = crate::tr!("settings-playback-speed");
     let resp = named(ui.interact(r, ui.scope_id().with("tempo"), Sense::click()), name)
         .on_hover_ui(|ui| {
@@ -2321,15 +2478,8 @@ fn tempo_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accen
         widgets::menu_body(ui, 248.0);
         let pad = 10.0;
         ui.add_space(6.0);
-        if jam {
-            ui.horizontal(|ui| {
-                ui.add_space(pad);
-                ui.add(egui::Label::new(egui::RichText::new(p::tempo_in_jam()).font(theme::regular(12.5)).color(theme::text_dim())).wrap());
-            });
-            ui.add_space(6.0);
-        }
-        ui.add_enabled_ui(!jam, |ui| {
-            tempo_slider(ui, crate::tr!("settings-speed"), &p::times(if jam { 1.0 } else { app.speed }), &mut app.speed, (MIN_SPEED, MAX_SPEED, 0.05), 1.0);
+        ui.add_enabled_ui(true, |ui| {
+            tempo_slider(ui, crate::tr!("settings-speed"), &p::times(app.speed), &mut app.speed, (MIN_SPEED, MAX_SPEED, 0.05), 1.0);
             let mut transpose = app.transpose as f32;
             let max = MAX_SEMITONES as f32;
             tempo_slider(ui, crate::tr!("settings-transpose"), &p::semitones(app.transpose), &mut transpose, (-max, max, 1.0), 0.0);
@@ -2594,13 +2744,13 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     // Shuffle | Repeat | Tempo/EQ | Spatial | Output | Lyrics | Queue | Mini
     if show_mid {
         let r = next_slot(&mut ux);
-        if util_btn(ui, r, icon::PICTURE_IN_PICTURE, crate::tr!("ui-mini-shortcut"), false).clicked() {
+        if util_btn(ui, r, icon::PICTURE_IN_PICTURE, crate::tr!("settings-mini-player"), false).clicked() {
             app.actions.push(Action::Mini(true));
         }
     }
     {
         let r = next_slot(&mut ux);
-        if util_btn(ui, r, icon::LIST_MUSIC, &crate::tr!("player-with-shortcut", action = crate::tr!("ui-queue"), key = "Q"), app.queue_shown()).clicked() {
+        if util_btn(ui, r, icon::LIST_MUSIC, crate::tr!("ui-queue"), app.queue_shown()).clicked() {
             app.toggle_queue();
         }
     }
@@ -3229,12 +3379,7 @@ fn _legacy_player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             app.actions.push(Action::OpenNowPlaying(!np_open));
         }
         let title_font = theme::weighted(chrome.bar_title_weight, chrome.bar_title_px);
-        let on_song_bar = ui.rect_contains_pointer(song_area);
-        let (tr, title_elided) = if playing || on_song_bar {
-            widgets::marquee_text(ui, pos2(x, cy - 19.0), &t.title, t.explicit, title_font, theme::text(), w, "bar-title", now)
-        } else {
-            widgets::hover_marquee_text(ui, pos2(x, cy - 19.0), &t.title, title_font, theme::text(), w, false, ui.scope_id().with("bar-title-rest"), now)
-        };
+        let (tr, title_elided) = widgets::marquee_text(ui, pos2(x, cy - 19.0), &t.title, t.explicit, title_font, theme::text(), w, "bar-title", now);
         let tresp = ui.interact(tr, ui.scope_id().with("np-title"), Sense::click());
         menu_on.push(tresp.clone());
         let tresp = named(tresp, &widgets::song_name(&t.title, t.explicit)).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -3243,43 +3388,24 @@ fn _legacy_player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             app.actions.push(Action::OpenNowPlaying(true));
         }
         let mut ax = x;
-        // A byline too long for its room scrolls while hovered, and still opens the artist.
+        // Long artist byline auto-scrolls smoothly and every artist navigates to their Artist page.
         let byline_font = theme::regular(chrome.bar_byline_px);
         let byline_color = theme::with_alpha(theme::text_dim(), chrome.bar_byline_alpha);
-        let byline_area = Rect::from_min_size(pos2(x, cy + 2.0), vec2(w, chrome.bar_byline_px + 4.0));
+        let full_artists = t.artist_line();
         let on_song = ui.rect_contains_pointer(song_area);
-        let long = if chrome.byline_marquee && ui.rect_contains_pointer(byline_area) {
-            Some(ui.painter().layout_no_wrap(t.artist_line(), byline_font.clone(), byline_color)).filter(|g| g.size().x > w)
-        } else {
-            None
-        };
-        if let Some(g) = long {
-            const GAP: f32 = 40.0;
-            let cycle = g.size().x + GAP;
-            let speed = chrome.marquee_secs.map_or(32.0, |s| cycle / s.max(1.0));
-            let (shift, _) = widgets::marquee_shift(now, cycle, 0.35, speed, 0.35);
-            let f = if chrome.marquee_fade > 0.0 { chrome.marquee_fade } else { 14.0 }.min(w / 3.0);
-            let fade_left = shift > 0.5;
-            widgets::paint_faded_galley(ui, byline_area.min - vec2(shift, 0.0), &g, byline_color, byline_area.left(), byline_area.right(), f, fade_left, byline_area);
-            widgets::paint_faded_galley(ui, byline_area.min + vec2(cycle - shift, 0.0), &g, byline_color, byline_area.left(), byline_area.right(), f, fade_left, byline_area);
-            super::pace::repaint_smooth(ui.ctx());
-            let resp = named(ui.interact(byline_area, ui.scope_id().with("byline"), Sense::click()), &t.artist_line()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            menu_on.push(resp.clone());
-            if resp.clicked()
-                && let Some(id) = t.artists.first().and_then(|a| a.id.clone())
-            {
-                app.actions.push(Action::Open(Target::Artist(id)));
-            }
+        let natural_artists_w = ui.painter().layout_no_wrap(full_artists.clone(), byline_font.clone(), byline_color).size().x;
+        if natural_artists_w > w {
+            let (ar, _) = widgets::marquee_linked_text(ui, pos2(x, cy + 2.0), &full_artists, &t.artists, byline_font, byline_color, w, "bar-artists", now, false, &mut app.actions);
+            menu_on.push(ui.interact(ar, ui.scope_id().with("byline-menu"), Sense::hover()));
             ax = x + w;
         } else {
-            let full_artists = t.artist_line();
             let mut cut = false;
             for (i, a) in t.artists.iter().enumerate() {
                 let s = if i + 1 < t.artists.len() { format!("{}, ", a.name) } else { a.name.clone() };
                 let (r, elided) = widgets::text_at_elided(ui, pos2(ax, cy + 2.0), &s, byline_font.clone(), byline_color, (x + w - ax).max(10.0));
                 let clipped = elided || (i + 1 < t.artists.len() && r.right() > x + w);
                 cut |= clipped;
-                if let Some(id) = &a.id {
+                if !a.name.trim().is_empty() {
                     let resp = ui.interact(r, ui.scope_id().with(("artist", i)), Sense::click());
                     let resp = named(resp, &a.name).on_hover_cursor(egui::CursorIcon::PointingHand);
                     let resp = if clipped { resp.on_hover_text(&full_artists) } else { resp };
@@ -3288,10 +3414,8 @@ fn _legacy_player_bar(app: &mut App, ui: &mut Ui, now: f64) {
                         ui.painter().hline(r.x_range(), r.bottom(), egui::Stroke::new(1.0, theme::text_dim()));
                     }
                     if resp.clicked() {
-                        app.actions.push(Action::Open(Target::Artist(id.clone())));
+                        widgets::push_artist_open(&mut app.actions, a, false);
                     }
-                } else if clipped {
-                    ui.interact(r, ui.scope_id().with(("artist-tip", i)), Sense::hover()).on_hover_text(&full_artists);
                 }
                 ax = r.right();
                 if ax > x + w {
@@ -3516,10 +3640,10 @@ fn _legacy_player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     if right_btn(ui, if app.np_open { icon::CHEVRON_DOWN } else { icon::CHEVRON_UP }, crate::tr!("ui-now-playing"), app.np_open).clicked() {
         app.actions.push(Action::OpenNowPlaying(!app.np_open));
     }
-    if fold < 2 && right_btn(ui, icon::PICTURE_IN_PICTURE, crate::tr!("ui-mini-shortcut"), false).clicked() {
+    if fold < 2 && right_btn(ui, icon::PICTURE_IN_PICTURE, crate::tr!("settings-mini-player"), false).clicked() {
         app.actions.push(Action::Mini(true));
     }
-    if fold < 6 && right_btn(ui, icon::LIST_MUSIC, &crate::tr!("player-with-shortcut", action = crate::tr!("ui-queue"), key = "Q"), app.queue_shown()).clicked() {
+    if fold < 6 && right_btn(ui, icon::LIST_MUSIC, crate::tr!("ui-queue"), app.queue_shown()).clicked() {
         app.toggle_queue();
     }
     // Not lit for a song without lyrics: now playing shows its artwork instead.
@@ -3916,9 +4040,6 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
     // Above the list, so they stay in sight however far up it's scrolled.
     playing_from(app, ui);
     autoplay_toggle(ui, &mut app.autoplay, q.side_pad, crate::tr!("ui-auto-similar"));
-    if app.jam.is_host() {
-        super::jam::order_row(app, ui, q.side_pad);
-    }
     ui.add_space(6.0);
     // A new current song (or a new queue) brings it back to the top of the list.
     let mut area = egui::ScrollArea::vertical().id_salt(("queue", salt)).auto_shrink(false);
@@ -3943,7 +4064,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
         // Songs can be dragged into another order, those played too, as in YouTube Music's
         // queue, and songs dragged in from other lists land where they're let go; in a jam,
         // by the host. Not while picking: the picks go by place, so nothing moves.
-        let (list, movable) = (egui::Id::unique(("queue", salt)), !app.jam.guest());
+        let (list, movable) = (egui::Id::unique(("queue", salt)), true);
         let gap = if has_current { q.current_gap } else { 0.0 };
         // The songs below the current one are `gap` lower.
         let top = ui.cursor().top();
@@ -3955,11 +4076,8 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
                 row_drag::grip_entry(ui, drag, list, i, entry);
             }
             let queue_remove = (!current && drag.is_none() && !picking).then_some(i);
-            // A jam's songs say who added them, and Smart shuffle's say so.
-            let added = match entry.jam.as_ref().and_then(|j| j.by.as_deref()) {
-                Some(name) => Some(crate::tr!("player-added-by", name = name)),
-                None => queue_state.is_mixed(&t.id).then(|| crate::tr!("settings-smart-shuffle").to_owned()),
-            };
+            // Smart shuffle's songs say so.
+            let added = queue_state.is_mixed(&t.id).then(|| crate::tr!("settings-smart-shuffle").to_owned());
             let remove = own_row(entry).map(widgets::PlaylistRemove::Queued);
             let o = widgets::RowOpts { current, added, remove, queue_remove, selected: picking.then(|| queue_state.sel.rows.contains(&i)), ..rows.opts(liked, t, None, false) };
             let resp = widgets::track_row(ui, t, &o, acts);
@@ -3991,7 +4109,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
         });
         let rows = row_drag::Rows { top, first: 0, lowest: 0, end: queue.len(), accent, spaced: (gap > 0.0).then_some((start, gap)) };
         if let Some(d) = row_drag::feedback(ui, drag, list, rows) {
-            acts.push(Action::QueueMove { from: d.from, gap: d.gap, id: d.id, entry: d.entry });
+            acts.push(Action::QueueMove { from: d.from, gap: d.gap, id: d.id });
         }
         if movable && let Some((gap, track)) = row_drag::receive(ui, drag, list, rows) {
             acts.push(Action::QueueInsert { gap, track });
@@ -4150,7 +4268,7 @@ pub fn toast(app: &mut App, ctx: &egui::Context, now: f64) {
                             ui.add_space(10.0);
                             let text = ui.painter().layout_no_wrap(crate::tr!("ui-undo").to_owned(), theme::semibold(14.0), color);
                             let (r, resp) = ui.allocate_exact_size(text.size(), Sense::click());
-                            let resp = named(resp, crate::tr!("ui-undo")).on_hover_text(crate::tr!("ui-undo-shortcut")).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let resp = named(resp, crate::tr!("ui-undo")).on_hover_cursor(egui::CursorIcon::PointingHand);
                             if resp.hovered() {
                                 ui.painter().hline(r.x_range(), r.bottom(), egui::Stroke::new(1.0, color));
                             }

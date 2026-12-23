@@ -44,6 +44,7 @@ impl Auto {
         }
     }
 
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Auto::Off => crate::tr!("sync-auto-off"),
@@ -303,6 +304,7 @@ impl Transfer {
         Auto::ALL[self.auto.load(Ordering::Relaxed) as usize % 3]
     }
 
+    #[allow(dead_code)]
     pub fn set_auto(&self, auto: Auto) {
         self.auto.store(auto as u8, Ordering::Relaxed);
         let write = std::fs::create_dir_all(self.dir()).and_then(|()| std::fs::write(self.dir().join("sync"), auto.key()));

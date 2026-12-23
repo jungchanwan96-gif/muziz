@@ -1,5 +1,10 @@
 //! App-side data types, parsed from YouTube Music's responses in `ytm.rs`.
 
+/// Whether `s` is a YouTube 11-character video ID.
+pub fn is_video_id(s: &str) -> bool {
+    s.len() == 11 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Thumb {
     pub url: String,

@@ -58,7 +58,6 @@ pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
             Page::Library(tab) => library(app, ui, *tab, now),
             Page::Settings => {}
             Page::Transfer => super::transfer::page(app, ui, now),
-            Page::Jam => super::jam::page(app, ui),
         }
         ui.add_space(40.0 + insets[1]);
     });
@@ -993,9 +992,63 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
         return;
     }
     ui.add_space(8.0);
-    // Top result: the first artist when the query names one, otherwise the first song.
+    if let Some(badge) = r.mood_badge.as_deref() {
+        ui.horizontal(|ui| {
+            let g = widgets::galley(ui, badge, theme::semibold(12.5), Color32::WHITE, 420.0);
+            let (pill_r, _) = ui.allocate_exact_size(vec2(g.size().x + 26.0, 28.0), Sense::hover());
+            let accent = theme::legible_accent(theme::current_accent(ui.ctx()));
+            ui.painter().rect_filled(pill_r, 14.0, theme::with_alpha(accent, 0.22));
+            ui.painter().rect_stroke(pill_r, 14.0, egui::Stroke::new(1.0, theme::with_alpha(accent, 0.45)), egui::StrokeKind::Inside);
+            ui.painter().galley(pill_r.center() - g.size() * 0.5, g, theme::text());
+        });
+        ui.add_space(12.0);
+    }
+    // Prioritized lyrics-snippet match section shown ABOVE standard title/artist results.
+    let lyric_hits: Vec<(&Track, &str)> = r
+        .lyric_matches
+        .iter()
+        .filter(|(t, _)| rows.shows(t))
+        .map(|(t, s)| (t, s.as_str()))
+        .collect();
+    if !lyric_hits.is_empty() {
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                widgets::icon_at(ui, ui.cursor().min + vec2(9.0, 12.0), icon::MIC_VOCAL, 16.0, theme::legible_accent(theme::current_accent(ui.ctx())));
+                ui.add_space(20.0);
+                ui.label(
+                    RichText::new("KHỚP LỜI BÀI HÁT")
+                        .font(theme::display(18.0))
+                        .extra_letter_spacing(0.5),
+                );
+            });
+            ui.add_space(8.0);
+            for (i, (t, snippet)) in lyric_hits.iter().enumerate() {
+                ui.push_id(("lyric-hit", i), |ui| {
+                    let o = RowOpts { pick, plays_col: false, ..rows.opts(liked, t, None, false) };
+                    if track_row(ui, t, &o, acts).clicked() {
+                        acts.push(play(t));
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add_space(56.0);
+                        ui.label(
+                            RichText::new(format!("“{snippet}”"))
+                                .font(theme::regular(12.0))
+                                .color(theme::text_dim()),
+                        );
+                    });
+                    ui.add_space(4.0);
+                });
+            }
+        });
+        ui.add_space(20.0);
+    }
+    // Top result: the first artist when the query names one (accent-insensitive), otherwise the highest-relevance song.
     let top_card = |ui: &mut Ui, acts: &mut Vec<Action>| {
-        if let Some(top) = r.artists.first().filter(|a| a.title.eq_ignore_ascii_case(q.trim())) {
+        let q_fold = crate::recommend::fold_vi_ascii(q);
+        if !q_fold.is_empty()
+            && let Some(top) = r.artists.first().filter(|a| crate::recommend::fold_vi_ascii(&a.title) == q_fold)
+        {
             top_result(ui, top, false, false, acts);
         } else if let Some(t) = tracks.first().copied() {
             let c = Card {
@@ -2374,45 +2427,33 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
 
 // ------------------------------------------------------------------ settings
 
-/// Settings' categories, listed in groups down the side of its sheet.
+/// Settings' categories, streamlined and grouped by function down the side of its sheet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(super) enum SettingsTab {
     #[default]
     Account,
     YouTube,
-    Connections,
     Appearance,
     Mini,
     Playback,
     Sound,
-    Equalizer,
     Lyrics,
-    Videos,
-    Content,
     General,
-    Downloads,
-    Advanced,
     About,
 }
 
 
 impl SettingsTab {
-    /// In the order they're listed: Accounts -> Appearance -> Playback -> General.
-    pub(super) const ALL: [Self; 15] = [
+    /// In the order they're listed: Accounts -> Look -> Listening -> App.
+    pub(super) const ALL: [Self; 9] = [
         Self::Account,
         Self::YouTube,
-        Self::Connections,
         Self::Appearance,
         Self::Mini,
         Self::Playback,
         Self::Sound,
-        Self::Equalizer,
         Self::Lyrics,
-        Self::Videos,
-        Self::Content,
         Self::General,
-        Self::Downloads,
-        Self::Advanced,
         Self::About,
     ];
 
@@ -2420,10 +2461,10 @@ impl SettingsTab {
     fn groups() -> [(&'static str, &'static [Self]); 4] {
         use SettingsTab::*;
         [
-            (tr!("settings-group-accounts"), &[Account, YouTube, Connections]),
+            (tr!("settings-group-accounts"), &[Account, YouTube]),
             (tr!("settings-group-look"), &[Appearance, Mini]),
-            (tr!("settings-group-listening"), &[Playback, Sound, Equalizer, Lyrics, Videos, Content]),
-            (tr!("settings-group-app"), &[General, Downloads, Advanced, About]),
+            (tr!("settings-group-listening"), &[Playback, Sound, Lyrics]),
+            (tr!("settings-group-app"), &[General, About]),
         ]
     }
 
@@ -2431,18 +2472,12 @@ impl SettingsTab {
         match self {
             Self::Account => tr!("settings-account"),
             Self::YouTube => "YouTube",
-            Self::Connections => tr!("settings-connections"),
             Self::Appearance => tr!("settings-appearance"),
             Self::Mini => tr!("settings-mini-player"),
             Self::Playback => tr!("settings-playback"),
             Self::Sound => tr!("settings-sound"),
-            Self::Equalizer => tr!("settings-equalizer"),
             Self::Lyrics => tr!("settings-lyrics"),
-            Self::Videos => tr!("settings-music-videos"),
-            Self::Content => tr!("settings-content-and-ratings"),
             Self::General => tr!("settings-general"),
-            Self::Downloads => tr!("settings-downloads"),
-            Self::Advanced => tr!("settings-advanced"),
             Self::About => tr!("settings-about"),
         }
     }
@@ -2452,18 +2487,12 @@ impl SettingsTab {
         match self {
             Self::Account => widgets::icon_at(ui, center, icon::USER, size, color),
             Self::YouTube => solar::paint_videos(ui, center, size, color),
-            Self::Connections => widgets::icon_at(ui, center, icon::LINK, size, color),
             Self::Appearance => solar::paint_appearance(ui, center, size, color),
             Self::Mini => solar::paint_widget(ui, center, size, color),
             Self::Playback => widgets::icon_at(ui, center, icon::PLAY, size, color),
             Self::Sound => widgets::icon_at(ui, center, icon::VOLUME_2, size, color),
-            Self::Equalizer => solar::paint_equalizer(ui, center, size, color),
             Self::Lyrics => widgets::lyrics_icon(ui, center, size, selected, color),
-            Self::Videos => solar::paint_videos(ui, center, size, color),
-            Self::Content => solar::paint_shield(ui, center, size, color),
             Self::General => widgets::icon_at(ui, center, icon::SETTINGS, size, color),
-            Self::Downloads => widgets::icon_at(ui, center, icon::DOWNLOAD, size, color),
-            Self::Advanced => solar::paint_advanced(ui, center, size, color),
             Self::About => solar::paint_about(ui, center, size, color),
         }
     }
@@ -2473,18 +2502,12 @@ impl SettingsTab {
         match self {
             Self::Account => Color32::from_rgb(99, 99, 102),
             Self::YouTube => Color32::from_rgb(255, 59, 48),
-            Self::Connections => Color32::from_rgb(0, 122, 255),
             Self::Appearance => Color32::from_rgb(56, 56, 62),
             Self::Mini => Color32::from_rgb(10, 132, 255),
             Self::Playback => Color32::from_rgb(255, 55, 95),
             Self::Sound => Color32::from_rgb(255, 69, 58),
-            Self::Equalizer => Color32::from_rgb(94, 92, 230),
             Self::Lyrics => Color32::from_rgb(255, 45, 85),
-            Self::Videos => Color32::from_rgb(88, 86, 214),
-            Self::Content => Color32::from_rgb(255, 90, 48),
             Self::General => Color32::from_rgb(142, 142, 147),
-            Self::Downloads => Color32::from_rgb(48, 209, 88),
-            Self::Advanced => Color32::from_rgb(255, 159, 10),
             Self::About => Color32::from_rgb(108, 108, 116),
         }
     }
@@ -2499,18 +2522,12 @@ impl SettingsTab {
                 }
             }
             Self::YouTube => "Đăng nhập tài khoản YouTube để giữ phát nhạc ổn định và đồng bộ thư viện.",
-            Self::Connections => tr!("settings-group-accounts"),
             Self::Appearance => tr!("settings-group-look"),
             Self::Mini => tr!("settings-mini-pill-opacity-desc"),
             Self::Playback => tr!("settings-gapless-playback-desc"),
-            Self::Sound => tr!("settings-spatial-audio-desc"),
-            Self::Equalizer => tr!("settings-equalizer-desc"),
+            Self::Sound => tr!("settings-equalizer-desc"),
             Self::Lyrics => tr!("settings-lyrics-sources-note"),
-            Self::Videos => tr!("settings-show-music-videos-desc"),
-            Self::Content => tr!("settings-hide-explicit-songs-desc"),
             Self::General => tr!("settings-group-app"),
-            Self::Downloads => tr!("settings-downloads-note"),
-            Self::Advanced => tr!("settings-advanced-desc"),
             Self::About => tr!("settings-about-tagline"),
         }
     }
@@ -2990,34 +3007,29 @@ fn settings_tab(app: &mut App, ui: &mut Ui, tab: SettingsTab) {
     match tab {
         SettingsTab::Account => settings_account(app, ui),
         SettingsTab::YouTube => settings_youtube(app, ui),
-        SettingsTab::Connections => {
-            settings_connections(app, ui);
-            super::transfer::settings_section(app, ui);
-        }
         SettingsTab::Appearance => settings_appearance(app, ui),
         SettingsTab::Mini => settings_mini(app, ui),
         SettingsTab::Playback => {
             settings_playback(app, ui);
             settings_tempo(app, ui);
+            settings_videos(app, ui);
+            settings_content(app, ui);
         }
-        SettingsTab::Sound => settings_sound(app, ui),
-        SettingsTab::Equalizer => settings_equalizer(app, ui),
+        SettingsTab::Sound => {
+            settings_sound(app, ui);
+            settings_equalizer(app, ui);
+        }
         SettingsTab::Lyrics => settings_lyrics(app, ui),
-        SettingsTab::Videos => settings_videos(app, ui),
-        SettingsTab::Content => settings_content(app, ui),
         SettingsTab::General => {
-            settings_language(app, ui);
-            settings_song_info(app, ui);
-            settings_sharing(app, ui);
-            settings_home(app, ui);
+            settings_language_and_region(app, ui);
             settings_window(app, ui);
-        }
-        SettingsTab::Downloads => settings_downloads(app, ui),
-        SettingsTab::Advanced => {
-            settings_advanced(app, ui);
-            settings_section(ui, tr!("settings-network"), None, None, |ui| network(app, ui));
-            // Last, as most apps keep it.
+            if !app.hidden_home.is_empty() {
+                settings_home(app, ui);
+            }
+            settings_downloads(app, ui);
             settings_storage(app, ui);
+            settings_section(ui, tr!("settings-network"), None, None, |ui| network(app, ui));
+            settings_advanced(app, ui);
         }
         SettingsTab::About => {
             settings_about(app, ui);
@@ -3151,14 +3163,13 @@ fn settings_hero(app: &App, ui: &mut Ui, tab: SettingsTab) {
 }
 
 /// Liner-style sidebar categories grouped under muted headings with crisp monochrome icons.
+/// Active focus background is hard-pinned inside each selected row (no spring chase or bounce on scroll).
 fn settings_nav(app: &mut App, ui: &mut Ui, chevrons: bool) {
     let mut pick = None;
     let light = theme::light();
     let group_col = if light { Color32::from_black_alpha(120) } else { Color32::from_white_alpha(104) };
     egui::ScrollArea::vertical().id_salt("settings-nav").auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        let pill_slot = ui.painter().add(egui::Shape::Noop);
-        let mut active_rect: Option<Rect> = None;
         for (i, (group, tabs)) in SettingsTab::groups().into_iter().enumerate() {
             ui.add_space(if i == 0 { 4.0 } else { 14.0 });
             let (hdr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
@@ -3167,33 +3178,10 @@ fn settings_nav(app: &mut App, ui: &mut Ui, chevrons: bool) {
             for &tab in tabs {
                 let selected = !chevrons && !filtering() && tab == app.settings_tab;
                 let resp = settings_nav_row(ui, tab, selected, chevrons);
-                if selected {
-                    active_rect = Some(resp.rect);
-                }
                 if resp.clicked() {
                     pick = Some(tab);
                 }
             }
-        }
-        // Sliding Pill Indicator gliding smoothly between Settings tabs via SpringTier::Tap,
-        // tinted by the active song's poster palette with automatic WCAG text contrast.
-        let (active_fill, active_rim, _) = theme::active_tab_colors(ui.ctx());
-        let pill_vis = theme::anim_spring_tier(ui.ctx(), "settings-nav-pill-vis", if active_rect.is_some() { 1.0 } else { 0.0 }, theme::SpringTier::Tap).clamp(0.0, 1.0);
-        let last_key = egui::Id::unique("settings-nav-pill-last");
-        if let Some(r) = active_rect {
-            ui.ctx().data_mut(|d| d.insert_temp(last_key, r));
-        }
-        if pill_vis > 0.005
-            && let Some(target_r) = active_rect.or_else(|| ui.ctx().data(|d| d.get_temp::<Rect>(last_key)))
-        {
-            let pill_r = theme::anim_spring_rect(ui.ctx(), "settings-nav-pill", target_r, theme::SpringTier::Tap);
-            ui.painter().set(
-                pill_slot,
-                egui::Shape::Vec(vec![
-                    egui::Shape::rect_filled(pill_r, 9.0, active_fill.gamma_multiply(pill_vis)),
-                    egui::Shape::rect_stroke(pill_r, 9.0, egui::Stroke::new(1.0, active_rim.gamma_multiply(pill_vis)), egui::StrokeKind::Inside),
-                ]),
-            );
         }
         ui.add_space(10.0);
     });
@@ -3211,16 +3199,18 @@ fn settings_nav_row(ui: &mut Ui, tab: SettingsTab, selected: bool, chevron: bool
     let resp = if widgets::is_elided(&text, tab.label()) { resp.on_hover_text(tab.label()) } else { resp };
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
     let light = theme::light();
-    if !selected && h > 0.01 {
+    let (active_fill, active_rim, active_fg) = theme::active_tab_colors(ui.ctx());
+    if selected {
+        ui.painter().rect_filled(rect, 9.0, active_fill);
+        ui.painter().rect_stroke(rect, 9.0, egui::Stroke::new(1.0, active_rim), egui::StrokeKind::Inside);
+    } else if h > 0.01 {
         let hover_bg = if light { Color32::from_black_alpha((12.0 * h) as u8) } else { theme::with_alpha(LINER_NAV_HOVER, h) };
         ui.painter().rect_filled(rect, 9.0, hover_bg);
     }
-    let (_, _, active_fg) = theme::active_tab_colors(ui.ctx());
-    let s = theme::anim_spring_tier(ui.ctx(), resp.id.with("s"), if selected { 1.0 } else { 0.0 }, theme::SpringTier::Tap).clamp(0.0, 1.0);
     let muted_fg = if light { Color32::from_rgb(90, 90, 96) } else { Color32::from_rgb(174, 174, 180) };
     let icon_muted = if light { Color32::from_rgb(104, 104, 110) } else { Color32::from_rgb(154, 154, 160) };
-    let fg = theme::lerp_color(theme::lerp_color(muted_fg, theme::text(), 0.55 * h), active_fg, s);
-    let icon_fg = theme::lerp_color(theme::lerp_color(icon_muted, theme::text(), 0.55 * h), active_fg, s);
+    let fg = if selected { active_fg } else { theme::lerp_color(muted_fg, theme::text(), 0.55 * h) };
+    let icon_fg = if selected { active_fg } else { theme::lerp_color(icon_muted, theme::text(), 0.55 * h) };
     tab.paint_icon(ui, pos2(rect.left() + 18.0, rect.center().y), 15.0, icon_fg, selected);
     ui.painter().galley(pos2(rect.left() + 38.0, rect.center().y - text.size().y / 2.0), text, fg);
     if chevron {
@@ -3239,7 +3229,7 @@ fn settings_search(app: &mut App, ui: &mut Ui) {
     ui.painter().rect_stroke(rect, 10.0, egui::Stroke::new(1.0, rim), egui::StrokeKind::Inside);
     widgets::icon_at(ui, pos2(rect.left() + 15.0, rect.center().y), icon::SEARCH, 13.5, theme::text_dim());
     let clearable = !app.settings_query.is_empty();
-    let end = rect.right() - if clearable { 30.0 } else { 30.0 };
+    let end = rect.right() - if clearable { 30.0 } else { 10.0 };
     let inner = Rect::from_min_max(pos2(rect.left() + 29.0, rect.top() + 2.0), pos2(end, rect.bottom() - 2.0));
     let hint = tr!("settings-search-box");
     let edit = ui.put(
@@ -3264,10 +3254,6 @@ fn settings_search(app: &mut App, ui: &mut Ui) {
             app.settings_query.clear();
             edit.request_focus();
         }
-    } else if !edit.has_focus() {
-        let key = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), vec2(17.0, 17.0));
-        ui.painter().rect_stroke(key, 4.5, egui::Stroke::new(1.0, rim), egui::StrokeKind::Inside);
-        ui.painter().text(key.center(), Align2::CENTER_CENTER, "/", theme::semibold(10.5), theme::text_faint());
     }
     if field.clicked() || (!ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Slash))) {
         edit.request_focus();
@@ -3609,7 +3595,7 @@ fn channel_picker(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// Settings › Playback.
+/// Settings › Playback (streamlined core playback controls).
 fn settings_playback(app: &mut App, ui: &mut Ui) {
     settings_section(ui, tr!("settings-playback"), None, None, |ui| {
         setting_row(ui, tr!("settings-autoplay"), Some(tr!("settings-autoplay-desc")), |ui| {
@@ -3622,10 +3608,6 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
         divider(ui);
         setting_row(ui, tr!("settings-resume-on-open"), Some(tr!("settings-resume-on-open-desc")), |ui| {
             toggle(ui, &mut app.resume_on_open, tr!("settings-resume-on-open"));
-        });
-        divider(ui);
-        setting_row(ui, tr!("settings-shuffle-unplayed-albums"), Some(tr!("settings-shuffle-unplayed-albums-desc")), |ui| {
-            toggle(ui, &mut app.shuffle_unplayed_albums, tr!("settings-shuffle-unplayed-albums"));
         });
         divider(ui);
         setting_row(ui, tr!("settings-smart-shuffle"), Some(tr!("settings-smart-shuffle-desc")), |ui| {
@@ -3687,18 +3669,10 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
                 app.audio.set_skip_silence(app.skip_silence);
             }
         });
-        divider(ui);
-        setting_row(ui, tr!("settings-keep-screen-on"), Some(tr!("settings-keep-screen-on-desc")), |ui| {
-            toggle(ui, &mut app.keep_screen_on, tr!("settings-keep-screen-on"));
-        });
-        divider(ui);
-        setting_row(ui, tr!("settings-exclusive-audio"), Some(tr!("settings-exclusive-audio-desc")), |ui| {
-            toggle(ui, &mut app.exclusive_audio, tr!("settings-exclusive-audio"));
-        });
     });
 }
 
-/// Settings › Content & ratings: what's shown, and what a like or dislike does.
+/// Settings › Playback › Content (streamlined essential filters).
 fn settings_content(app: &mut App, ui: &mut Ui) {
     settings_section(ui, tr!("settings-content"), None, None, |ui| {
         setting_row(ui, tr!("settings-hide-explicit-songs"), Some(tr!("settings-hide-explicit-songs-desc")), |ui| {
@@ -3707,61 +3681,13 @@ fn settings_content(app: &mut App, ui: &mut Ui) {
             }
         });
         divider(ui);
-        setting_row(ui, tr!("settings-show-podcasts"), Some(tr!("settings-show-podcasts-desc")), |ui| {
-            if toggle(ui, &mut app.show_podcasts, tr!("settings-show-podcasts")).changed() {
-                app.set_show_podcasts();
-            }
-        });
-        divider(ui);
-        setting_row(ui, tr!("settings-show-comments"), Some(tr!("settings-show-comments-desc")), |ui| {
-            if toggle(ui, &mut app.show_comments, tr!("settings-show-comments")).changed() && !app.show_comments && app.np_tab == super::NpTab::Comments {
-                app.np_tab = super::NpTab::Art;
-            }
-        });
-        divider(ui);
-        // Only with hiding on: it's off (and shown off) until then.
-        ui.add_enabled_ui(app.hide_explicit, |ui| {
-            setting_row(ui, tr!("settings-use-youtubes-restricted-mode"), Some(tr!("settings-use-youtubes-restricted-mode-desc")), |ui| {
-                let mut on = app.hide_explicit && app.restricted_mode;
-                if toggle(ui, &mut on, tr!("settings-use-youtubes-restricted-mode")).changed() {
-                    app.restricted_mode = on;
-                    app.set_hide_explicit();
-                }
-            });
-        });
-    });
-    settings_section(ui, tr!("settings-song-ratings"), None, None, |ui| {
-        let ratings = &mut app.rating_settings;
-        for (i, (title, description, value)) in [
-            (tr!("settings-ratings-player-button"), tr!("settings-ratings-player-button-desc"), &mut ratings.player_button),
-            (tr!("settings-ratings-list-icons"), tr!("settings-ratings-list-icons-desc"), &mut ratings.list_icons),
-            (tr!("settings-ratings-dim-disliked"), tr!("settings-ratings-dim-disliked-desc"), &mut ratings.dim_disliked),
-            (tr!("settings-ratings-skip-disliked"), tr!("settings-ratings-skip-disliked-desc"), &mut ratings.skip_disliked),
-            (tr!("settings-ratings-dislike-notices"), tr!("settings-ratings-dislike-notices-desc"), &mut ratings.dislike_notices),
-            (tr!("settings-ratings-unlike-notices"), tr!("settings-ratings-unlike-notices-desc"), &mut ratings.unlike_notices),
-            (tr!("settings-ratings-safe-likes"), tr!("settings-ratings-safe-likes-desc"), &mut ratings.confirm_unlike),
-        ].into_iter().enumerate() {
-            if i != 0 {
-                divider(ui);
-            }
-            setting_row(ui, title, Some(description), |ui| {
-                toggle(ui, value, title);
-            });
-        }
-        divider(ui);
-        setting_row(ui, tr!("settings-ratings-hold-to-remove"), None, |ui| {
-            ui.add_enabled_ui(ratings.confirm_unlike, |ui| {
-                use super::ratings::{DEFAULT_UNLIKE_MS, MAX_UNLIKE_MS, MIN_UNLIKE_MS};
-                let font = egui::TextStyle::Body.resolve(ui.style());
-                let width = ui.painter().layout_no_wrap("8888 ms".to_owned(), font, theme::text()).size().x;
-                ui.add_sized(vec2(width, 26.0), egui::Label::new(format!("{:.0} ms", ratings.unlike_hold_ms)).halign(egui::Align::RIGHT));
-                slider_track(ui, &mut ratings.unlike_hold_ms, (MIN_UNLIKE_MS, MAX_UNLIKE_MS, 50.0), Some(DEFAULT_UNLIKE_MS), 112.0, tr!("settings-ratings-hold-to-remove"));
-            });
+        setting_row(ui, tr!("settings-ratings-skip-disliked"), Some(tr!("settings-ratings-skip-disliked-desc")), |ui| {
+            toggle(ui, &mut app.rating_settings.skip_disliked, tr!("settings-ratings-skip-disliked"));
         });
     });
 }
 
-/// Settings › Sound.
+/// Settings › Sound (streamlined core audio & output controls).
 fn settings_sound(app: &mut App, ui: &mut Ui) {
     settings_section(ui, tr!("settings-sound"), None, None, |ui| {
         let desc = normalization_desc(app);
@@ -3797,13 +3723,6 @@ fn settings_sound(app: &mut App, ui: &mut Ui) {
         let desc = if cfg!(windows) { tr!("settings-output-device-desc") } else { tr!("settings-output-device-desc-system") };
         setting_row(ui, tr!("settings-output-device"), Some(desc), |ui| {
             play_on_picker(app, ui);
-        });
-        divider(ui);
-        let label = tr!("settings-local-network");
-        setting_row(ui, label, Some(tr!("settings-local-network-desc")), |ui| {
-            if toggle(ui, &mut app.local_network, label).changed() {
-                app.set_local_network();
-            }
         });
     });
 }
@@ -3856,8 +3775,8 @@ fn settings_videos(app: &mut App, ui: &mut Ui) {
     });
 }
 
-/// Settings › Downloads.
-fn settings_downloads(app: &mut App, ui: &mut Ui) {
+/// Settings › General › Downloads (streamlined core download preferences).
+fn settings_downloads(_app: &mut App, ui: &mut Ui) {
     settings_section(ui, tr!("settings-downloads"), None, Some(tr!("settings-downloads-note")), |ui| {
         let folder = crate::downloads::folder().display().to_string();
         setting_row(ui, tr!("settings-download-folder"), Some(&folder), |ui| {
@@ -3867,29 +3786,6 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
             ui.add_space(6.0);
             if pill(ui, tr!("settings-open"), Some(icon::FOLDER_OPEN), false).clicked() {
                 crate::downloads::open_folder();
-            }
-        });
-        divider(ui);
-        setting_row(ui, tr!("settings-download-liked"), Some(tr!("settings-download-liked-desc")), |ui| {
-            let mut on = app.download_liked;
-            if toggle(ui, &mut on, tr!("settings-download-liked")).changed() {
-                app.keep_downloaded(super::lists::LIKED_MUSIC, on);
-            }
-        });
-        divider(ui);
-        setting_row(ui, tr!("settings-kept-cleanup"), Some(tr!("settings-kept-cleanup-desc")), |ui| {
-            let mut on = crate::downloads::cleanup();
-            if toggle(ui, &mut on, tr!("settings-kept-cleanup")).changed() {
-                crate::downloads::set_cleanup(on);
-                // Off: what kept playlists downloaded is the listener's from now on.
-                app.relist_kept();
-            }
-        });
-        divider(ui);
-        setting_row(ui, tr!("settings-folder-per-list"), Some(tr!("settings-folder-per-list-desc")), |ui| {
-            let mut on = crate::downloads::per_list();
-            if toggle(ui, &mut on, tr!("settings-folder-per-list")).changed() {
-                crate::downloads::set_per_list(on);
             }
         });
         divider(ui);
@@ -3935,23 +3831,6 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
                 }
             });
         });
-        if now == FileFormat::Opus {
-            divider(ui);
-            let label = |only: bool| if only { tr!("settings-no-opus-skip") } else { tr!("settings-no-opus-aac") };
-            let only = crate::downloads::opus_only();
-            setting_row(ui, tr!("settings-no-opus"), Some(tr!("settings-no-opus-desc")), |ui| {
-                let btn = dropdown_button(ui, label(only), 160.0, tr!("settings-no-opus"));
-                widgets::menu_popup(&btn).show(|ui| {
-                    widgets::menu_body(ui, 160.0);
-                    for o in [false, true] {
-                        if option_row(ui, label(o), o == only).clicked() {
-                            crate::downloads::set_opus_only(o);
-                            ui.close();
-                        }
-                    }
-                });
-            });
-        }
     });
 }
 
@@ -4060,39 +3939,18 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
         setting_row(ui, tr!("settings-quick-line-changes"), Some(tr!("settings-quick-line-changes-desc")), |ui| {
             toggle(ui, &mut app.quick_lyric_scroll, tr!("settings-quick-line-changes"));
         });
-        divider(ui);
-        setting_row(ui, tr!("settings-lyrics-full-frame-rate"), Some(tr!("settings-lyrics-full-frame-rate-desc")), |ui| {
-            toggle(ui, &mut app.lyrics_full_rate, tr!("settings-lyrics-full-frame-rate"));
-        });
     });
     settings_section(ui, tr!("settings-lyrics-timing"), None, None, |ui| {
-        // Offsets: seconds taken off the lyrics clock, as the extension's dock sets them.
-        for (i, (title, desc, which)) in [
-            (tr!("settings-timing-offset"), tr!("settings-timing-offset-desc"), 0),
-            (tr!("settings-word-synced-trim"), tr!("settings-word-synced-trim-desc"), 1),
-            (tr!("settings-line-synced-trim"), tr!("settings-line-synced-trim-desc"), 2),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if i > 0 {
-                divider(ui);
+        setting_row(ui, tr!("settings-timing-offset"), Some(tr!("settings-timing-offset-desc")), |ui| {
+            let v = &mut app.lyric_prefs.global_offset;
+            if ui.add(egui::Button::new("+").min_size(vec2(28.0, 26.0))).on_hover_text(tr!("settings-later")).clicked() {
+                *v = ((*v + 0.1) * 10.0).round() / 10.0;
             }
-            setting_row(ui, title, Some(desc), |ui| {
-                let v = match which {
-                    0 => &mut app.lyric_prefs.global_offset,
-                    1 => &mut app.lyric_prefs.word_trim,
-                    _ => &mut app.lyric_prefs.line_trim,
-                };
-                if ui.add(egui::Button::new("+").min_size(vec2(28.0, 26.0))).on_hover_text(tr!("settings-later")).clicked() {
-                    *v = ((*v + 0.1) * 10.0).round() / 10.0;
-                }
-                ui.label(egui::RichText::new(format!("{:+.1} s", *v).replace("+0.0", "0.0")).font(theme::semibold(13.0)));
-                if ui.add(egui::Button::new("−").min_size(vec2(28.0, 26.0))).on_hover_text(tr!("settings-earlier")).clicked() {
-                    *v = ((*v - 0.1) * 10.0).round() / 10.0;
-                }
-            });
-        }
+            ui.label(egui::RichText::new(format!("{:+.1} s", *v).replace("+0.0", "0.0")).font(theme::semibold(13.0)));
+            if ui.add(egui::Button::new("−").min_size(vec2(28.0, 26.0))).on_hover_text(tr!("settings-earlier")).clicked() {
+                *v = ((*v - 0.1) * 10.0).round() / 10.0;
+            }
+        });
     });
     settings_section(ui, tr!("settings-lyrics-sources"), None, None, |ui| {
         // Source order: the first enabled source with lyrics for a song is shown; the
@@ -4168,22 +4026,6 @@ fn percent_stepper(ui: &mut Ui, v: &mut f32, (min, max, step): (f32, f32, f32), 
     ui.label(egui::RichText::new(format!("{:.0}%", *v * 100.0)).font(theme::semibold(13.0)));
     if ui.add_enabled(*v > min + 0.001, egui::Button::new("−").min_size(vec2(28.0, 26.0))).on_hover_text(less).clicked() {
         *v = snap(*v - step).max(min);
-    }
-}
-
-/// Animation speed: [`percent_stepper`]'s steps, and one more past the fastest, Off (#446).
-fn anim_speed_stepper(ui: &mut Ui, v: &mut f32) {
-    let (min, max, step) = theme::ANIM_SPEED_RANGE;
-    let snap = |x: f32| (x * 100.0).round() / 100.0;
-    if ui.add_enabled(*v < theme::ANIM_OFF, egui::Button::new("+").min_size(vec2(28.0, 26.0))).on_hover_text(tr!("settings-faster")).clicked() {
-        *v = if *v >= max - 0.001 { theme::ANIM_OFF } else { snap(*v + step).min(max) };
-    }
-    // After the click: + at 400% shows Off at once.
-    let off = *v >= theme::ANIM_OFF;
-    let shown = if off { tr!("ui-off").to_owned() } else { format!("{:.0}%", *v * 100.0) };
-    ui.label(egui::RichText::new(shown).font(theme::semibold(13.0)));
-    if ui.add_enabled(*v > min + 0.001, egui::Button::new("−").min_size(vec2(28.0, 26.0))).on_hover_text(tr!("settings-slower")).clicked() {
-        *v = if off { max } else { snap(*v - step).max(min) };
     }
 }
 
@@ -4297,15 +4139,15 @@ fn settings_themes(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// Settings › Appearance: the background, the window and the type.
+/// Settings › Appearance: cleanly grouped into Mochi mascot, Background & Effects, and Typography & Scale.
 fn settings_appearance(app: &mut App, ui: &mut Ui) {
-    settings_section(ui, tr!("settings-appearance"), None, None, |ui| {
+    settings_section(ui, "Linh vật Mochi", None, None, |ui| {
         setting_row(
             ui,
-            "Linh vật Muziz",
+            "Mochi",
             Some("Hiển thị mèo neon Mochi tương tác theo nhịp nhạc trên thanh phát nhạc."),
             |ui| {
-                toggle(ui, &mut app.mascot_enabled, "Linh vật Muziz");
+                toggle(ui, &mut app.mascot_enabled, "Mochi");
             },
         );
         if app.mascot_enabled {
@@ -4319,19 +4161,8 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 },
             );
         }
-        divider(ui);
-        setting_row(ui, tr!("settings-always-show-seek-knob"), Some(tr!("settings-always-show-seek-knob-desc")), |ui| {
-            toggle(ui, &mut app.seek_knob_always, tr!("settings-always-show-seek-knob"));
-        });
-        divider(ui);
-        setting_row(ui, tr!("settings-centered-search-bar"), Some(tr!("settings-centered-search-bar-desc")), |ui| {
-            toggle(ui, &mut app.centered_search_bar, tr!("settings-centered-search-bar"));
-        });
-        if crate::backdrop::supported() {
-            divider(ui);
-            settings_backdrop(app, ui);
-        }
-        divider(ui);
+    });
+    settings_section(ui, "Nền & Hiệu ứng", None, None, |ui| {
         setting_row(ui, tr!("settings-animated-background"), Some(tr!("settings-animated-background-desc")), |ui| {
             toggle(ui, &mut app.anim_bg, tr!("settings-animated-background"));
         });
@@ -4344,33 +4175,8 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             percent_stepper(ui, &mut app.bg_brightness, super::shell::BG_BRIGHTNESS, tr!("settings-brighter"), tr!("settings-darker"));
         });
         divider(ui);
-        setting_row(ui, tr!("settings-flat-background"), Some(tr!("settings-flat-background-desc")), |ui| {
-            toggle(ui, &mut app.flat_bg, tr!("settings-flat-background"));
-            // Next to the toggle. Only a pick is kept, so the theme's colour follows light and dark.
-            if app.flat_bg {
-                ui.add_space(8.0);
-                let was = super::shell::base_color(app);
-                let mut c = was;
-                super::colorpick::button(ui, &mut c, tr!("settings-flat-background-colour"));
-                if c != was {
-                    app.flat_color = Some(c);
-                }
-            }
-        });
-        divider(ui);
-        setting_row(ui, tr!("settings-frosted-glass"), Some(tr!("settings-frosted-glass-desc")), |ui| {
-            toggle(ui, &mut app.glass_on, tr!("settings-frosted-glass"));
-        });
-        // Where the app draws the title bar itself: Windows, and Linux where it's asked to.
-        if super::titlebar::custom() {
-            divider(ui);
-            setting_row(ui, tr!("settings-classic-title-bar"), Some(tr!("settings-classic-title-bar-desc")), |ui| {
-                toggle(ui, &mut app.classic_titlebar, tr!("settings-classic-title-bar"));
-            });
-        }
-        divider(ui);
-        setting_row(ui, tr!("settings-pulse-with-the-music"), Some(tr!("settings-pulse-with-the-music-desc")), |ui| {
-            toggle(ui, &mut app.reactive_bg, tr!("settings-pulse-with-the-music"));
+        setting_row(ui, tr!("settings-dim-bright-covers"), Some(tr!("settings-dim-bright-covers-desc")), |ui| {
+            toggle(ui, &mut app.dim_bright, tr!("settings-dim-bright-covers"));
         });
         divider(ui);
         setting_row(ui, tr!("settings-visualizer"), Some(tr!("settings-visualizer-desc")), |ui| {
@@ -4378,11 +4184,18 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 app.audio.set_spectrum(app.visualizer);
             }
         });
-        divider(ui);
-        setting_row(ui, tr!("settings-dim-bright-covers"), Some(tr!("settings-dim-bright-covers-desc")), |ui| {
-            toggle(ui, &mut app.dim_bright, tr!("settings-dim-bright-covers"));
-        });
-        divider(ui);
+        if crate::backdrop::supported() {
+            divider(ui);
+            settings_backdrop(app, ui);
+        }
+        if super::titlebar::custom() {
+            divider(ui);
+            setting_row(ui, tr!("settings-classic-title-bar"), Some(tr!("settings-classic-title-bar-desc")), |ui| {
+                toggle(ui, &mut app.classic_titlebar, tr!("settings-classic-title-bar"));
+            });
+        }
+    });
+    settings_section(ui, "Chữ & Tỷ lệ", None, None, |ui| {
         setting_row(ui, tr!("settings-font"), Some(tr!("settings-font-desc")), |ui| {
             if let Some(name) = font_picker(ui) {
                 theme::set_font_choice(&name);
@@ -4392,20 +4205,6 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
         });
         divider(ui);
         settings_zoom(ui);
-        divider(ui);
-        setting_row(ui, tr!("settings-animation-speed"), Some(tr!("settings-animation-speed-desc")), |ui| {
-            anim_speed_stepper(ui, &mut app.anim_speed);
-        });
-        divider(ui);
-        setting_row(ui, tr!("settings-smooth-scrolling"), Some(tr!("settings-smooth-scrolling-desc")), |ui| {
-            toggle(ui, &mut app.smooth_scroll, tr!("settings-smooth-scrolling"));
-        });
-        if cfg!(target_os = "macos") {
-            divider(ui);
-            setting_row(ui, tr!("settings-rubber-band-scrolling"), Some(tr!("settings-rubber-band-scrolling-desc")), |ui| {
-                toggle(ui, &mut app.rubber_band, tr!("settings-rubber-band-scrolling"));
-            });
-        }
     });
 }
 
@@ -4432,18 +4231,56 @@ fn settings_zoom(ui: &mut Ui) {
     }
 }
 
-/// Settings › General › Language: the app's own text. It changes from the next start.
-fn settings_language(app: &mut App, ui: &mut Ui) {
+/// Settings › General › Language & Region: unified app language, song info language, and country.
+fn settings_language_and_region(app: &mut App, ui: &mut Ui) {
     use crate::i18n;
+    use crate::locale::{self, COUNTRIES, LANGUAGES};
     let system = tr!("settings-language-system", language = i18n::name(i18n::resolve(None)));
+    let mut pick = app.locale;
     settings_section(ui, tr!("settings-language"), None, None, |ui| {
         setting_row(ui, tr!("settings-language"), Some(tr!("settings-language-desc")), |ui| {
             let current = app.language.as_deref().map_or_else(|| system.clone(), i18n::name);
-            if let Some(pick) = language_picker(ui, &current, tr!("settings-language"), app.language.as_deref(), Some(&system), |lang| lang.locale) {
-                app.language = pick.map(str::to_owned);
+            if let Some(choice) = language_picker(ui, &current, tr!("settings-language"), app.language.as_deref(), Some(&system), |lang| lang.locale) {
+                app.language = choice.map(str::to_owned);
             }
         });
+        divider(ui);
+        setting_row(ui, tr!("settings-song-info-language"), Some(tr!("settings-song-info-language-desc")), |ui| {
+            let current = locale::language(pick.hl).map_or_else(|| pick.hl.to_owned(), locale::language_label);
+            let btn = dropdown_button(ui, &current, 210.0, tr!("settings-song-info-language"));
+            widgets::menu_popup(&btn).show(|ui| {
+                widgets::menu_body(ui, 260.0);
+                dropdown_list(ui, 320.0, |ui| {
+                    for l in LANGUAGES {
+                        if option_row(ui, &locale::language_label(l), l.0 == pick.hl).clicked() {
+                            pick.hl = l.0;
+                            ui.close();
+                        }
+                    }
+                });
+            });
+        });
+        divider(ui);
+        setting_row(ui, tr!("settings-song-info-country"), Some(tr!("settings-song-info-country-desc")), |ui| {
+            let current = i18n::country_name(pick.gl);
+            let btn = dropdown_button(ui, &current, 210.0, tr!("settings-song-info-country"));
+            widgets::menu_popup(&btn).show(|ui| {
+                widgets::menu_body(ui, 260.0);
+                dropdown_list(ui, 320.0, |ui| {
+                    for c in COUNTRIES {
+                        if option_row(ui, &i18n::country_name(c.0), c.0 == pick.gl).clicked() {
+                            pick.gl = c.0;
+                            ui.close();
+                        }
+                    }
+                });
+            });
+        });
     });
+    if pick != app.locale {
+        app.locale = pick;
+        app.set_locale();
+    }
 }
 
 /// Both settings use identical language rows. Interface language also offers the system default.
@@ -4481,60 +4318,6 @@ fn language_picker(
         });
     });
     pick
-}
-
-/// Settings › General › Song info: the language and country YouTube Music answers in,
-/// for titles, names and shelves. Applies at once.
-fn settings_song_info(app: &mut App, ui: &mut Ui) {
-    use crate::locale::{self, COUNTRIES, LANGUAGES};
-    let mut pick = app.locale;
-    settings_section(ui, tr!("settings-song-info"), None, None, |ui| {
-        setting_row(ui, tr!("settings-song-info-language"), Some(tr!("settings-song-info-language-desc")), |ui| {
-            let current = locale::language(pick.hl).map_or_else(|| pick.hl.to_owned(), locale::language_label);
-            let btn = dropdown_button(ui, &current, 210.0, tr!("settings-song-info-language"));
-            widgets::menu_popup(&btn).show(|ui| {
-                widgets::menu_body(ui, 260.0);
-                dropdown_list(ui, 320.0, |ui| {
-                    for l in LANGUAGES {
-                        if option_row(ui, &locale::language_label(l), l.0 == pick.hl).clicked() {
-                            pick.hl = l.0;
-                            ui.close();
-                        }
-                    }
-                });
-            });
-        });
-        divider(ui);
-        setting_row(ui, tr!("settings-song-info-country"), Some(tr!("settings-song-info-country-desc")), |ui| {
-            let current = crate::i18n::country_name(pick.gl);
-            let btn = dropdown_button(ui, &current, 210.0, tr!("settings-song-info-country"));
-            widgets::menu_popup(&btn).show(|ui| {
-                widgets::menu_body(ui, 260.0);
-                dropdown_list(ui, 320.0, |ui| {
-                    for c in COUNTRIES {
-                        if option_row(ui, &crate::i18n::country_name(c.0), c.0 == pick.gl).clicked() {
-                            pick.gl = c.0;
-                            ui.close();
-                        }
-                    }
-                });
-            });
-        });
-    });
-    if pick != app.locale {
-        app.locale = pick;
-        app.set_locale();
-    }
-}
-
-/// Settings › General › Sharing: whether Copy link and Share hand out youtube.com links
-/// rather than music.youtube.com ones. Applies at once.
-fn settings_sharing(app: &mut App, ui: &mut Ui) {
-    settings_section(ui, tr!("settings-sharing"), None, None, |ui| {
-        setting_row(ui, tr!("settings-youtube-links"), Some(tr!("settings-youtube-links-desc")), |ui| {
-            toggle(ui, &mut app.youtube_links, tr!("settings-youtube-links"));
-        });
-    });
 }
 
 /// Settings › General › Home: the sections hidden from Home (each one's ⋮ › Hide this
@@ -4695,7 +4478,7 @@ fn settings_advanced(app: &mut App, ui: &mut Ui) {
     });
 }
 
-/// Settings › Mini player.
+/// Settings › Mini player: grouped into Display & Style and Window Behavior.
 fn settings_mini(app: &mut App, ui: &mut Ui) {
     use super::mini;
     let dir = app.backend.data_dir().to_owned();
@@ -4705,11 +4488,7 @@ fn settings_mini(app: &mut App, ui: &mut Ui) {
     } else {
         tr!("settings-pill-mini-player-desc-needs-opengl")
     };
-    settings_section(ui, tr!("settings-mini-player"), None, None, |ui| {
-        setting_row(ui, tr!("settings-auto-mini-player"), Some(tr!("settings-auto-mini-player-desc")), |ui| {
-            toggle(ui, &mut app.auto_mini_on_focus_loss, tr!("settings-auto-mini-player"));
-        });
-        divider(ui);
+    settings_section(ui, "Hiển thị & Phong cách", None, None, |ui| {
         ui.add_enabled_ui(opengl, |ui| {
             setting_row(ui, tr!("settings-pill-mini-player"), Some(desc), |ui| {
                 let mut on = opengl && mini::pill_saved(&dir);
@@ -4738,7 +4517,6 @@ fn settings_mini(app: &mut App, ui: &mut Ui) {
                 });
                 divider(ui);
                 setting_row_wide(ui, tr!("settings-mini-cover-opacity"), None, SLIDER_W, |ui| {
-                    // Fills from the left like a level; a double-click still goes to 100%.
                     step_slider_home(ui, &mut app.mini.cover_opacity, (0.0, 100.0, 1.0), Some(0.0), Some(100.0), |v| format!("{}%", v.round() as u32), tr!("settings-mini-cover-opacity"));
                 });
             }
@@ -4746,6 +4524,11 @@ fn settings_mini(app: &mut App, ui: &mut Ui) {
             setting_row_wide(ui, tr!("settings-mini-pill-opacity"), Some(tr!("settings-mini-pill-opacity-desc")), SLIDER_W, |ui| {
                 step_slider_home(ui, &mut app.mini.pill_opacity, (10.0, 100.0, 1.0), Some(10.0), Some(100.0), |v| format!("{}%", v.round() as u32), tr!("settings-mini-pill-opacity"));
             });
+        });
+    });
+    settings_section(ui, "Hành vi cửa sổ", None, None, |ui| {
+        setting_row(ui, tr!("settings-auto-mini-player"), Some(tr!("settings-auto-mini-player-desc")), |ui| {
+            toggle(ui, &mut app.auto_mini_on_focus_loss, tr!("settings-auto-mini-player"));
         });
         divider(ui);
         setting_row(ui, tr!("settings-keep-on-top"), Some(tr!("settings-keep-on-top-desc")), |ui| {
@@ -4765,7 +4548,6 @@ fn settings_mini(app: &mut App, ui: &mut Ui) {
         setting_row(ui, tr!("settings-mini-swipe"), Some(tr!("settings-mini-swipe-desc")), |ui| {
             toggle(ui, &mut app.mini.swipe_to_corner, tr!("settings-mini-swipe"));
         });
-        // winit can't keep a Wayland window above others; an X11 one (XWayland) can.
         if crate::wayland_session() {
             divider(ui);
             setting_row(ui, tr!("settings-keep-on-top-wayland"), Some(tr!("settings-keep-on-top-wayland-desc")), |ui| {
@@ -4825,7 +4607,8 @@ fn settings_app_icon(app: &mut App, ui: &mut Ui) {
     });
 }
 
-/// Settings › Connections, above Discord's sections (`presence::settings`).
+/// Settings › Connections (removed from streamlined Settings UI).
+#[allow(dead_code)]
 fn settings_connections(app: &mut App, ui: &mut Ui) {
     let mut remote_enabled = app.remote_enabled;
     settings_section(ui, tr!("settings-connections"), None, None, |ui| {
@@ -4898,55 +4681,6 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
     app.remote_enabled = remote_enabled;
 }
 
-/// The fixed in-window shortcuts, below the editable ones.
-#[allow(dead_code)]
-fn settings_shortcuts(ui: &mut Ui) {
-    settings_section(ui, tr!("settings-other-keyboard-shortcuts"), None, None, |ui| {
-        let keys: &[(&str, &[&str])] = &[
-            (tr!("settings-play-pause"), &[tr!("settings-space")]),
-            (tr!("settings-next-previous-song"), &[tr!("settings-ctrl"), "→ / ←"]),
-            (tr!("settings-next-previous-song"), &[tr!("settings-shift"), "N / P"]),
-            (tr!("settings-volume-up-down"), &[tr!("settings-ctrl"), "↑ / ↓"]),
-            (tr!("settings-shortcut-seek"), &["← / →"]),
-            (tr!("settings-shortcut-like"), &["+"]),
-            (tr!("settings-shortcut-command-palette"), &[tr!("settings-ctrl"), "K"]),
-            (tr!("settings-search"), &[tr!("settings-ctrl"), "F"]),
-            (tr!("settings-shortcut-find-in-list"), &[tr!("settings-ctrl"), tr!("settings-shift"), "F"]),
-            (tr!("settings-lyrics-and-now-playing"), &["L"]),
-            (tr!("settings-shortcut-queue"), &["Q"]),
-            (tr!("settings-shortcut-full-screen"), &["F / F11"]),
-            (tr!("settings-shortcut-video-fill"), &["Z"]),
-            (tr!("settings-mini-player-on-off"), &[tr!("settings-ctrl"), "M"]),
-            (tr!("settings-back-forward"), &[tr!("settings-alt"), "← / →"]),
-            (tr!("settings-shortcut-back-forward-mouse"), &[tr!("settings-side-buttons")]),
-            (tr!("settings-refresh-the-page"), &[tr!("settings-f5-ctrl-r")]),
-            (tr!("settings-zoom-in-out"), &[tr!("settings-ctrl"), "+ / −"]),
-            (tr!("settings-shortcut-zoom-reset"), &[tr!("settings-ctrl"), "0"]),
-            (tr!("settings-shortcut-leave"), &[tr!("settings-esc")]),
-            (tr!("settings-shortcut-undo"), &[tr!("settings-ctrl"), "Z"]),
-            (tr!("settings-shortcut-quit"), &[tr!("settings-ctrl"), "Q"]),
-        ];
-        for (i, (what, combo)) in keys.iter().enumerate() {
-            if !filter_show(ui, &format!("{what} {}", combo.join(" "))) {
-                continue;
-            }
-            if i > 0 {
-                divider(ui);
-            }
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-            ui.painter().text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, *what, theme::regular(14.0), theme::text());
-            let mut x = rect.right();
-            for (j, k) in combo.iter().enumerate().rev() {
-                x = keycap(ui, pos2(x, rect.center().y), k) - 6.0;
-                if j > 0 {
-                    let plus = ui.painter().text(pos2(x, rect.center().y), Align2::RIGHT_CENTER, "+", theme::regular(13.0), theme::text_dim());
-                    x = plus.left() - 6.0;
-                }
-            }
-        }
-    });
-}
-
 /// Settings › About (Liner-inspired Brand Hero Card + Update Check + all existing Muziz details & credits).
 fn settings_about(app: &mut App, ui: &mut Ui) {
     let version = crate::update::display_version();
@@ -4955,8 +4689,8 @@ fn settings_about(app: &mut App, ui: &mut Ui) {
     // 1. Liner-style Hero Brand Card (with Figma MUZIZ vector watermark filling full card width)
     if !filtering() {
         const WM_SVG: &str = include_str!("../../assets/muziz-watermark.svg");
-        const WM_VB_W: f32 = 1096.5;
-        const WM_VB_H: f32 = 374.29;
+        const WM_VB_W: f32 = 1136.99;
+        const WM_VB_H: f32 = 374.91;
 
         let short_ver = env!("CARGO_PKG_VERSION");
         let w = ui.available_width();
@@ -4968,11 +4702,11 @@ fn settings_about(app: &mut App, ui: &mut Ui) {
         ui.painter().rect_filled(card, 16.0, card_bg);
         ui.painter().rect_stroke(card, 16.0, egui::Stroke::new(1.0, card_rim), egui::StrokeKind::Inside);
 
-        // Official Figma MY MUZIZ vector wordmark watermark (`4177:23845`), filling max card width edge-to-edge.
-        let wm_id = egui::Id::unique("muziz-about-watermark-tex-v2");
+        // Official Figma MY MUZIZ vector wordmark watermark (`4192:23998`), filling max card width edge-to-edge.
+        let wm_id = egui::Id::unique("muziz-about-watermark-tex-v4");
         let wm_tex = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(wm_id)).unwrap_or_else(|| {
             let elements = super::svg_icon::parse_svg_elements(WM_SVG);
-            let (pw, ph) = (1097usize, 374usize);
+            let (pw, ph) = (1137usize, 375usize);
             let alpha = super::svg_icon::rasterize_svg_alpha_rect(&elements, WM_VB_W, WM_VB_H, pw, ph);
             let pixels: Vec<Color32> = alpha
                 .into_iter()
@@ -6202,12 +5936,11 @@ fn settings_equalizer(app: &mut App, ui: &mut Ui) {
 }
 
 fn settings_tempo(app: &mut App, ui: &mut Ui) {
-    let jam = app.jam.active();
-    settings_section(ui, tr!("settings-playback-speed"), None, jam.then(tempo_in_jam), |ui| {
+    settings_section(ui, tr!("settings-playback-speed"), None, None, |ui| {
         setting_row(ui, tr!("settings-playback-speed"), Some(tr!("settings-playback-speed-desc")), |ui| {
             toggle(ui, &mut app.tempo_on, tr!("settings-playback-speed"));
         });
-        ui.add_enabled_ui(app.tempo_on && !jam, |ui| {
+        ui.add_enabled_ui(app.tempo_on, |ui| {
             use crate::audio::tempo::{MAX_SPEED, MIN_SPEED};
             divider(ui);
             setting_row_wide(ui, tr!("settings-speed"), None, SLIDER_W, |ui| {
@@ -6245,10 +5978,6 @@ fn settings_tempo(app: &mut App, ui: &mut Ui) {
             });
         });
     });
-}
-
-pub(super) fn tempo_in_jam() -> &'static str {
-    tr!("settings-playback-speed-jam-note")
 }
 
 /// A speed as it's shown: 1×, 1.5×, 1.25×.
@@ -7016,25 +6745,12 @@ mod settings_search_tests {
             assert!(!tab.label().is_empty());
             assert_ne!(tab.badge_color(), Color32::TRANSPARENT);
         }
-        // Group ordering: Accounts -> Look -> Listening -> App, without Themes/AppIcon/Discord/Shortcuts.
+        // Streamlined group ordering: Accounts -> Look -> Listening -> App.
         let groups = SettingsTab::groups();
-        assert_eq!(groups[0].1, &[SettingsTab::Account, SettingsTab::YouTube, SettingsTab::Connections]);
+        assert_eq!(groups[0].1, &[SettingsTab::Account, SettingsTab::YouTube]);
         assert_eq!(groups[1].1, &[SettingsTab::Appearance, SettingsTab::Mini]);
-        assert_eq!(
-            groups[2].1,
-            &[
-                SettingsTab::Playback,
-                SettingsTab::Sound,
-                SettingsTab::Equalizer,
-                SettingsTab::Lyrics,
-                SettingsTab::Videos,
-                SettingsTab::Content,
-            ]
-        );
-        assert_eq!(
-            groups[3].1,
-            &[SettingsTab::General, SettingsTab::Downloads, SettingsTab::Advanced, SettingsTab::About]
-        );
+        assert_eq!(groups[2].1, &[SettingsTab::Playback, SettingsTab::Sound, SettingsTab::Lyrics]);
+        assert_eq!(groups[3].1, &[SettingsTab::General, SettingsTab::About]);
         let ctx = egui::Context::default();
         assert_eq!(sync_settings_history(&ctx, SettingsTab::Account), (false, false));
         assert_eq!(sync_settings_history(&ctx, SettingsTab::Playback), (true, false));

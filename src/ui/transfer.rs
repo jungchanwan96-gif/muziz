@@ -141,13 +141,13 @@ fn big_button(ui: &mut Ui, label: &str, accent: Color32, enabled: bool, width: f
 }
 
 fn breadcrumb(app: &mut App, ui: &mut Ui) {
-    let g = widgets::galley(ui, &[crate::tr!("settings-title"), crate::tr!("settings-connections"), crate::tr!("transfer-title")].join(" › "), theme::regular(13.0), theme::text_dim(), 400.0);
+    let g = widgets::galley(ui, &[crate::tr!("settings-title"), crate::tr!("settings-account"), crate::tr!("transfer-title")].join(" › "), theme::regular(13.0), theme::text_dim(), 400.0);
     let (rect, resp) = ui.allocate_exact_size(g.size(), Sense::click());
     let resp = named(resp, crate::tr!("transfer-back-settings")).on_hover_cursor(egui::CursorIcon::PointingHand);
     let c = if resp.hovered() { theme::text() } else { theme::text_dim() };
     ui.painter().galley(rect.min, g, c);
     if resp.clicked() {
-        app.settings_tab = super::pages::SettingsTab::Connections;
+        app.settings_tab = super::pages::SettingsTab::Account;
         app.settings_page = true;
         app.actions.push(Action::Go(Page::Settings));
     }
@@ -1847,6 +1847,7 @@ fn failed(app: &mut App, ui: &mut Ui, e: &str) {
 // ------------------------------------------------------------ settings, sidebar
 
 /// Settings › Import.
+#[allow(dead_code)]
 pub fn settings_section(app: &mut App, ui: &mut Ui) {
     let xfer = app.transfer.clone();
     xfer.ensure_account(&app.backend);

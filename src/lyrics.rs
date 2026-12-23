@@ -582,6 +582,7 @@ impl Client {
                 }
             }
         }
+        sanitize_sources(&mut sources, q);
         sources.sort_by_key(|l| Provider::ALL.iter().position(|p| *p == l.provider));
         let set = LyricsSet { sources };
         if crate::lyrics_cache::cacheable(all_ok, q.duration) {
@@ -695,57 +696,109 @@ impl Client {
     /// timing it has, with its translation and romanization.
     async fn fetch_netease(&self, q: &Query<'_>) -> anyhow::Result<Vec<Lyrics>> {
         let (Some(duration), false) = (q.duration, q.main_artist.trim().is_empty()) else { return Ok(vec![]) };
+        let bases = crate::source_health::lyrics_urls("netease", NETEASE);
+        if bases.is_empty() {
+            return Ok(vec![]);
+        }
         let duration = duration.saturating_mul(1000);
         // Searched by the title before its translation: "孤勇者 - Warrior of the Darkness"
         // finds nothing.
         let query = format!("{} {}", netease_base(q.bare_song).as_deref().unwrap_or(q.bare_song), q.main_artist);
-        let get = |path: &str| self.http.get(format!("{NETEASE}{path}")).header(reqwest::header::REFERER, NETEASE)
-            .header(reqwest::header::USER_AGENT, "Mozilla/5.0").timeout(Duration::from_secs(4));
-        // `cloudsearch` lists artists' and songs' other names too ("Jay Chou" for 周杰伦).
-        let found: Value = get("/api/cloudsearch/pc").query(&[("s", query.as_str()), ("type", "1"), ("limit", "10")])
-            .send().await?.error_for_status()?.json().await?;
-        let lyrics = |id: u64| async move {
-            let lyrics: Value = get("/api/song/lyric/v1").query(&[("id", id.to_string().as_str()), ("lv", "-1"), ("tv", "-1"), ("rv", "-1"), ("yv", "-1")])
-                .send().await?.error_for_status()?.json().await?;
-            anyhow::Ok(netease_lyrics(&lyrics, duration.min(i32::MAX as u32) as i32))
-        };
-        let mut ids = netease_matches(&found["result"]["songs"], q.bare_song, q.main_artist, duration).into_iter();
-        let Some(id) = ids.next() else { return Ok(vec![]) };
-        let mut first = lyrics(id).await?;
-        let word = |l: &Lyrics| l.provider == Provider::NeteaseWord;
-        // A single can have its lyrics line by line where the album has each word timed
-        // ("Lemon"): up to two more releases are asked for those, both at once. Only their
-        // word timing is taken, so this release's lines and translation stay.
-        if !first.iter().any(word) {
-            let (a, b) = (ids.next(), ids.next());
-            let ask = |id: Option<u64>| async move { if let Some(id) = id { Some(lyrics(id).await) } else { None } };
-            let (a, b) = tokio::join!(ask(a), ask(b));
-            for other in [a, b].into_iter().flatten() {
-                match other {
-                    Ok(other) if other.iter().any(word) => {
-                        first.extend(other.into_iter().filter(word));
-                        break;
+        let mut last_err = None;
+        for base in bases {
+            let base = base.trim_end_matches('/').to_owned();
+            let get = |path: &str| self.http.get(format!("{base}{path}")).header(reqwest::header::REFERER, base.as_str())
+                .header(reqwest::header::USER_AGENT, "Mozilla/5.0").timeout(Duration::from_secs(4));
+            // `cloudsearch` lists artists' and songs' other names too ("Jay Chou" for 周杰伦).
+            let found_res = async {
+                let v: Value = get("/api/cloudsearch/pc").query(&[("s", query.as_str()), ("type", "1"), ("limit", "10")])
+                    .send().await?.error_for_status()?.json().await?;
+                anyhow::Ok(v)
+            }.await;
+            let found = match found_res {
+                Ok(v) => v,
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            let lyrics = |id: u64| async move {
+                let lyrics: Value = get("/api/song/lyric/v1").query(&[("id", id.to_string().as_str()), ("lv", "-1"), ("tv", "-1"), ("rv", "-1"), ("yv", "-1")])
+                    .send().await?.error_for_status()?.json().await?;
+                anyhow::Ok(netease_lyrics(&lyrics, duration.min(i32::MAX as u32) as i32))
+            };
+            let mut ids = netease_matches(&found["result"]["songs"], q.bare_song, q.main_artist, duration).into_iter();
+            let Some(id) = ids.next() else {
+                crate::source_health::record_ok("netease");
+                return Ok(vec![]);
+            };
+            let mut first = match lyrics(id).await {
+                Ok(v) => {
+                    crate::source_health::record_ok("netease");
+                    v
+                }
+                Err(e) => {
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            let word = |l: &Lyrics| l.provider == Provider::NeteaseWord;
+            // A single can have its lyrics line by line where the album has each word timed
+            // ("Lemon"): up to two more releases are asked for those, both at once. Only their
+            // word timing is taken, so this release's lines and translation stay.
+            if !first.iter().any(word) {
+                let (a, b) = (ids.next(), ids.next());
+                let ask = |id: Option<u64>| async move { if let Some(id) = id { Some(lyrics(id).await) } else { None } };
+                let (a, b) = tokio::join!(ask(a), ask(b));
+                for other in [a, b].into_iter().flatten() {
+                    match other {
+                        Ok(other) if other.iter().any(word) => {
+                            first.extend(other.into_iter().filter(word));
+                            break;
+                        }
+                        Ok(_) => {}
+                        Err(e) => log::info!("NetEase: another release's lyrics: {e:#}"),
                     }
-                    Ok(_) => {}
-                    Err(e) => log::info!("NetEase: another release's lyrics: {e:#}"),
                 }
             }
+            return Ok(first);
         }
-        Ok(first)
+        crate::source_health::record_fail("netease");
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("netease unavailable")))
     }
 
     async fn fetch_unison(&self, q: &Query<'_>) -> anyhow::Result<Vec<Lyrics>> {
+        let urls = crate::source_health::lyrics_urls("unison", UNISON_API);
+        if urls.is_empty() {
+            return Ok(vec![]);
+        }
         let mut params = vec![("v", q.video_id.to_owned()), ("song", q.song.to_owned()), ("artist", q.artist.to_owned())];
         params.push(("duration", q.duration.unwrap_or(0).to_string()));
         if let Some(a) = q.album {
             params.push(("album", a.to_owned()));
         }
-        let resp = self.http.get(UNISON_API).query(&params).timeout(Duration::from_secs(10)).send().await?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(vec![]);
+        let mut last_err = None;
+        for url in urls {
+            match self.http.get(&url).query(&params).timeout(Duration::from_secs(10)).send().await {
+                Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
+                    crate::source_health::record_ok("unison");
+                    return Ok(vec![]);
+                }
+                Ok(resp) => match resp.error_for_status() {
+                    Ok(ok) => match ok.json::<Value>().await {
+                        Ok(v) => {
+                            crate::source_health::record_ok("unison");
+                            return Ok(from_unison(&v["data"], q.video_id, q.duration.unwrap_or(0) as i32 * 1000));
+                        }
+                        Err(e) => last_err = Some(e.into()),
+                    },
+                    Err(e) => last_err = Some(e.into()),
+                },
+                Err(e) => last_err = Some(e.into()),
+            }
         }
-        let v: Value = resp.error_for_status()?.json().await?;
-        Ok(from_unison(&v["data"], q.video_id, q.duration.unwrap_or(0) as i32 * 1000))
+        crate::source_health::record_fail("unison");
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("unison unavailable")))
     }
 
     /// LRCLib's best match by bare title and first artist: within 3 s of the song's length
@@ -759,22 +812,45 @@ impl Client {
     }
 
     async fn search_lrclib(&self, title: &str, artist: &str) -> anyhow::Result<Vec<Value>> {
-        Ok(self.http
-            .get(LRCLIB_SEARCH)
-            .query(&[("track_name", title), ("artist_name", artist)])
-            // LRCLib asks clients to say who they are.
-            .header(reqwest::header::USER_AGENT, concat!("Muziz/", env!("CARGO_PKG_VERSION"), " (https://github.com/jungchanwan96-gif/muziz)"))
-            .timeout(Duration::from_secs(10))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?)
+        let urls = crate::source_health::lyrics_urls("lrclib", LRCLIB_SEARCH);
+        if urls.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut last_err = None;
+        for url in urls {
+            let res = self.http
+                .get(&url)
+                .query(&[("track_name", title), ("artist_name", artist)])
+                // LRCLib asks clients to say who they are.
+                .header(reqwest::header::USER_AGENT, concat!("Muziz/", env!("CARGO_PKG_VERSION"), " (https://github.com/jungchanwan96-gif/muziz)"))
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await;
+            match res {
+                Ok(resp) => match resp.error_for_status() {
+                    Ok(ok) => match ok.json::<Vec<Value>>().await {
+                        Ok(v) => {
+                            crate::source_health::record_ok("lrclib");
+                            return Ok(v);
+                        }
+                        Err(e) => last_err = Some(e.into()),
+                    },
+                    Err(e) => last_err = Some(e.into()),
+                },
+                Err(e) => last_err = Some(e.into()),
+            }
+        }
+        crate::source_health::record_fail("lrclib");
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("lrclib unavailable")))
     }
 
     /// LyricsPlus public aggregator (Apple Music, LyricsPlus, Deezer, QQ Music, Musixmatch).
     async fn fetch_lyricsplus(&self, q: &Query<'_>) -> anyhow::Result<Vec<Lyrics>> {
         let Some((title, artist)) = preferred_query_names(q) else { return Ok(vec![]) };
+        let urls = crate::source_health::lyrics_urls("lyricsplus", LYRICSPLUS_API);
+        if urls.is_empty() {
+            return Ok(vec![]);
+        }
         let mut params = vec![("title", title.to_owned()), ("artist", artist.to_owned())];
         if let Some(a) = q.album.map(str::trim).filter(|a| !a.is_empty()) {
             params.push(("album", a.to_owned()));
@@ -782,23 +858,37 @@ impl Client {
         if let Some(d) = q.duration.filter(|d| *d > 0) {
             params.push(("duration", d.to_string()));
         }
-        let resp = self.http
-            .get(LYRICSPLUS_API)
-            .query(&params)
-            .header(reqwest::header::USER_AGENT, USER_AGENT)
-            .timeout(Duration::from_secs(6))
-            .send()
-            .await?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(vec![]);
+        let mut last_err = None;
+        for url in urls {
+            match self.http.get(&url).query(&params).header(reqwest::header::USER_AGENT, USER_AGENT).timeout(Duration::from_secs(9)).send().await {
+                Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
+                    crate::source_health::record_ok("lyricsplus");
+                    return Ok(vec![]);
+                }
+                Ok(resp) => match resp.error_for_status() {
+                    Ok(ok) => match ok.json::<Value>().await {
+                        Ok(v) => {
+                            crate::source_health::record_ok("lyricsplus");
+                            return Ok(from_lyricsplus(&v, title, artist, q.duration.unwrap_or(0) as i32 * 1000));
+                        }
+                        Err(e) => last_err = Some(e.into()),
+                    },
+                    Err(e) => last_err = Some(e.into()),
+                },
+                Err(e) => last_err = Some(e.into()),
+            }
         }
-        let v: Value = resp.error_for_status()?.json().await?;
-        Ok(from_lyricsplus(&v, title, artist, q.duration.unwrap_or(0) as i32 * 1000))
+        crate::source_health::record_fail("lyricsplus");
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("lyricsplus unavailable")))
     }
 
     /// Apple Music TTML directly via public iTunes track lookup and Paxsenix TTML mirror.
     async fn fetch_apple_music(&self, q: &Query<'_>) -> anyhow::Result<Vec<Lyrics>> {
         let Some((title, artist)) = preferred_query_names(q) else { return Ok(vec![]) };
+        let urls = crate::source_health::lyrics_urls("paxsenix_apple", PAXSENIX_APPLE_LYRICS);
+        if urls.is_empty() {
+            return Ok(vec![]);
+        }
         let term = format!("{title} {artist}");
         let search: Value = self.http
             .get(ITUNES_SEARCH)
@@ -812,21 +902,44 @@ impl Client {
             .await?;
         let dur_ms = q.duration.unwrap_or(0);
         let ids = itunes_match_ids(&search["results"], title, artist, dur_ms.saturating_mul(1000));
+        let mut last_err = None;
         for id in ids.into_iter().take(2) {
-            let resp = self.http
-                .get(PAXSENIX_APPLE_LYRICS)
-                .query(&[("id", id.to_string().as_str()), ("ttml", "true"), ("v", "2")])
-                .header(reqwest::header::USER_AGENT, USER_AGENT)
-                .timeout(Duration::from_secs(6))
-                .send()
-                .await?;
-            if resp.status() == reqwest::StatusCode::NOT_FOUND {
-                continue;
+            let mut got_response = false;
+            for url in &urls {
+                match self.http
+                    .get(url)
+                    .query(&[("id", id.to_string().as_str()), ("ttml", "true"), ("v", "2")])
+                    .header(reqwest::header::USER_AGENT, USER_AGENT)
+                    .timeout(Duration::from_secs(6))
+                    .send()
+                    .await
+                {
+                    Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
+                        crate::source_health::record_ok("paxsenix_apple");
+                        got_response = true;
+                        break;
+                    }
+                    Ok(resp) => match resp.error_for_status() {
+                        Ok(ok) => match ok.json::<Value>().await {
+                            Ok(v) => {
+                                crate::source_health::record_ok("paxsenix_apple");
+                                let out = from_apple_ttml(&v, dur_ms as i32 * 1000);
+                                if !out.is_empty() {
+                                    return Ok(out);
+                                }
+                                got_response = true;
+                                break;
+                            }
+                            Err(e) => last_err = Some(e.into()),
+                        },
+                        Err(e) => last_err = Some(e.into()),
+                    },
+                    Err(e) => last_err = Some(e.into()),
+                }
             }
-            let v: Value = resp.error_for_status()?.json().await?;
-            let out = from_apple_ttml(&v, dur_ms as i32 * 1000);
-            if !out.is_empty() {
-                return Ok(out);
+            if !got_response && last_err.is_some() {
+                crate::source_health::record_fail("paxsenix_apple");
+                return Err(last_err.unwrap());
             }
         }
         Ok(vec![])
@@ -835,21 +948,36 @@ impl Client {
     /// Plain-lyrics fallback from Lyrics.ovh when synced and primary sources found nothing.
     async fn fetch_lyrics_ovh(&self, q: &Query<'_>) -> anyhow::Result<Vec<Lyrics>> {
         let Some((title, artist)) = preferred_query_names(q) else { return Ok(vec![]) };
-        let mut url = reqwest::Url::parse(LYRICS_OVH)?;
-        url.path_segments_mut()
-            .map_err(|()| anyhow::anyhow!("lyrics.ovh base URL takes segments"))?
-            .extend([artist, title]);
-        let resp = self.http
-            .get(url)
-            .header(reqwest::header::USER_AGENT, USER_AGENT)
-            .timeout(Duration::from_secs(5))
-            .send()
-            .await?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        let urls = crate::source_health::lyrics_urls("lyrics_ovh", LYRICS_OVH);
+        if urls.is_empty() {
             return Ok(vec![]);
         }
-        let v: Value = resp.error_for_status()?.json().await?;
-        Ok(from_lyrics_ovh(&v))
+        let mut last_err = None;
+        for base in urls {
+            let Ok(mut url) = reqwest::Url::parse(&base) else { continue };
+            if url.path_segments_mut().map(|mut p| { p.pop_if_empty().extend([artist, title]); }).is_err() {
+                continue;
+            }
+            match self.http.get(url).header(reqwest::header::USER_AGENT, USER_AGENT).timeout(Duration::from_secs(5)).send().await {
+                Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
+                    crate::source_health::record_ok("lyrics_ovh");
+                    return Ok(vec![]);
+                }
+                Ok(resp) => match resp.error_for_status() {
+                    Ok(ok) => match ok.json::<Value>().await {
+                        Ok(v) => {
+                            crate::source_health::record_ok("lyrics_ovh");
+                            return Ok(from_lyrics_ovh(&v));
+                        }
+                        Err(e) => last_err = Some(e.into()),
+                    },
+                    Err(e) => last_err = Some(e.into()),
+                },
+                Err(e) => last_err = Some(e.into()),
+            }
+        }
+        crate::source_health::record_fail("lyrics_ovh");
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("lyrics.ovh unavailable")))
     }
 
     /// A valid JWT, from cache or by running the Turnstile challenge.
@@ -933,10 +1061,18 @@ fn proxy_retry(direct: bool) -> Duration {
 }
 
 /// The lyrics proxy's base URL (ending in `/`), given `YTM_LYRICS_SERVER`'s value: the
-/// built-in one when unset, none when empty or `off`.
+/// remote-configured one (falling back to built-in `LYRICS_PROXY`) when unset, none when empty or `off`.
 fn lyrics_proxy(var: Option<&str>) -> Option<String> {
+    let owned: String;
     let url = match var.map(str::trim) {
-        None => LYRICS_PROXY,
+        None => {
+            let mut urls = crate::source_health::lyrics_urls("better_lyrics_proxy", LYRICS_PROXY);
+            if urls.is_empty() {
+                return None;
+            }
+            owned = urls.remove(0);
+            owned.as_str()
+        }
         Some(v) if v.is_empty() || v.eq_ignore_ascii_case("off") => return None,
         Some(v) => v,
     };
@@ -1664,7 +1800,7 @@ fn from_lyricsplus(v: &Value, expected_title: &str, expected_artist: &str, dur_m
     let meta_ms = meta["totalDuration"].as_str().map(ttml_time).unwrap_or(0);
     // Reject mismatched remixes/edits or fallback wrong songs.
     if dur_ms > 0 && meta_ms > 0 {
-        if dur_ms.abs_diff(meta_ms) > 8_000 {
+        if dur_ms.abs_diff(meta_ms) > 5_000 {
             return vec![];
         }
     } else if title_match != TitleMatch::Exact || !exact_artist {
@@ -2077,15 +2213,209 @@ pub fn parse_lrc(text: &str, song_ms: i32) -> Vec<Line> {
         }
     }
     if let Some(off) = meta.get("offset") {
-        let off = (off.trim().parse::<f64>().unwrap_or(0.0) * 1000.0) as i32;
-        for a in &mut lines {
-            a.start -= off;
-            for p in &mut a.parts {
-                p.start -= off;
+        let off = parse_lrc_offset_ms(off);
+        if off != 0 {
+            for a in &mut lines {
+                a.start = (a.start - off).max(0);
+                for p in &mut a.parts {
+                    p.start = (p.start - off).max(0);
+                }
             }
         }
     }
     lines
+}
+
+/// Parse an LRC `[offset:...]` tag into milliseconds. Standard LRC uses integer milliseconds
+/// (`+500`, `-1200`), whereas Better Lyrics' decimal notation (`+0.5`, `-1.25`) uses seconds.
+fn parse_lrc_offset_ms(raw: &str) -> i32 {
+    let s = raw.trim();
+    let Ok(v) = s.parse::<f64>() else { return 0 };
+    if !v.is_finite() {
+        return 0;
+    }
+    let ms = if s.contains('.') && v.abs() <= 60.0 { v * 1000.0 } else { v };
+    ms.round().clamp(-60_000.0, 60_000.0) as i32
+}
+
+fn is_cjk_char(c: char) -> bool {
+    matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '\u{3040}'..='\u{30FF}' | '\u{AC00}'..='\u{D7AF}')
+}
+
+fn cjk_ratio(l: &Lyrics) -> f32 {
+    let mut alpha = 0u32;
+    let mut cjk = 0u32;
+    for line in &l.lines {
+        if line.instrumental {
+            continue;
+        }
+        for c in line.text.chars() {
+            if c.is_alphabetic() {
+                alpha += 1;
+                if is_cjk_char(c) {
+                    cjk += 1;
+                }
+            }
+        }
+    }
+    if alpha == 0 { 0.0 } else { cjk as f32 / alpha as f32 }
+}
+
+fn sung_bounds(l: &Lyrics) -> Option<(i32, i32)> {
+    let mut first = i32::MAX;
+    let mut last = 0i32;
+    for line in &l.lines {
+        if line.instrumental || line.text.trim().is_empty() {
+            continue;
+        }
+        first = first.min(line.start);
+        last = last.max(line.end().max(line.start));
+    }
+    (first != i32::MAX).then_some((first, last))
+}
+
+/// Detect wrong-artist covers (`"Stay - Shane Thompson"`) or wrong versions
+/// (`"Attention (Live|典藏) - Charlie Puth"`) stamped in a provider's opening header line.
+fn header_mismatches_query(l: &Lyrics, q: &Query<'_>) -> bool {
+    let query_title = if q.bare_song.trim().is_empty() { q.song } else { q.bare_song };
+    let query_versions = distinct_version_tokens(query_title);
+    for line in l.lines.iter().filter(|x| !x.instrumental && !x.text.trim().is_empty()).take(2) {
+        if line.start > 8_000 {
+            break;
+        }
+        let text = line.text.trim();
+        for sep in [" - ", " – ", " — "] {
+            let Some((head_title, head_artist)) = text.split_once(sep) else { continue };
+            let (head_title, head_artist) = (head_title.trim(), head_artist.trim());
+            if head_title.is_empty() || head_artist.is_empty() {
+                continue;
+            }
+            let title_same = names_equal(&strip_brackets(head_title), &strip_brackets(query_title))
+                || names_equal(&strip_brackets(head_title), &strip_brackets(q.song));
+            if !title_same {
+                continue;
+            }
+            if distinct_version_tokens(head_title) != query_versions {
+                return true;
+            }
+            if !q.main_artist.trim().is_empty()
+                && artists_match(head_artist, q.artist).is_none()
+                && artists_match(head_artist, q.main_artist).is_none()
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Filter out clearly mismatched, wrong-script, truncated-snippet, overrun, or timing-outlier
+/// synced lyric sources before caching and provider selection.
+fn sanitize_sources(sources: &mut Vec<Lyrics>, q: &Query<'_>) {
+    if sources.is_empty() {
+        return;
+    }
+    let query_is_latin = latin(q.song) && latin(q.artist) && q.song.chars().any(char::is_alphabetic);
+    let has_latin_ref = query_is_latin && sources.iter().any(|l| usable(l) && cjk_ratio(l) < 0.15);
+    let song_ms = q.duration.unwrap_or(0) as i32 * 1000;
+
+    // 1. Reject wrong-artist / wrong-version header hits and CJK pollution on Latin tracks.
+    sources.retain(|l| {
+        if l.sync != Sync::None && header_mismatches_query(l, q) {
+            log::info!("lyrics sanity: dropped {} (header artist/version mismatch)", l.provider.key());
+            return false;
+        }
+        if has_latin_ref
+            && matches!(
+                l.provider,
+                Provider::PortatoRich
+                    | Provider::LegatoSynced
+                    | Provider::BinimumRich
+                    | Provider::BinimumSynced
+                    | Provider::NeteaseWord
+                    | Provider::NeteaseSynced
+            )
+            && cjk_ratio(l) > 0.45
+        {
+            log::info!("lyrics sanity: dropped {} (CJK mismatch on Latin track)", l.provider.key());
+            return false;
+        }
+        true
+    });
+
+    // 2. Reject severely truncated snippets (e.g. 95s cut on a 5-min song) and >22s overruns.
+    if song_ms >= 90_000 {
+        let full_floor = (f64::from(song_ms) * 0.65) as i32;
+        let trunc_floor = (f64::from(song_ms) * 0.55) as i32;
+        let has_full_peer = sources
+            .iter()
+            .filter(|l| l.sync != Sync::None)
+            .filter_map(sung_bounds)
+            .any(|(_, last)| last >= full_floor);
+        sources.retain(|l| {
+            if l.sync == Sync::None {
+                return true;
+            }
+            let Some((_, last)) = sung_bounds(l) else { return true };
+            if last > song_ms + 22_000 {
+                log::info!("lyrics sanity: dropped {} (overruns song: {}ms > {}ms)", l.provider.key(), last, song_ms);
+                return false;
+            }
+            if last < trunc_floor && (has_full_peer || song_ms - last > 90_000) {
+                log::info!("lyrics sanity: dropped {} (truncated snippet: {}ms vs {}ms)", l.provider.key(), last, song_ms);
+                return false;
+            }
+            true
+        });
+    }
+
+    // 3. Multi-source timing consensus: if >= 2 synced sources agree tightly on start & end,
+    // drop any non-Unison synced outlier that disagrees strongly (>4.5s start or >10s end).
+    let synced_spans: Vec<(usize, i32, i32)> = sources
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.sync != Sync::None && usable(l))
+        .filter_map(|(i, l)| sung_bounds(l).map(|(a, b)| (i, a, b)))
+        .collect();
+    if synced_spans.len() >= 3 {
+        let mut best_cluster: Vec<(i32, i32)> = Vec::new();
+        for &(_, a0, b0) in &synced_spans {
+            let group: Vec<(i32, i32)> = synced_spans
+                .iter()
+                .filter(|&&(_, a, b)| a.abs_diff(a0) <= 3_500 && b.abs_diff(b0) <= 6_000)
+                .map(|&(_, a, b)| (a, b))
+                .collect();
+            if group.len() > best_cluster.len() {
+                best_cluster = group;
+            }
+        }
+        if best_cluster.len() >= 2 {
+            let mut starts: Vec<i32> = best_cluster.iter().map(|&(a, _)| a).collect();
+            let mut ends: Vec<i32> = best_cluster.iter().map(|&(_, b)| b).collect();
+            starts.sort_unstable();
+            ends.sort_unstable();
+            let med_start = starts[starts.len() / 2];
+            let med_end = ends[ends.len() / 2];
+            sources.retain(|l| {
+                if l.sync == Sync::None || l.provider.is_unison() {
+                    return true;
+                }
+                let Some((a, b)) = sung_bounds(l) else { return true };
+                if a.abs_diff(med_start) > 4_500 || b.abs_diff(med_end) > 10_000 {
+                    log::info!(
+                        "lyrics sanity: dropped {} (timing outlier {}..{}ms vs consensus {}..{}ms)",
+                        l.provider.key(),
+                        a,
+                        b,
+                        med_start,
+                        med_end
+                    );
+                    return false;
+                }
+                true
+            });
+        }
+    }
 }
 
 fn lrc_songwriters(text: &str) -> Vec<String> {
@@ -2959,11 +3289,90 @@ Two");
 
     #[test]
     fn lrc_skips_credits_and_reads_offset() {
-        // The extension reads `offset` in seconds.
+        // Better Lyrics decimal seconds (`+0.5` -> 500 ms) AND standard LRC integer milliseconds (`+500` -> 500 ms, `-1200` -> -1200 ms).
         let l = parse_lrc("[offset:+0.5]\n[00:01.00]作词 : 野田洋次郎\n[00:05.00]Hello\n[00:07.00]World", 10_000);
         assert_eq!(l.len(), 2);
         assert_eq!(l[0].start, 4500);
         assert_eq!(lrc_songwriters("[00:01.00]作词 : 野田洋次郎\n"), vec!["野田洋次郎"]);
+
+        let l_ms = parse_lrc("[offset:+500]\n[00:05.00]Hello\n[00:07.00]World", 10_000);
+        assert_eq!(l_ms[0].start, 4500);
+        let l_neg = parse_lrc("[offset:-1200]\n[00:05.00]Hello\n[00:07.00]World", 10_000);
+        assert_eq!(l_neg[0].start, 6200);
+    }
+
+    #[test]
+    fn sanity_validator_drops_wrong_covers_snippets_cjk_and_outliers() {
+        let mk = |p: Provider, sync: Sync, first: (i32, &str), last: (i32, &str)| Lyrics {
+            lines: vec![
+                Line { start: first.0, dur: 2000, text: first.1.into(), ..Default::default() },
+                Line { start: last.0, dur: 2000, text: last.1.into(), ..Default::default() },
+            ],
+            sync,
+            provider: p,
+            language: None,
+            songwriters: vec![],
+            unison: None,
+        };
+
+        // 1. STAY: drop cover header ("Stay - Shane Thompson") & 5.2s timing outlier (LyricsPlusRich).
+        let q_stay = Query {
+            video_id: "kTJczUoc26U",
+            song: "STAY (Official Video)",
+            artist: "The Kid LAROI, Justin Bieber",
+            album: None,
+            duration: Some(138),
+            bare_song: "STAY",
+            main_artist: "The Kid LAROI",
+        };
+        let mut stay_sources = vec![
+            mk(Provider::BLyricsRich, Sync::Word, (11_476, "I do the same thing"), (132_664, "Stay")),
+            mk(Provider::LyricsPlusRich, Sync::Word, (16_725, "I said now I do"), (127_408, "Stay")),
+            mk(Provider::PortatoRich, Sync::Word, (0, "Stay - Shane Thompson"), (121_838, "Stay")),
+            mk(Provider::LrclibSynced, Sync::Line, (11_620, "I do the same thing"), (133_050, "Stay")),
+        ];
+        sanitize_sources(&mut stay_sources, &q_stay);
+        let kept: Vec<Provider> = stay_sources.iter().map(|l| l.provider).collect();
+        assert_eq!(kept, vec![Provider::BLyricsRich, Provider::LrclibSynced]);
+
+        // 2. Lose Yourself (326s): drop 95.7s truncated BinimumRich snippet.
+        let q_em = Query {
+            video_id: "xFYQQPAOz7Y",
+            song: "Lose Yourself",
+            artist: "Eminem",
+            album: None,
+            duration: Some(326),
+            bare_song: "Lose Yourself",
+            main_artist: "Eminem",
+        };
+        let mut em_sources = vec![
+            mk(Provider::BinimumRich, Sync::Word, (105, "Look, if you had one shot"), (95_746, "Lose yourself")),
+            mk(Provider::PortatoRich, Sync::Word, (32_563, "Look if you had one shot"), (277_914, "You can do anything")),
+            mk(Provider::LrclibSynced, Sync::Line, (34_320, "Look"), (280_160, "You can do anything")),
+        ];
+        sanitize_sources(&mut em_sources, &q_em);
+        let kept: Vec<Provider> = em_sources.iter().map(|l| l.provider).collect();
+        assert_eq!(kept, vec![Provider::PortatoRich, Provider::LrclibSynced]);
+
+        // 3. Attention (208s): drop CJK wrong song ("陈建骐") & Live version ("Attention (Live|典藏) - Charlie Puth").
+        let q_att = Query {
+            video_id: "nfs8NYg7yQM",
+            song: "Attention",
+            artist: "Charlie Puth",
+            album: None,
+            duration: Some(208),
+            bare_song: "Attention",
+            main_artist: "Charlie Puth",
+        };
+        let mut att_sources = vec![
+            mk(Provider::BLyricsRich, Sync::Word, (4_164, "Whoa, hmm"), (197_892, "You just want attention")),
+            mk(Provider::PortatoRich, Sync::Word, (4_964, "陈建骐 演唱中文歌词"), (219_928, "结束中文")),
+            mk(Provider::BinimumSynced, Sync::Line, (2_250, "Attention (Live|典藏) - Charlie Puth"), (221_100, "Attention")),
+            mk(Provider::LrclibSynced, Sync::Line, (4_460, "Whoa-oh, hmm"), (198_020, "You just want attention")),
+        ];
+        sanitize_sources(&mut att_sources, &q_att);
+        let kept: Vec<Provider> = att_sources.iter().map(|l| l.provider).collect();
+        assert_eq!(kept, vec![Provider::BLyricsRich, Provider::LrclibSynced]);
     }
 
     #[test]
@@ -3360,5 +3769,114 @@ Two");
         assert_eq!(got[0].provider, Provider::LyricsOvhPlain);
         assert_eq!(got[0].lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Line one", "Line two"]);
         assert!(from_lyrics_ovh(&serde_json::json!({"lyrics": "   \n  "})).is_empty());
+    }
+
+    // ------------------------------------------------------------------ live lyrics smoke tests
+
+    fn smoke_lyrics_client() -> Client {
+        let dir = std::env::temp_dir().join("muziz-lyrics-smoke");
+        let _ = std::fs::create_dir_all(&dir);
+        Client::new(crate::proxy::http(), &dir)
+    }
+
+    fn blinding_lights_query() -> Query<'static> {
+        Query {
+            song: "Blinding Lights",
+            bare_song: "Blinding Lights",
+            artist: "The Weeknd",
+            main_artist: "The Weeknd",
+            album: Some("After Hours"),
+            duration: Some(200),
+            video_id: "4NRXx6U8ABQ",
+        }
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn smoke_lyrics_1_better_lyrics_proxy() {
+        let t0 = std::time::Instant::now();
+        let http = crate::proxy::http();
+        let url = lyrics_proxy(None).expect("lyrics proxy enabled");
+        let resp = http.get(&url).timeout(Duration::from_secs(8)).send().await.expect("proxy reachable");
+        assert!(resp.status().is_success(), "proxy HTTP {}", resp.status());
+        eprintln!("[OK] Better Lyrics Proxy: HTTP {} ({} ms)", resp.status(), t0.elapsed().as_millis());
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn smoke_lyrics_2_unison() {
+        let t0 = std::time::Instant::now();
+        let client = smoke_lyrics_client();
+        let got = client.fetch_unison(&blinding_lights_query()).await.expect("Unison request succeeded");
+        eprintln!("[OK] Unison: {} variants ({} ms)", got.len(), t0.elapsed().as_millis());
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn smoke_lyrics_3_lyricsplus() {
+        let t0 = std::time::Instant::now();
+        let client = smoke_lyrics_client();
+        let got = client.fetch_lyricsplus(&blinding_lights_query()).await.expect("LyricsPlus request succeeded");
+        assert!(!got.is_empty(), "LyricsPlus returned 0 variants for Blinding Lights");
+        eprintln!("[OK] LyricsPlus: {} variants, {} lines ({} ms)", got.len(), got[0].lines.len(), t0.elapsed().as_millis());
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn smoke_lyrics_4_paxsenix_apple() {
+        let t0 = std::time::Instant::now();
+        let client = smoke_lyrics_client();
+        let got = client.fetch_apple_music(&blinding_lights_query()).await.expect("Paxsenix Apple request succeeded");
+        assert!(!got.is_empty(), "Paxsenix Apple returned 0 variants for Blinding Lights");
+        eprintln!("[OK] Paxsenix Apple: {} variants, {} lines ({} ms)", got.len(), got[0].lines.len(), t0.elapsed().as_millis());
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn smoke_lyrics_5_lrclib() {
+        let t0 = std::time::Instant::now();
+        let client = smoke_lyrics_client();
+        let us = client.fetch_lrclib(&blinding_lights_query()).await.expect("LRCLIB US-UK succeeded");
+        assert!(!us.is_empty(), "LRCLIB returned 0 results for Blinding Lights");
+        let vn_q = Query {
+            song: "Nơi Này Có Anh",
+            bare_song: "Nơi Này Có Anh",
+            artist: "Sơn Tùng M-TP",
+            main_artist: "Sơn Tùng M-TP",
+            album: None,
+            duration: Some(261),
+            video_id: "FN7ALfpGxiI",
+        };
+        let vn = client.fetch_lrclib(&vn_q).await.expect("LRCLIB VN succeeded");
+        assert!(!vn.is_empty(), "LRCLIB returned 0 results for Nơi Này Có Anh");
+        eprintln!("[OK] LRCLIB: US={} lines, VN={} lines ({} ms)", us[0].lines.len(), vn[0].lines.len(), t0.elapsed().as_millis());
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn smoke_lyrics_6_netease() {
+        let t0 = std::time::Instant::now();
+        let client = smoke_lyrics_client();
+        let vn_q = Query {
+            song: "Nơi Này Có Anh",
+            bare_song: "Nơi Này Có Anh",
+            artist: "Sơn Tùng M-TP",
+            main_artist: "Sơn Tùng M-TP",
+            album: None,
+            duration: Some(261),
+            video_id: "FN7ALfpGxiI",
+        };
+        let got = client.fetch_netease(&vn_q).await.expect("NetEase request succeeded");
+        eprintln!("[OK] NetEase Cloud: {} variants ({} ms)", got.len(), t0.elapsed().as_millis());
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn smoke_lyrics_7_lyrics_ovh() {
+        let t0 = std::time::Instant::now();
+        let client = smoke_lyrics_client();
+        let got = client.fetch_lyrics_ovh(&blinding_lights_query()).await.expect("Lyrics.ovh request succeeded");
+        assert!(!got.is_empty(), "Lyrics.ovh returned 0 variants for Blinding Lights");
+        eprintln!("[OK] Lyrics.ovh: {} lines ({} ms)", got[0].lines.len(), t0.elapsed().as_millis());
     }
 }

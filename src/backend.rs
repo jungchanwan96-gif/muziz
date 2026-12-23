@@ -279,6 +279,10 @@ pub struct SearchResults {
     pub query: String,
     /// All of YouTube Music, or just your library or your uploads.
     pub scope: ytm::Scope,
+    /// Songs matched by actual lyric snippet (prioritized first above title/artist results).
+    pub lyric_matches: Vec<(Track, String)>,
+    /// Detected natural-language mood/context badge (e.g. "Tâm trạng: Buồn & Trời mưa").
+    pub mood_badge: Option<String>,
     pub tracks: Vec<Track>,
     /// The token for the songs after these, while YouTube Music has more.
     pub tracks_more: Option<String>,
@@ -698,6 +702,8 @@ fn search_in(found: ytm::ScopedResults, query: String, scope: ytm::Scope) -> Sea
     let mut r = SearchResults {
         query,
         scope,
+        lyric_matches: Vec::new(),
+        mood_badge: None,
         tracks,
         tracks_more: None,
         tracks_more_loading: false,
@@ -1234,6 +1240,8 @@ pub struct Backend {
     new_playlists: Arc<NewPlaylists>,
     sources: Arc<crate::sources::SourcesHub>,
     taste: Arc<std::sync::Mutex<crate::recommend::TasteProfile>>,
+    /// SponsorBlock segments cached per video ID so `Req::Segments` and `fetch_lyrics` share one lookup.
+    segments: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<crate::sponsorblock::Segment>>>>,
 }
 
 impl Backend {
@@ -1252,6 +1260,7 @@ impl Backend {
         let data_dir = storage;
         ytdlp::remove_leftover_cookies(&data_dir);
         let http = crate::proxy::http();
+        crate::source_health::init_and_refresh(http.clone(), data_dir.clone(), rt.handle());
         let lyrics = Arc::new(lyrics::Client::new(http.clone(), &data_dir));
         let translate = Arc::new(crate::translate::Client::new(http, &data_dir));
         let jsc = Arc::new(jsc::Solver::new(&data_dir));
@@ -1262,7 +1271,7 @@ impl Backend {
             log::warn!("proxy relay: {e:#}");
         }
         let taste = Arc::new(std::sync::Mutex::new(crate::recommend::TasteProfile::load(&data_dir)));
-        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), staged: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), backup_stream: Default::default(), clean: Default::default(), visionos_hls: Default::default(), refusals: Default::default(), songs: Default::default(), batch: Default::default(), new_playlists: Default::default(), sources: Arc::new(crate::sources::SourcesHub::new()), taste };
+        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), staged: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), backup_stream: Default::default(), clean: Default::default(), visionos_hls: Default::default(), refusals: Default::default(), songs: Default::default(), batch: Default::default(), new_playlists: Default::default(), sources: Arc::new(crate::sources::SourcesHub::new()), taste, segments: Default::default() };
         backend.keep_signed_in();
         Ok(backend)
     }
@@ -1609,7 +1618,7 @@ impl Backend {
                 Ok(ytm::song(api, id, me).await?.map(LinkTo::Song))
             }
             Link::Resolve(url) => Ok(ytm::resolve(api, url).await?.map(LinkTo::Page)),
-            Link::Page(_) | Link::Jam(_) => Ok(None),
+            Link::Page(_) => Ok(None),
         }
     }
 
@@ -1928,7 +1937,7 @@ impl Backend {
                     let segments = if model::is_external_id(&video_id) {
                         Vec::new()
                     } else {
-                        crate::sponsorblock::segments(&self.http(), &video_id).await?
+                        self.sponsorblock_segments(&video_id).await?
                     };
                     Resp::Segments { video_id, segments }
                 }
@@ -2332,9 +2341,10 @@ impl Backend {
     }
 
     /// Songs, videos, albums, artists and playlists searched across YouTube Music, YouTube,
-    /// Spotify, and Zing MP3 concurrently, with cross-source deduplication so matching hits appear once.
+    /// Spotify, and Zing MP3 concurrently, with prioritized lyrics-snippet matching & mood expansion.
     async fn search(&self, query: String, me: bool) -> anyhow::Result<Resp> {
         let api = &*self.api;
+        let mood_ctx = crate::sources::detect_mood_context(&query);
         let podcasts = async {
             if !ytm::podcasts() {
                 return (Vec::new(), Vec::new());
@@ -2343,7 +2353,59 @@ impl Backend {
             (shows.unwrap_or_default(), episodes.unwrap_or_default())
         };
         let http = self.http();
-        let (t, v, al, ar, pl, cm, (podcasts, episodes), ext) = tokio::join!(
+        let lyric_lookup = async {
+            // Skip lyric-snippet lookup when the query is clearly a mood/context prompt (e.g. "nhạc buồn trời mưa").
+            if mood_ctx.is_some() {
+                return Vec::new();
+            }
+            let hits = crate::sources::search_lyrics_matches(&http, &query).await;
+            if hits.is_empty() {
+                return Vec::new();
+            }
+            let mut set = tokio::task::JoinSet::new();
+            for (idx, hit) in hits.into_iter().enumerate() {
+                let api = self.api.clone();
+                let q_track = format!("{} {}", hit.title, hit.artist);
+                set.spawn(async move {
+                    let res = tokio::time::timeout(
+                        std::time::Duration::from_millis(2200),
+                        ytm::search_songs(&api, &q_track, false),
+                    )
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .unwrap_or_default();
+                    (idx, res.into_iter().next().map(|t| (t, hit.snippet)))
+                });
+            }
+            let mut resolved: Vec<(usize, (Track, String))> = Vec::new();
+            while let Some(joined) = set.join_next().await {
+                if let Ok((idx, Some(pair))) = joined {
+                    resolved.push((idx, pair));
+                }
+            }
+            resolved.sort_by_key(|(idx, _)| *idx);
+            let mut dedup: Vec<(Track, String)> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for (_, item) in resolved {
+                if seen.insert(item.0.id.clone()) {
+                    dedup.push(item);
+                }
+            }
+            dedup
+        };
+        let mood_lookup = async {
+            let Some(m) = mood_ctx else { return (Vec::new(), Vec::new()) };
+            let (mt, mp) = tokio::join!(
+                tokio::time::timeout(std::time::Duration::from_millis(2400), ytm::search_songs(api, m.expanded_query, me)),
+                tokio::time::timeout(std::time::Duration::from_millis(2400), ytm::search_cards(api, m.expanded_query, ytm::Filter::Playlists, me)),
+            );
+            (
+                mt.ok().and_then(Result::ok).unwrap_or_default(),
+                mp.ok().and_then(Result::ok).unwrap_or_default(),
+            )
+        };
+        let (t, v, al, ar, pl, cm, (podcasts, episodes), ext, lyric_matches, (mood_tracks, mood_playlists)) = tokio::join!(
             ytm::search_songs_page(api, &query, me),
             ytm::search_videos_page(api, &query, me),
             ytm::search_cards(api, &query, ytm::Filter::Albums, me),
@@ -2352,23 +2414,59 @@ impl Backend {
             ytm::search_cards(api, &query, ytm::Filter::Community, me),
             podcasts,
             crate::sources::search_external(&self.sources, &http, &self.data_dir, &query, api.locale()),
+            lyric_lookup,
+            mood_lookup,
         );
         let t = t?;
         let v = v.unwrap_or_default();
-        let tracks = crate::sources::merge_search_tracks_all(
+        let mut ytm_tracks = t.tracks;
+        if !mood_tracks.is_empty() {
+            for mt in mood_tracks {
+                if !ytm_tracks.iter().any(|x| x.id == mt.id) {
+                    ytm_tracks.push(mt);
+                }
+            }
+        }
+        let mut tracks = crate::sources::merge_search_tracks_ranked(
             ext.apple_music_tracks,
             ext.spotify_tracks,
-            t.tracks,
+            ytm_tracks,
             ext.deezer_tracks,
             ext.soundcloud_tracks,
             ext.zing_tracks,
+            ext.yt_videos.clone(),
+            &query,
         );
+        // Prioritize verified lyrics matches at the very top of track results before title/artist matches.
+        if !lyric_matches.is_empty() {
+            let mut prioritized: Vec<Track> = Vec::with_capacity(tracks.len() + lyric_matches.len());
+            let mut seen_ids = std::collections::HashSet::new();
+            for (lt, _) in &lyric_matches {
+                if seen_ids.insert(lt.id.clone()) {
+                    prioritized.push(lt.clone());
+                }
+            }
+            for trk in tracks {
+                if seen_ids.insert(trk.id.clone()) {
+                    prioritized.push(trk);
+                }
+            }
+            tracks = prioritized;
+        }
         let videos = crate::sources::merge_search_videos(v.tracks, ext.yt_videos, &query);
         let mut ext_playlists = ext.spotify_playlists;
         ext_playlists.extend(ext.deezer_playlists);
-        let playlists = crate::sources::merge_search_cards(pl.unwrap_or_default(), ext_playlists);
-        let albums = crate::sources::merge_search_cards(al.unwrap_or_default(), ext.apple_music_albums);
+        let mut base_playlists = pl.unwrap_or_default();
+        for mp in mood_playlists {
+            if !base_playlists.iter().any(|p| p.target == mp.target) {
+                base_playlists.push(mp);
+            }
+        }
+        let playlists = crate::sources::merge_search_cards_ranked(base_playlists, ext_playlists, &query);
+        let albums = crate::sources::merge_search_cards_ranked(al.unwrap_or_default(), ext.apple_music_albums, &query);
         Ok(Resp::Search(SearchResults {
+            lyric_matches,
+            mood_badge: mood_ctx.map(|m| m.badge.to_owned()),
             tracks,
             tracks_more: t.continuation,
             tracks_more_loading: false,
@@ -2560,18 +2658,51 @@ impl Backend {
         }
     }
 
+    async fn sponsorblock_segments(&self, video_id: &str) -> anyhow::Result<Vec<crate::sponsorblock::Segment>> {
+        if let Some(cached) = self.segments.lock().unwrap().get(video_id).cloned() {
+            return Ok(cached);
+        }
+        let segs = crate::sponsorblock::segments(&self.http(), video_id).await?;
+        let mut cache = self.segments.lock().unwrap();
+        if cache.len() >= 500 {
+            cache.clear();
+        }
+        cache.insert(video_id.to_owned(), segs.clone());
+        Ok(segs)
+    }
+
     async fn fetch_lyrics(&self, t: &Track) -> LyricsSet {
         let artist = t.artist_line();
         let (bare_song, main_artist) = ytm::lyrics_names(t);
+        let raw_duration = match t.duration.or_else(|| crate::downloads::duration(&t.id)) {
+            Some(d) => Some(d),
+            None => self.stream_duration(&t.id).await,
+        };
+        // For music videos with non-music intros/outros (e.g. STAY 158s MV vs 138s song),
+        // pass the real music duration so studio lyric providers match the official cut.
+        let duration = if let Some(raw) = raw_duration
+            && t.has_video()
+            && !model::is_external_id(&t.id)
+        {
+            match tokio::time::timeout(std::time::Duration::from_millis(2500), self.sponsorblock_segments(&t.id)).await {
+                Ok(Ok(segs)) => {
+                    let adj = crate::sponsorblock::music_duration_secs(&segs, raw);
+                    if adj != raw {
+                        log::info!("lyrics: MV {} music duration {}s (video {}s)", t.id, adj, raw);
+                    }
+                    Some(adj)
+                }
+                _ => Some(raw),
+            }
+        } else {
+            raw_duration
+        };
         let query = lyrics::Query {
             video_id: &t.id,
             song: &t.title,
             artist: &artist,
             album: t.album.as_ref().map(|a| a.name.as_str()),
-            duration: match t.duration.or_else(|| crate::downloads::duration(&t.id)) {
-                Some(d) => Some(d),
-                None => self.stream_duration(&t.id).await,
-            },
+            duration,
             bare_song: &bare_song,
             main_artist: &main_artist,
         };
@@ -2721,7 +2852,21 @@ impl Backend {
                             None => self.open_stream(listed, false).await?,
                         }
                     }
-                    Err(e) => return Err(e),
+                    Err(e) => {
+                        // Multi-source fallback: when the primary YouTube stream fails (geo-blocked,
+                        // deleted, or unavailable), silently search for a clean Audio / Topic track
+                        // across YouTube Music & Zing MP3 before surfacing a playback error.
+                        if let Some(alt) = self.find_clean_audio_fallback(listed, song_of).await
+                            && let Ok(s) = self.open_stream(&alt.id, false).await
+                        {
+                            log::info!("fallback: replaced failed stream {listed} with clean audio {} \"{}\"", alt.id, alt.title);
+                            video_id = alt.id.clone();
+                            song = Some(alt);
+                            s
+                        } else {
+                            return Err(e);
+                        }
+                    }
                 }
             }
         };
@@ -3122,6 +3267,40 @@ impl Backend {
     async fn open_stream(&self, video_id: &str, prefetch: bool) -> anyhow::Result<Arc<Shared>> {
         let found = self.find_stream(video_id).await?;
         Ok(self.start_stream(video_id, found, prefetch))
+    }
+
+    /// Background multi-source fallback when a primary stream is unavailable/geo-blocked:
+    /// prefers clean official Audio / `- Topic` tracks (avoiding spoken MV intros), then Zing MP3.
+    async fn find_clean_audio_fallback(&self, failed_id: &str, track: Option<&Track>) -> Option<Track> {
+        let t = track?;
+        let q = format!("{} {}", t.title, t.artist_line());
+        let q = q.trim();
+        if q.is_empty() {
+            return None;
+        }
+        let clean = self.clean.load(Ordering::Relaxed);
+        let mut cands = tokio::time::timeout(
+            std::time::Duration::from_secs(4),
+            ytm::search_songs(&self.api, q, false),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+        cands.retain(|c| c.id != failed_id && !c.has_video() && (!clean || !c.explicit));
+        if let Some(best) = crate::sources::best_playable_match(t, &cands).cloned() {
+            return Some(best);
+        }
+        // Secondary fallback: Zing MP3 clean audio stream.
+        let zing = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            crate::sources::zing_search(&self.http(), q),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+        zing.into_iter().find(|z| z.id != failed_id)
     }
 
     /// The saved download, or a stream URL to download from.

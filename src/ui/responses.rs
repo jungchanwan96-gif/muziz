@@ -32,7 +32,6 @@ impl App {
         while let Ok(ev) = self.ch.audio_rx.try_recv() {
             match ev {
                 AudioEvent::Started { generation } => self.queue.confirm_playback(generation),
-                AudioEvent::Finished { generation } if generation == self.generation && self.jam.guest() => {}
                 AudioEvent::Finished { generation } if generation == self.generation && self.sleep == Some(Sleep::SongEnd) => {
                     self.left_at_end();
                     self.sleep_at_song_end();
@@ -65,8 +64,8 @@ impl App {
                 // Looping a stretch, `keep_looping` goes back at its end: a song whose music
                 // ends before its length asks for the next one before that end (and asks
                 // again after the seek back). Missed, `Finished` goes back.
-                AudioEvent::Ending { generation } if generation == self.generation && !self.jam.guest() && self.sleep != Some(Sleep::SongEnd) && self.ab_stretch().is_some() => {}
-                AudioEvent::Ending { generation } if generation == self.generation && !self.jam.guest() && self.sleep != Some(Sleep::SongEnd) => {
+                AudioEvent::Ending { generation } if generation == self.generation && self.sleep != Some(Sleep::SongEnd) && self.ab_stretch().is_some() => {}
+                AudioEvent::Ending { generation } if generation == self.generation && self.sleep != Some(Sleep::SongEnd) => {
                     self.handoff = true;
                     if self.repeats_one() {
                         self.play_current();
@@ -85,7 +84,6 @@ impl App {
         }
         while let Ok(ev) = self.ch.media_rx.try_recv() {
             match ev {
-                MediaControlEvent::Play | MediaControlEvent::Pause if self.jam.guest() => self.toggle(),
                 MediaControlEvent::Play if self.resume_at.is_some() => self.toggle(),
                 MediaControlEvent::Play => self.audio.send(AudioCmd::Resume),
                 MediaControlEvent::Pause | MediaControlEvent::Stop
@@ -133,8 +131,7 @@ impl App {
         for cmd in self.remote.drain() {
             self.on_remote(cmd);
         }
-        // Playing here (not at a jam host's position): where it's left is noted.
-        if self.left_from.is_none() && !self.jam.guest() && self.audio.status.started(self.generation) {
+        if self.left_from.is_none() && self.audio.status.started(self.generation) {
             self.left_from = self.current().map(|t| t.id.clone());
         }
         if self.buffering && self.audio.status.started(self.generation) {
@@ -613,8 +610,6 @@ impl App {
                     Err(e) => self.toast(e),
                     Ok(LinkTo::Page(target)) => self.apply(Action::Open(target)),
                     Ok(LinkTo::Song(t)) => self.play_from_link(&link, |app| app.play_linked(t)),
-                    // Someone else's jam takes just the song.
-                    Ok(LinkTo::InList(_, mut tracks, i)) if self.jam.guest() => self.play_linked(tracks.swap_remove(i)),
                     Ok(LinkTo::InList(source, tracks, i)) => self.play_from_link(&link, |app| {
                         app.queue_list = super::queue::QueueList::of(&source);
                         app.queue_source = Some(source);
@@ -857,6 +852,9 @@ impl App {
                     let shown = match song {
                         // The song keeps the listed track's album and art when it has none.
                         Some(song) => {
+                            if track.has_video() && !song.has_video() {
+                                self.mv_intro_skipped = Some("Đã bỏ qua intro MV".to_owned());
+                            }
                             let song = Track { album: song.album.or(track.album.clone()), thumbs: if song.thumbs.is_empty() { track.thumbs.clone() } else { song.thumbs }, ..song };
                             self.playing_as = Some(PlayingAs { generation, listed: track.id.clone(), song: song.clone() });
                             if !self.music_videos.contains_key(&song.id) {
@@ -872,10 +870,6 @@ impl App {
                     };
                     self.show_in_media(&shown);
                     self.refresh_lyrics(shown);
-                    // A jam began while it was being looked up: everyone plays the host's upload.
-                    if self.jam.active() {
-                        self.play_listed_upload();
-                    }
                 }
             }
             Resp::StagedSong { generation, listed, song } => {
@@ -1220,7 +1214,7 @@ impl App {
                 return;
             }
             let reason = if age_restricted { crate::tr!("status-age-restricted") } else { msg.as_str() };
-            if has_next && !self.jam.guest() && self.skip_streak < MAX_SKIPS {
+            if has_next && self.skip_streak < MAX_SKIPS {
                 // Don't stall the queue on one unplayable song.
                 self.skip_streak += 1;
                 self.toast(crate::tr!("status-skipped-track", title = title.as_str(), reason = reason));

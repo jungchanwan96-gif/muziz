@@ -39,12 +39,12 @@
     "scroll_opacity_transition": {"frac": 0, "secs": 0.2, "delay": 0}
   },
   "cover": { "radius": 20, "shadow": 0.2, "shadow_blur": 8, "shadow_offset": 4, "max_px": 400, "fullscreen": {
-      "corner_layout": true
+      "corner_layout": false
     }, "open_scale": 0.2, "open_secs": 0.75,
     "open_slide": 0.6,
     "open_fade": true,
     "overlay_gradient": [0.5, 0] },
-  "now_playing": { "title_align": "left", "title_px": 25, "artist_px": 20, "title_max_px": 500, "fullscreen_panel_frac": 0.4, "header_autohide": true },
+  "now_playing": { "title_align": "left", "title_px": 25, "artist_px": 20, "title_max_px": 500, "fullscreen_panel_frac": 0.48, "header_autohide": true },
   "chrome": {},
   "app": {
     "font": "Inter",
@@ -64,14 +64,14 @@
     "nav_item": { "hover": 0.06, "selected": 0.1, "width": 256 },
     "chip_look": { "fill": 0.1, "hover": 0.1, "selected_fill": "white", "selected_alpha": 0.2, "selected_text": "accent" },
     "row_look": { "height": 54, "thumb_px": 38, "hover": 0.1, "hover_menu": true },
-    "menu_look": { "hover": 0.1, "alpha": 0, "shadow": [4, 8, 0.2] },
+    "menu_look": { "hover": 0.1, "alpha": 0.56, "shadow": [4, 12, 0.34] },
     "toast_look": { "alpha": 0, "radius": 12 },
     "card_look": { "image_zoom": 0.01, "play_px": 40, "play_alpha": 0.6, "play_hover_scale": 1.2 },
     "search_look": { "accent_icon": true, "drop_radius": 12 },
     "header_image_alpha": 0.8,
     "header_gradient": [0.5, 0],
     "np_open_secs": 0.65,
-    "glass": { "top_bar": [8, 1, 1], "menu": [28, 1, 1], "search_drop": [8, 1, 1], "toast": [8, 1, 1], "dialog": [28, 1, 1] },
+    "glass": { "top_bar": [12, 1.05, 0.96], "menu": [46, 1.14, 0.88], "search_drop": [38, 1.12, 0.90], "toast": [18, 1.08, 0.94], "dialog": [46, 1.14, 0.88] },
     "ui_fade_secs": 0.4
   }
 }

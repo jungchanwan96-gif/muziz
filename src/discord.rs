@@ -117,12 +117,10 @@ pub enum Page {
     Song,
     Artist,
     Album,
-    /// The Listen together room, while there is one.
-    Jam,
 }
 
 impl Page {
-    pub const ALL: [Self; 5] = [Self::None, Self::Song, Self::Artist, Self::Album, Self::Jam];
+    pub const ALL: [Self; 4] = [Self::None, Self::Song, Self::Artist, Self::Album];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -130,7 +128,6 @@ impl Page {
             Self::Song => crate::tr!("ui-song"),
             Self::Artist => crate::tr!("ui-artist"),
             Self::Album => crate::tr!("ui-album"),
-            Self::Jam => crate::tr!("nav-listen-together"),
         }
     }
 
@@ -140,7 +137,6 @@ impl Page {
             Self::Song => crate::tr!("discord-listen-on-youtube"),
             Self::Artist => crate::tr!("discord-view-artist"),
             Self::Album => crate::tr!("discord-view-album"),
-            Self::Jam => crate::tr!("nav-listen-together"),
         }
     }
 }
@@ -203,8 +199,6 @@ pub struct Presence {
     pub start_ms: i64,
     pub end_ms: Option<i64>,
     pub paused: bool,
-    /// The share link of the Listen together room we're in.
-    pub jam: Option<String>,
 }
 
 impl Presence {
@@ -214,7 +208,6 @@ impl Presence {
             Page::Song => Some(format!("https://music.youtube.com/watch?v={}", self.video_id)),
             Page::Artist => self.artist_id.as_ref().map(|id| format!("https://music.youtube.com/channel/{id}")),
             Page::Album => self.album_id.as_ref().map(|id| format!("https://music.youtube.com/browse/{id}")),
-            Page::Jam => self.jam.clone(),
         }
     }
 
@@ -512,7 +505,6 @@ mod tests {
             start_ms: 1000,
             end_ms: Some(200_000),
             paused: false,
-            jam: None,
         }
     }
 
@@ -670,15 +662,6 @@ mod tests {
         let c = Card::new(&Presence { paused: true, ..song() }, &Prefs::default());
         assert_eq!(c.times, None);
         assert!(Card::new(&song(), &Prefs::default()).times.is_some());
-    }
-
-    #[test]
-    fn jam_button_only_in_a_room() {
-        let prefs = Prefs { buttons: [Page::Jam, Page::None], ..Prefs::default() };
-        assert!(Card::new(&song(), &prefs).buttons.is_empty());
-        let link = "https://grapedjuice.github.io/ytm-rs/jam/?c=ABC234";
-        let c = Card::new(&Presence { jam: Some(link.into()), ..song() }, &prefs);
-        assert_eq!(c.buttons, vec![("Listen together", link.to_owned())]);
     }
 
     #[test]

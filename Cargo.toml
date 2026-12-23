@@ -1,10 +1,10 @@
 [package]
 name = "ytm-rs"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2024"
 license = "GPL-3.0-only"
 repository = "https://github.com/jungchanwan96-gif/muziz"
-description = "Muziz — Native multi-source music player for macOS & Linux"
+description = "Muziz — Native multi-source music player for macOS"
 
 [dependencies]
 anyhow = "1.0.104"

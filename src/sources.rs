@@ -554,13 +554,65 @@ pub struct ExternalSearch {
 
 pub async fn search_external(hub: &SourcesHub, http: &reqwest::Client, data_dir: &Path, query: &str, locale: Locale) -> ExternalSearch {
     let want_karaoke = is_karaoke_query(query);
-    let am_fut = tokio::time::timeout(SEARCH_TIMEOUT, apple_music_search(http, query, locale));
-    let am_al_fut = tokio::time::timeout(SEARCH_TIMEOUT, apple_music_album_search(http, query, locale));
-    let sp_fut = tokio::time::timeout(SEARCH_TIMEOUT, hub.spotify_search(data_dir, query));
-    let dz_fut = tokio::time::timeout(SEARCH_TIMEOUT, deezer_search(http, query));
-    let dz_pl_fut = tokio::time::timeout(SEARCH_TIMEOUT, deezer_playlist_search(http, query));
-    let sc_fut = tokio::time::timeout(SEARCH_TIMEOUT, hub.soundcloud_search(http, query));
-    let zg_fut = tokio::time::timeout(SEARCH_TIMEOUT, zing_search(http, query));
+    let am_on = crate::source_health::music_enabled("apple_music");
+    let sp_on = crate::source_health::music_enabled("spotify");
+    let dz_on = crate::source_health::music_enabled("deezer");
+    let sc_on = crate::source_health::music_enabled("soundcloud");
+    let zg_on = crate::source_health::music_enabled("zing_mp3");
+
+    let am_fut = async {
+        if !am_on { return Ok(Ok(Vec::new())); }
+        let res = tokio::time::timeout(SEARCH_TIMEOUT, apple_music_search(http, query, locale)).await;
+        match &res {
+            Ok(Ok(_)) => crate::source_health::record_ok("apple_music"),
+            _ => crate::source_health::record_fail("apple_music"),
+        }
+        res
+    };
+    let am_al_fut = async {
+        if !am_on { return Ok(Ok(Vec::new())); }
+        tokio::time::timeout(SEARCH_TIMEOUT, apple_music_album_search(http, query, locale)).await
+    };
+    let sp_fut = async {
+        if !sp_on { return Ok(Ok((Vec::new(), Vec::new()))); }
+        let res = tokio::time::timeout(SEARCH_TIMEOUT, hub.spotify_search(data_dir, query)).await;
+        match &res {
+            Ok(Ok(_)) => crate::source_health::record_ok("spotify"),
+            _ => crate::source_health::record_fail("spotify"),
+        }
+        res
+    };
+    let dz_fut = async {
+        if !dz_on { return Ok(Ok(Vec::new())); }
+        let res = tokio::time::timeout(SEARCH_TIMEOUT, deezer_search(http, query)).await;
+        match &res {
+            Ok(Ok(_)) => crate::source_health::record_ok("deezer"),
+            _ => crate::source_health::record_fail("deezer"),
+        }
+        res
+    };
+    let dz_pl_fut = async {
+        if !dz_on { return Ok(Ok(Vec::new())); }
+        tokio::time::timeout(SEARCH_TIMEOUT, deezer_playlist_search(http, query)).await
+    };
+    let sc_fut = async {
+        if !sc_on { return Ok(Ok(Vec::new())); }
+        let res = tokio::time::timeout(SEARCH_TIMEOUT, hub.soundcloud_search(http, query)).await;
+        match &res {
+            Ok(Ok(_)) => crate::source_health::record_ok("soundcloud"),
+            _ => crate::source_health::record_fail("soundcloud"),
+        }
+        res
+    };
+    let zg_fut = async {
+        if !zg_on { return Ok(Ok(Vec::new())); }
+        let res = tokio::time::timeout(SEARCH_TIMEOUT, zing_search(http, query)).await;
+        match &res {
+            Ok(Ok(_)) => crate::source_health::record_ok("zing_mp3"),
+            _ => crate::source_health::record_fail("zing_mp3"),
+        }
+        res
+    };
     let yt_fut = tokio::time::timeout(SEARCH_TIMEOUT, youtube_search(http, query, locale));
     let kara_fut = async {
         if want_karaoke {
@@ -2429,6 +2481,7 @@ pub fn track_source_label(id: &str) -> &'static str {
 ///
 /// Whenever the same song appears across multiple sources, the higher-priority source always
 /// wins the slot and appears first in the results list.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn merge_search_tracks_all(
     apple_music: Vec<Track>,
     spotify: Vec<Track>,
@@ -2489,6 +2542,253 @@ pub fn merge_search_tracks_all(
         }
     }
     out
+}
+
+fn is_generic_query_token(tok: &str) -> bool {
+    matches!(tok, "nhac" | "bai" | "hat" | "song" | "music" | "audio" | "official" | "mv" | "video" | "mp3" | "the" | "and" | "of")
+}
+
+fn is_remix_or_dj_query(q_folded: &str) -> bool {
+    ["remix", "nonstop", "vinahey", "vinahouse", "mashup", "lofi", "lo-fi", "dj", "mix", "lien khuc", "lk ", "speed up", "sped up", "slowed", "tet", "xuan"]
+        .iter()
+        .any(|kw| q_folded.contains(kw))
+}
+
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    haystack.split(|c: char| !c.is_alphanumeric()).any(|w| w == needle)
+}
+
+fn synonym_credit(tok: &str, haystack: &str) -> f32 {
+    let alts: &[&str] = match tok {
+        "tet" => &["xuan", "nam moi", "chuc mung nam moi"],
+        "xuan" => &["tet"],
+        "remix" => &["nonstop", "vinahey", "vinahouse", "dj", "edm"],
+        "nonstop" => &["remix", "vinahey", "vinahouse", "dj", "lien khuc"],
+        "vinahey" | "vinahouse" => &["remix", "nonstop", "dj"],
+        "buon" => &["sad", "ballad"],
+        "lofi" => &["chill", "acoustic"],
+        _ => &[],
+    };
+    if alts.iter().any(|a| haystack.contains(a)) { 0.48 } else { 0.0 }
+}
+
+/// Query-aware relevance score for a candidate track across all integrated music sources.
+/// Returns `(score, core_token_matches)` so 0-match external fallback tracks can be filtered out
+/// rather than polluting Top Result & Songs (e.g. generic V-Pop hits appearing for `"nhạc tết remix 2027"`).
+fn score_track_for_query(
+    t: &Track,
+    q_folded: &str,
+    tokens: &[String],
+    core_tokens: &[String],
+    remix_intent: bool,
+    source_idx: usize,
+    raw_rank: usize,
+) -> (f32, usize) {
+    if q_folded.is_empty() {
+        let base = match source_idx {
+            0 => 70.0,
+            1 => 65.0,
+            2 => 60.0,
+            _ => 50.0,
+        };
+        return (base - raw_rank as f32 * 0.4, 1);
+    }
+    let title_f = crate::recommend::fold_vi_ascii(&t.title);
+    let artist_f = crate::recommend::fold_vi_ascii(&t.artist_line());
+    let album_f = t.album.as_ref().map(|a| crate::recommend::fold_vi_ascii(&a.name)).unwrap_or_default();
+    let combined = format!("{title_f} {artist_f} {album_f}");
+
+    let mut score = 0.0f32;
+    if title_f == q_folded {
+        score += 120.0;
+    } else if title_f.starts_with(q_folded) {
+        score += 85.0;
+    } else if title_f.contains(q_folded) {
+        score += 68.0;
+    } else if combined.contains(q_folded) {
+        score += 52.0;
+    }
+
+    let check_tokens = if core_tokens.is_empty() { tokens } else { core_tokens };
+    let mut weight_sum = 0.0f32;
+    let mut matched_weight = 0.0f32;
+    let mut core_matches = 0usize;
+
+    for tok in tokens {
+        let w = if is_generic_query_token(tok) && !core_tokens.is_empty() { 0.25 } else { 1.0 };
+        weight_sum += w;
+        let hit = if contains_word(&title_f, tok) {
+            1.0
+        } else if title_f.contains(tok.as_str()) {
+            0.70
+        } else if contains_word(&artist_f, tok) || contains_word(&album_f, tok) {
+            0.78
+        } else if artist_f.contains(tok.as_str()) || album_f.contains(tok.as_str()) {
+            0.52
+        } else {
+            synonym_credit(tok, &combined)
+        };
+        if hit > 0.0 {
+            matched_weight += w * hit;
+            if check_tokens.iter().any(|c| c == tok) && hit >= 0.45 {
+                core_matches += 1;
+            }
+        }
+    }
+
+    let coverage = if weight_sum > 0.0 { matched_weight / weight_sum } else { 0.0 };
+    score += coverage * 72.0;
+    if core_matches >= check_tokens.len() && !check_tokens.is_empty() {
+        score += 24.0;
+    }
+
+    // Intent modifier alignment (remix, nonstop, acoustic, lofi, cover, live, karaoke, slowed, bolero).
+    for modifier in ["remix", "nonstop", "vinahey", "vinahouse", "mashup", "lofi", "acoustic", "cover", "live", "karaoke", "beat", "slowed", "bolero"] {
+        if q_folded.contains(modifier) {
+            if combined.contains(modifier) || synonym_credit(modifier, &combined) > 0.0 {
+                score += 22.0;
+            } else {
+                score -= 16.0;
+            }
+        }
+    }
+    // Explicit year match bonus (e.g. "2026", "2027").
+    for tok in tokens {
+        if tok.len() == 4 && tok.starts_with("20") && tok.chars().all(|c| c.is_ascii_digit()) {
+            if title_f.contains(tok.as_str()) || album_f.contains(tok.as_str()) {
+                score += 18.0;
+            }
+        }
+    }
+
+    if core_matches == 0 && !check_tokens.is_empty() {
+        // Hard penalty for completely unrelated fallback songs returned by an external catalog.
+        score -= 120.0;
+    } else {
+        // Subtle source quality & native-rank tie-breaker ONLY among genuinely relevant tracks.
+        let source_bonus = if remix_intent {
+            match source_idx {
+                4 => 8.0, // SoundCloud shines for remixes/DJ/nonstop
+                2 => 7.5, // YouTube Music
+                6 => 7.0, // YouTube Web music mixes
+                5 => 6.0, // Zing MP3
+                0 => 5.0, // Apple Music
+                1 => 5.0, // Spotify
+                _ => 4.5, // Deezer
+            }
+        } else {
+            match source_idx {
+                0 => 7.0, // Apple Music
+                1 => 6.5, // Spotify
+                2 => 6.0, // YouTube Music
+                5 => 5.0, // Zing MP3
+                4 => 5.0, // SoundCloud
+                3 => 4.5, // Deezer
+                _ => 3.5, // YouTube Web fallback
+            }
+        };
+        score += source_bonus + (10.0 - raw_rank as f32 * 0.4).max(0.0);
+    }
+
+    (score, core_matches)
+}
+
+/// Merge and rank tracks across ALL 6 music sources (plus YouTube music uploads for remix/nonstop
+/// or sparse catalog queries) strictly by **query relevance first**, deduplicating identical songs
+/// and dropping 0-match external fallback noise whenever relevant tracks exist.
+#[allow(clippy::too_many_arguments)]
+pub fn merge_search_tracks_ranked(
+    apple_music: Vec<Track>,
+    spotify: Vec<Track>,
+    ytm: Vec<Track>,
+    deezer: Vec<Track>,
+    soundcloud: Vec<Track>,
+    zing: Vec<Track>,
+    yt_videos: Vec<Track>,
+    query: &str,
+) -> Vec<Track> {
+    let q_folded = crate::recommend::fold_vi_ascii(query);
+    let tokens: Vec<String> = q_folded
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| s.len() >= 2)
+        .map(str::to_owned)
+        .collect();
+    let core_tokens: Vec<String> = tokens.iter().filter(|t| !is_generic_query_token(t)).cloned().collect();
+    let remix_intent = is_remix_or_dj_query(&q_folded);
+    let want_karaoke = is_karaoke_query(query);
+
+    let mut unique: Vec<(Track, f32, usize)> = Vec::with_capacity(
+        apple_music.len() + spotify.len() + ytm.len() + deezer.len() + soundcloud.len() + zing.len() + yt_videos.len(),
+    );
+    let ingest = |unique: &mut Vec<(Track, f32, usize)>, tracks: Vec<Track>, source_idx: usize| {
+        for (raw_rank, t) in tracks.into_iter().enumerate() {
+            let (sc, cm) = score_track_for_query(&t, &q_folded, &tokens, &core_tokens, remix_intent, source_idx, raw_rank);
+            if let Some(existing) = unique.iter_mut().find(|(ex, _, _)| is_same_track(ex, &t)) {
+                // Keep higher-priority source copy, but boost its score if another source corroborated it.
+                existing.1 = existing.1.max(sc) + if cm > 0 { 2.5 } else { 0.0 };
+                existing.2 = existing.2.max(cm);
+            } else {
+                unique.push((t, sc, cm));
+            }
+        }
+    };
+
+    ingest(&mut unique, apple_music, 0);
+    ingest(&mut unique, spotify, 1);
+    ingest(&mut unique, ytm, 2);
+    ingest(&mut unique, deezer, 3);
+    ingest(&mut unique, soundcloud, 4);
+    ingest(&mut unique, zing, 5);
+
+    let relevant_so_far = unique.iter().filter(|(_, _, cm)| *cm > 0).count();
+    if remix_intent || relevant_so_far < 6 {
+        let music_vids: Vec<Track> = yt_videos
+            .into_iter()
+            .filter(|t| want_karaoke || !is_karaoke_track(t))
+            .collect();
+        ingest(&mut unique, music_vids, 6);
+    }
+
+    let relevant_count = unique.iter().filter(|(_, _, cm)| *cm > 0).count();
+    if relevant_count >= 3 && !q_folded.is_empty() {
+        // Strip 0-match external catalog fallback noise (e.g. generic V-Pop hits on a remix search).
+        unique.retain(|(t, _, cm)| *cm > 0 || !crate::model::is_external_id(&t.id));
+    }
+
+    unique.sort_by(|a, b| b.1.total_cmp(&a.1));
+    unique.into_iter().map(|(t, _, _)| t).collect()
+}
+
+/// Merge & lightly rank album/playlist cards by relevance to `query`, filtering duplicates.
+pub fn merge_search_cards_ranked(primary: Vec<Card>, extra: Vec<Card>, query: &str) -> Vec<Card> {
+    let mut merged = merge_search_cards(primary, extra);
+    let q_folded = crate::recommend::fold_vi_ascii(query);
+    let tokens: Vec<String> = q_folded
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| s.len() >= 2 && !is_generic_query_token(s))
+        .map(str::to_owned)
+        .collect();
+    if tokens.is_empty() {
+        return merged;
+    }
+    let mut scored: Vec<(Card, f32, usize)> = merged
+        .drain(..)
+        .enumerate()
+        .map(|(idx, c)| {
+            let text = format!("{} {}", crate::recommend::fold_vi_ascii(&c.title), crate::recommend::fold_vi_ascii(&c.subtitle));
+            let hits = tokens.iter().filter(|tok| text.contains(tok.as_str()) || synonym_credit(tok, &text) > 0.0).count();
+            let mut s = (hits as f32 / tokens.len() as f32) * 60.0 + (8.0 - idx as f32 * 0.3).max(0.0);
+            if text.contains(&q_folded) {
+                s += 35.0;
+            }
+            if hits == 0 {
+                s -= 40.0;
+            }
+            (c, s, idx)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.2.cmp(&b.2)));
+    scored.into_iter().map(|(c, _, _)| c).collect()
 }
 
 /// Merge tracks across YouTube Music, Spotify, and Zing MP3 with strict deduplication
@@ -2822,6 +3122,167 @@ fn parse_mmss(s: &str) -> Option<u32> {
     Some(hr * 3600 + min * 60 + sec)
 }
 
+/// Detected natural-language mood or listening context (Vietnamese & English) for smart search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MoodContext {
+    pub badge: &'static str,
+    pub expanded_query: &'static str,
+}
+
+/// Detect whether `query` expresses a mood or listening scenario (e.g. "nhạc buồn trời mưa",
+/// "nhạc không lời tập trung", "chill đêm khuya") and return an enriched search expansion.
+pub fn detect_mood_context(query: &str) -> Option<MoodContext> {
+    let f = fold_text(query);
+    let q = f.split_whitespace().collect::<Vec<_>>().join(" ");
+    if q.len() < 4 {
+        return None;
+    }
+    let has_any = |needles: &[&str]| needles.iter().any(|n| q.contains(n));
+    // Require either an explicit music/context cue or >= 2 mood words so normal song titles aren't misclassified.
+    let explicit_cue = has_any(&[
+        "nhac ", "nhac", "bai hat", "playlist", "mix", "music", "songs", "vibe", "mood", "chill", "lofi", "khong loi", "tap trung", "troi mua", "dem khuya", "hoc bai", "lam viec", "workout", "study", "focus", "sleep", "relax", "rainy",
+    ]);
+    if !explicit_cue {
+        return None;
+    }
+    if has_any(&["khong loi", "tap trung", "hoc bai", "lam viec", "instrumental", "study", "focus", "deep work", "piano"]) {
+        return Some(MoodContext {
+            badge: "Ngữ cảnh: Tập trung & Không lời",
+            expanded_query: "lofi instrumental piano study focus nhac khong loi tap trung",
+        });
+    }
+    if has_any(&["troi mua", "ngay mua", "mua buon", "nhac buon", "tam trang", "chia tay", "co don", "sad", "rainy", "heartbreak", "melancholy"]) {
+        return Some(MoodContext {
+            badge: "Tâm trạng: Buồn & Trời mưa",
+            expanded_query: "nhac buon chill troi mua ballad lofi acoustic tam trang",
+        });
+    }
+    if has_any(&["dem khuya", "de ngu", "ngu ngon", "thu gian", "chill", "lofi", "sleep", "night", "relax", "ambient"]) {
+        return Some(MoodContext {
+            badge: "Tâm trạng: Chill & Thư giãn",
+            expanded_query: "nhac chill dem khuya lofi thu gian ambient late night",
+        });
+    }
+    if has_any(&["tap gym", "chay bo", "soi dong", "quay", "tiec", "disco", "workout", "gym", "party", "edm", "hype", "running"]) {
+        return Some(MoodContext {
+            badge: "Tâm trạng: Sôi động & Năng lượng",
+            expanded_query: "nhac soi dong edm remix disco workout party dance energy",
+        });
+    }
+    if has_any(&["ca phe", "cafe", "buoi sang", "acoustic", "morning", "coffee"]) {
+        return Some(MoodContext {
+            badge: "Ngữ cảnh: Cà phê & Acoustic",
+            expanded_query: "nhac acoustic ca phe buoi sang chill guitar",
+        });
+    }
+    None
+}
+
+/// A song identified by matching a remembered lyric snippet via LRCLIB.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LyricSearchHit {
+    pub title: String,
+    pub artist: String,
+    pub snippet: String,
+}
+
+/// Extract the best matching lyric line from plain/synced lyrics for `query_words`.
+fn extract_lyric_snippet(lyrics: &str, query_folded: &str, query_words: &[&str]) -> Option<String> {
+    if query_words.is_empty() {
+        return None;
+    }
+    let clean_line = |raw: &str| -> String {
+        let mut s = raw.trim();
+        while s.starts_with('[')
+            && let Some(end) = s.find(']')
+        {
+            s = s[end + 1..].trim();
+        }
+        s.to_owned()
+    };
+    let mut best: Option<(usize, String)> = None;
+    let lines: Vec<String> = lyrics.lines().map(clean_line).filter(|l| !l.is_empty()).collect();
+    for (idx, line) in lines.iter().enumerate() {
+        let lf = fold_text(line);
+        if !query_folded.is_empty() && lf.contains(query_folded) {
+            return Some(line.clone());
+        }
+        // Check a 2-line window too so snippets spanning a line break still match.
+        let window = if idx + 1 < lines.len() {
+            format!("{lf} {}", fold_text(&lines[idx + 1]))
+        } else {
+            lf
+        };
+        let hits = query_words.iter().filter(|&&w| window.contains(w)).count();
+        let need = if query_words.len() <= 2 { query_words.len() } else { (query_words.len() * 3).div_ceil(4) };
+        if hits >= need && best.as_ref().is_none_or(|(b, _)| hits > *b) {
+            best = Some((hits, line.clone()));
+        }
+    }
+    best.map(|(_, line)| line)
+}
+
+/// Search LRCLIB for songs whose actual lyrics contain `query`, returning up to 4 unique
+/// `(title, artist, matched_line)` hits so lyrics-snippet search can prioritize them first.
+pub async fn search_lyrics_matches(http: &reqwest::Client, query: &str) -> Vec<LyricSearchHit> {
+    let trimmed = query.trim();
+    let folded = fold_text(trimmed);
+    let words: Vec<&str> = folded.split_whitespace().filter(|w| w.len() >= 2).collect();
+    // Require a lyric-like phrase (>= 2 meaningful words and >= 8 chars) to avoid noisy 1-word matches.
+    if words.len() < 2 || folded.len() < 8 {
+        return Vec::new();
+    }
+    let urls = crate::source_health::lyrics_urls("lrclib", "https://lrclib.net/api/search");
+    let mut hits_json: Vec<serde_json::Value> = Vec::new();
+    for base in urls {
+        let req = http
+            .get(&base)
+            .query(&[("q", trimmed)])
+            .header("User-Agent", "Muziz/1.1 (https://github.com/jungchanwan96-gif/muziz)")
+            .timeout(std::time::Duration::from_millis(1800))
+            .send()
+            .await;
+        if let Ok(resp) = req
+            && resp.status().is_success()
+            && let Ok(arr) = resp.json::<Vec<serde_json::Value>>().await
+        {
+            hits_json = arr;
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    for item in hits_json {
+        let title = item["trackName"].as_str().unwrap_or("").trim();
+        let artist = item["artistName"].as_str().unwrap_or("").trim();
+        if title.is_empty() || artist.is_empty() {
+            continue;
+        }
+        let body = item["plainLyrics"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| item["syncedLyrics"].as_str())
+            .unwrap_or("");
+        if body.is_empty() {
+            continue;
+        }
+        if let Some(snippet) = extract_lyric_snippet(body, &folded, &words) {
+            let key = format!("{}|{}", fold_text(title), fold_text(artist));
+            if seen.insert(key) {
+                out.push(LyricSearchHit {
+                    title: title.to_owned(),
+                    artist: artist.to_owned(),
+                    snippet,
+                });
+                if out.len() >= 4 {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2834,6 +3295,21 @@ mod tests {
             duration,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn detects_vietnamese_and_english_mood_context_and_extracts_lyric_snippets() {
+        let rain = detect_mood_context("nhạc buồn trời mưa").expect("rainy mood detected");
+        assert!(rain.badge.contains("Buồn"));
+        let focus = detect_mood_context("nhạc không lời tập trung").expect("focus mood detected");
+        assert!(focus.badge.contains("Tập trung"));
+        assert!(detect_mood_context("Sơn Tùng M-TP").is_none());
+
+        let lrc = "[00:12.00] Chiều nay trời đổ mưa bay\n[00:16.50] Đành buông cánh tay em khi trái tim chẳng còn anh\n";
+        let q = fold_text("đành buông cánh tay em");
+        let words: Vec<&str> = q.split_whitespace().collect();
+        let hit = extract_lyric_snippet(lrc, &q, &words).expect("lyric line matched");
+        assert_eq!(hit, "Đành buông cánh tay em khi trái tim chẳng còn anh");
     }
 
     #[test]
@@ -3030,6 +3506,30 @@ mod tests {
         // Priority order: Apple Music (`am:1`) beats `sp:1` & `yt:1`, Spotify (`sp:2`) beats `yt:2`,
         // YTM (`yt:3`) beats `dz:1`, then unique tracks from Deezer, SoundCloud, Zing MP3 follow.
         assert_eq!(ids, vec!["am:1", "sp:2", "yt:3", "dz:2", "sc:1", "zg:1:"]);
+    }
+
+    #[test]
+    fn ranked_search_filters_irrelevant_external_fallbacks_for_vietnamese_remix_queries() {
+        let sp = vec![
+            trk("sp:1", "Đừng Làm Trái Tim Anh Đau", "Sơn Tùng M-TP", Some(279)),
+            trk("sp:2", "Lạ Lùng", "Vũ.", Some(261)),
+            trk("sp:3", "Lối Nhỏ (feat. Phương Anh Đào)", "Đen", Some(252)),
+        ];
+        let ytm = vec![
+            trk("yt:1", "Liên Khúc Nhạc Tết Remix 2027 Cực Sung", "DJ Vinahouse", Some(320)),
+            trk("yt:2", "Nhạc Xuân Remix 2027 - Chúc Mừng Năm Mới", "Orinn Remix", Some(290)),
+        ];
+        let sc = vec![
+            trk("sc:1", "Nonstop Nhạc Tết Remix 2027 Vinahey", "DJ Thái Hoàng", Some(340)),
+        ];
+        let yt_vid = vec![
+            trk("ytv:1", "Nhạc Tết Remix 2027 Đón Xuân", "BD Media", Some(410)),
+        ];
+        let merged = merge_search_tracks_ranked(vec![], sp, ytm, vec![], sc, vec![], yt_vid, "nhạc tết remix 2027");
+        assert!(merged.len() >= 4);
+        assert!(!merged.iter().any(|t| t.id.starts_with("sp:")), "unrelated external fallbacks leaked: {merged:?}");
+        assert!(merged[0].title.to_lowercase().contains("remix"));
+        assert!(merged[0].title.to_lowercase().contains("2027"));
     }
 
     #[test]

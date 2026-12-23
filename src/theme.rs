@@ -103,10 +103,32 @@ pub fn menu_fill() -> Color32 {
         return Color32::WHITE;
     }
     let look = &crate::preset::active().app;
-    // See-through only when what's behind is really frosted: menus have to stay readable.
-    let alpha = if look.glass.menu.is_some() && crate::shader::glass_ready() { look.menu_look.alpha } else { look.menu_look.alpha.max(0.85) };
-    let color = crate::preset::hex(&look.menu_color).filter(|c| alpha >= look.menu_look.alpha.max(0.6) || c.r() as u32 + c.g() as u32 + c.b() as u32 <= 380).unwrap_or(Color32::from_rgb(38, 34, 42));
+    // See-through only when what's behind is really frosted: smoked dark tint keeps white text
+    // effortlessly readable over bright or busy album art.
+    let frosted = look.glass.menu.is_some() && crate::shader::glass_ready();
+    let alpha = if frosted { look.menu_look.alpha.max(0.56) } else { look.menu_look.alpha.max(0.86) };
+    let color = crate::preset::hex(&look.menu_color)
+        .filter(|c| alpha >= look.menu_look.alpha.max(0.6) || c.r() as u32 + c.g() as u32 + c.b() as u32 <= 380)
+        .unwrap_or(if frosted { Color32::from_rgb(16, 17, 23) } else { Color32::from_rgb(30, 30, 36) });
     with_alpha(color, alpha)
+}
+
+/// Unified smoked-frosted popup surface `(fill, border, shadow)` shared across menus,
+/// nested submenus, Equalizer, and AI Sound panels so every floating popover looks cohesive
+/// and maintains crisp contrast against bright album covers.
+pub fn frosted_popup_surface(ctx: &egui::Context) -> (Color32, Color32, Color32) {
+    let look = &crate::preset::active().app;
+    let frosted = look.glass.menu.is_some() && crate::shader::glass_ready() && !light() && filed(F_MENU).is_none();
+    if !frosted {
+        return tier3_surface(ctx);
+    }
+    let accent = current_accent(ctx);
+    let alpha = look.menu_look.alpha.max(0.56);
+    let tinted = tint_surface(Color32::from_rgb(16, 17, 23), accent, 0.06);
+    let fill = with_alpha(tinted, alpha);
+    let border = Color32::from_white_alpha(34);
+    let shadow = tint_surface(Color32::from_rgba_unmultiplied(6, 6, 10, 152), accent, 0.12);
+    (fill, border, shadow)
 }
 
 /// Menu colour for what has no frost behind it (toasts, the selection bar, the volume
@@ -125,7 +147,10 @@ pub fn menu_fill_solid() -> Color32 {
 
 /// What popups and menus are drawn on.
 pub fn menu_frame(style: &egui::Style) -> egui::Frame {
-    egui::Frame::popup(style).fill(menu_fill())
+    let border = if light() { Color32::from_black_alpha(24) } else { Color32::from_white_alpha(34) };
+    egui::Frame::popup(style)
+        .fill(menu_fill())
+        .stroke(egui::Stroke::new(1.0, border))
 }
 
 /// Dialogs and cards that float over the page.
@@ -2113,6 +2138,8 @@ fn visuals() -> egui::Visuals {
     v.extreme_bg_color = glass(0.08);
     v.override_text_color = Some(text());
     v.selection.bg_fill = with_alpha(RED, if light() { 0.3 } else { 0.5 });
+    v.text_cursor.stroke = egui::Stroke::new(2.0, text());
+    v.text_cursor.blink = true;
     v.hyperlink_color = text();
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     let pr = egui::CornerRadius::same(p.app.panel_radius.clamp(0.0, 32.0) as u8);

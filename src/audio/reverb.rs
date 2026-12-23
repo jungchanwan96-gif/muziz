@@ -9,7 +9,7 @@
 //! and its delay lines are let go. Only the front pair of a surround device gets it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// How long it rings: about a second, two and three.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,14 +55,22 @@ impl RoomSize {
     }
 }
 
-/// What the UI wants, read by the device's thread: the amount, 0 to 100, and the room.
-/// The default is off.
+/// What the UI wants, read by the device's thread: the amount, 0 to 100, and the room,
+/// plus a transient pause-tail bloom flag triggered when pausing smoothly.
 #[derive(Default)]
-pub struct ReverbParams(AtomicU32);
+pub struct ReverbParams {
+    bits: AtomicU32,
+    pause_tail: AtomicBool,
+}
 
 impl ReverbParams {
     pub fn set(&self, amount: u8, room: RoomSize) {
-        self.0.store(amount.min(100) as u32 | (room as u32) << 8, Ordering::Relaxed);
+        self.bits.store(amount.min(100) as u32 | (room as u32) << 8, Ordering::Relaxed);
+    }
+
+    /// Engage or release the natural concert-hall reverb tail when the listener pauses.
+    pub fn set_pause_tail(&self, on: bool) {
+        self.pause_tail.store(on, Ordering::Relaxed);
     }
 }
 
@@ -142,12 +150,27 @@ impl Side {
     }
 }
 
+/// Temporary pause-tail wet mix bloom (silky stereo hall wash while pausing).
+const PAUSE_TAIL_WET: f32 = 0.34;
+/// How long the pause reverb tail rings out before tapering smoothly to silence.
+pub const PAUSE_TAIL_MS: u32 = 560;
+
 pub struct Reverb {
     params: Arc<ReverbParams>,
     bits: u32,
     scale: f64,
     /// How far the mix glides per frame.
     step: f32,
+    /// Fast attack glide for the pause reverb bloom (~16 ms).
+    tail_step_up: f32,
+    /// Smooth release glide once the pause reverb tail finishes (~180 ms).
+    tail_step_down: f32,
+    /// Remaining frames of the pause-tail hold window.
+    tail_hold_frames: u32,
+    tail_hold_left: u32,
+    /// Current transient pause-tail wet contribution (`0.0..=PAUSE_TAIL_WET`).
+    tail_mix: f32,
+    seen_pause_tail: bool,
     /// The mix it's gliding to, 0 to `MAX_WET`, and where it is.
     want: f32,
     mix: f32,
@@ -165,13 +188,19 @@ impl Reverb {
             bits: u32::MAX,
             scale: rate as f64 / 44_100.0,
             step: MAX_WET / (rate as f32 * RAMP_MS / 1000.0).max(1.0),
+            tail_step_up: PAUSE_TAIL_WET / (rate as f32 * 0.016).max(1.0),
+            tail_step_down: PAUSE_TAIL_WET / (rate as f32 * 0.180).max(1.0),
+            tail_hold_frames: ((rate as u64 * (PAUSE_TAIL_MS as u64)) / 1000).max(1) as u32,
+            tail_hold_left: 0,
+            tail_mix: 0.0,
+            seen_pause_tail: false,
             want: 0.0,
             mix: 0.0,
             feedback: 0.0,
             damp: 0.0,
             sides: None,
         };
-        r.read(r.params.0.load(Ordering::Relaxed));
+        r.read(r.params.bits.load(Ordering::Relaxed));
         // A device opened mid-song starts at the setting, not gliding to it.
         r.mix = r.want;
         r
@@ -186,14 +215,29 @@ impl Reverb {
 
     /// Adds the room to a frame. False when it's off and done: the frame is as it came.
     pub fn process(&mut self, frame: &mut [f32]) -> bool {
-        let bits = self.params.0.load(Ordering::Relaxed);
+        let bits = self.params.bits.load(Ordering::Relaxed);
         if bits != self.bits {
             self.read(bits);
+        }
+        let pause_tail_on = self.params.pause_tail.load(Ordering::Relaxed);
+        if pause_tail_on && !self.seen_pause_tail {
+            self.seen_pause_tail = true;
+            self.tail_hold_left = self.tail_hold_frames;
+        } else if !pause_tail_on && self.seen_pause_tail {
+            self.seen_pause_tail = false;
+            self.tail_hold_left = 0;
+        }
+        if pause_tail_on && self.tail_hold_left > 0 {
+            self.tail_hold_left -= 1;
+            self.tail_mix = (self.tail_mix + self.tail_step_up).min(PAUSE_TAIL_WET);
+        } else if self.tail_mix > 0.0 {
+            self.tail_mix = (self.tail_mix - self.tail_step_down).max(0.0);
         }
         if self.mix != self.want {
             self.mix = if self.mix < self.want { (self.mix + self.step).min(self.want) } else { (self.mix - self.step).max(self.want) };
         }
-        if self.mix == 0.0 {
+        let eff_mix = self.mix.max(self.tail_mix);
+        if eff_mix == 0.0 {
             self.sides = None;
             return false;
         }
@@ -203,15 +247,20 @@ impl Reverb {
             [] => return false,
         };
         let input = (l + r) * INPUT_GAIN + NOT_DENORMAL;
-        let (scale, feedback, damp) = (self.scale, self.feedback, self.damp);
+        let (scale, feedback, damp) = if self.mix > 0.0 {
+            (self.scale, self.feedback, self.damp)
+        } else {
+            // Silky warm Hall character for the transient pause reverb tail.
+            (self.scale, 0.85, 0.34)
+        };
         let sides = self.sides.get_or_insert_with(|| Box::new([Side::new(scale, 0), Side::new(scale, SPREAD)]));
         let wet = [sides[0].run(input, feedback, damp), sides[1].run(input, feedback, damp)];
-        let dry = 1.0 - DRY_DIP * self.mix / MAX_WET;
+        let dry = if self.mix > 0.0 { 1.0 - DRY_DIP * self.mix / MAX_WET } else { 1.0 };
         match frame {
-            [m] => *m = *m * dry + self.mix * (wet[0] + wet[1]) * 0.5,
+            [m] => *m = *m * dry + eff_mix * (wet[0] + wet[1]) * 0.5,
             [l, r, ..] => {
-                *l = *l * dry + self.mix * wet[0];
-                *r = *r * dry + self.mix * wet[1];
+                *l = *l * dry + eff_mix * wet[0];
+                *r = *r * dry + eff_mix * wet[1];
             }
             [] => {}
         }
@@ -296,5 +345,28 @@ mod tests {
             assert_eq!(RoomSize::from_key(room.key()), room);
         }
         assert_eq!(RoomSize::from_key("cathedral"), RoomSize::Room);
+    }
+
+    #[test]
+    fn pause_tail_blooms_silky_wash_then_fades_back_to_zero() {
+        let (params, mut r) = reverb(0, RoomSize::Room);
+        params.set_pause_tail(true);
+        // Feed a brief musical burst then silence, verifying reverb rings on naturally after dry hits 0.
+        let mut tail_energy = 0.0f32;
+        for n in 0..48_000 {
+            let dry = if n < 4_800 { (n as f32 * 0.09).sin() * 0.6 } else { 0.0 };
+            let mut frame = [dry, dry];
+            let active = r.process(&mut frame);
+            if (6_000..22_000).contains(&n) {
+                assert!(active);
+                tail_energy += frame[0] * frame[0] + frame[1] * frame[1];
+            }
+        }
+        assert!(tail_energy > 0.05, "expected audible reverb tail, got {tail_energy}");
+        // Once the hold + release finishes, delay lines are released and output returns to pure bypass.
+        let mut frame = [0.25, -0.25];
+        assert!(!r.process(&mut frame));
+        assert_eq!(frame, [0.25, -0.25]);
+        assert!(r.sides.is_none());
     }
 }

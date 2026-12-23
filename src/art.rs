@@ -63,6 +63,8 @@ pub struct Art {
     pub rgba: Vec<u8>,
     /// Untinted SIZE×SIZE Gaussian-blurred cover RGBA for soft poster edge blur halos.
     pub blur_rgba: Vec<u8>,
+    /// Crisp untinted SIZE×SIZE square-cropped cover RGBA for zero-latency Hero transition layers.
+    pub sharp_rgba: Vec<u8>,
     /// Most vivid colour, lifted for use on dark backgrounds (progress bar,
     /// highlights). A greyscale cover gets a neutral grey instead, so the UI never
     /// wears a hue the sleeve doesn't have.
@@ -153,6 +155,7 @@ pub fn from_cover_frame(frame: &egui::ColorImage) -> Option<Art> {
 /// The backdrop from SIZE×SIZE pixels (0–255): tinted toward the accent, then blurred.
 fn backdrop(mut px: Vec<[f32; 3]>, look: &Look) -> Art {
     let brightness = px.iter().map(|p| (0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]) / 255.0).sum::<f32>() / px.len().max(1) as f32;
+    let sharp_rgba: Vec<u8> = px.iter().flat_map(|p| [p[0] as u8, p[1] as u8, p[2] as u8, 255]).collect();
 
     let mut blur_px = px.clone();
     for _ in 0..4 {
@@ -185,7 +188,7 @@ fn backdrop(mut px: Vec<[f32; 3]>, look: &Look) -> Art {
         px = box_blur(&px, SIZE as usize, 6);
     }
     let rgba = px.iter().flat_map(|p| [p[0] as u8, p[1] as u8, p[2] as u8, 255]).collect();
-    Art { rgba, blur_rgba, accent: readable(look.accent), gradient: look.gradient, mini_bg: look.mini_bg, brightness }
+    Art { rgba, blur_rgba, sharp_rgba, accent: readable(look.accent), gradient: look.gradient, mini_bg: look.mini_bg, brightness }
 }
 
 /// `passes` more of the art's blur (a theme's `blurPasses` over the usual).
@@ -220,11 +223,12 @@ pub fn from_frame(frame: &egui::ColorImage) -> Option<Art> {
     });
     let look = analyse(&small);
     let brightness = px.iter().map(|p| (0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]) / 255.0).sum::<f32>() / px.len() as f32;
+    let sharp_rgba: Vec<u8> = px.iter().flat_map(|p| [p[0] as u8, p[1] as u8, p[2] as u8, 255]).collect();
     for _ in 0..2 {
         px = box_blur(&px, n, 4);
     }
     let rgba: Vec<u8> = px.iter().flat_map(|p| [p[0] as u8, p[1] as u8, p[2] as u8, 255]).collect();
-    Some(Art { blur_rgba: rgba.clone(), rgba, accent: Color32::WHITE, gradient: look.gradient, mini_bg: look.mini_bg, brightness })
+    Some(Art { blur_rgba: rgba.clone(), sharp_rgba, rgba, accent: Color32::WHITE, gradient: look.gradient, mini_bg: look.mini_bg, brightness })
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
@@ -696,6 +700,7 @@ pub fn idle() -> Art {
     }
     Art {
         blur_rgba: rgba.clone(),
+        sharp_rgba: rgba.clone(),
         rgba,
         accent: crate::theme::RED,
         gradient: [Color32::from_rgb(255, 72, 102), Color32::from_rgb(255, 148, 86), Color32::from_rgb(225, 86, 178)],

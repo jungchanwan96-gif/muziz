@@ -101,17 +101,17 @@ fn dream_palette(raw: Color32) -> (Color32, Color32) {
     (wave, pastel)
 }
 
-/// Official Figma MY MUZIZ vector logo (`4177:23840`), rasterized once into GPU textures
+/// Official Figma MY MUZIZ vector logo (`4192:23996`), rasterized once into GPU textures
 /// for dynamic poster-mapped gradient tinting + Figma drop shadow & top-edge inner highlight.
 const MY_MUZIZ_LOGO_SVG: &str = include_str!("../../assets/my-muziz-logo.svg");
-const LOGO_VB_W: f32 = 1144.5;
-const LOGO_VB_H: f32 = 422.29;
+const LOGO_VB_W: f32 = 1184.99;
+const LOGO_VB_H: f32 = 422.91;
 const LOGO_INK_X0: f32 = 24.0;
 const LOGO_INK_Y0: f32 = 20.0;
-const LOGO_INK_W: f32 = 1096.5;
-const LOGO_INK_H: f32 = 374.29;
+const LOGO_INK_W: f32 = 1136.99;
+const LOGO_INK_H: f32 = 374.91;
 const LOGO_PX_W: usize = 768;
-const LOGO_PX_H: usize = 284;
+const LOGO_PX_H: usize = 274;
 
 #[derive(Clone)]
 struct MyMuzizLogoTextures {
@@ -198,7 +198,7 @@ fn build_my_muziz_logo_images() -> (egui::ColorImage, egui::ColorImage, egui::Co
 }
 
 fn my_muziz_logo_textures(ctx: &egui::Context) -> MyMuzizLogoTextures {
-    let key = egui::Id::unique("my-muziz-logo-textures-v2");
+    let key = egui::Id::unique("my-muziz-logo-textures-v4");
     if let Some(cached) = ctx.data(|d| d.get_temp::<MyMuzizLogoTextures>(key)) {
         return cached;
     }
@@ -212,7 +212,7 @@ fn my_muziz_logo_textures(ctx: &egui::Context) -> MyMuzizLogoTextures {
     textures
 }
 
-/// Paint the official Figma MY MUZIZ logo (`4177:23840`) sized so its letter ink fills `ink_rect`
+/// Paint the official Figma MY MUZIZ logo (`4181:23945`) sized so its letter ink fills `ink_rect`
 /// while preserving exact vector aspect ratio, with a GPU diagonal linear gradient from pure white
 /// (`#FFFFFF`) to a luminous pastel tint mapped from the active song poster (`wave_tint`),
 /// plus Figma outer glow & top-edge inner highlight.
@@ -239,11 +239,11 @@ fn paint_my_muziz_logo(painter: &egui::Painter, ctx: &egui::Context, ink_rect: R
     let glow_tint = theme::with_alpha(theme::lerp_color(Color32::WHITE, grad_end, 0.25), 0.28);
     painter.image(textures.glow.id(), draw_rect, full_uv, glow_tint);
 
-    // Layer 2: Crisp logo body with GPU diagonal linear gradient matching Figma `(24, 20) -> (1086.28, 236.342)`.
+    // Layer 2: Crisp logo body with GPU diagonal linear gradient matching Figma `(24, 20) -> (1110.12, 398.259)`.
     const COLS: usize = 16;
     const ROWS: usize = 4;
-    let dx = 1086.28 - 24.0;
-    let dy = 236.342 - 20.0;
+    let dx = 1110.12 - 24.0;
+    let dy = 398.259 - 20.0;
     let denom = dx * dx + dy * dy;
 
     let mut mesh = egui::Mesh::with_texture(textures.mask.id());
@@ -344,7 +344,7 @@ impl Camera3d {
     fn new(stage: Rect) -> Self {
         Self {
             origin: pos2(stage.center().x, stage.center().y - 4.0),
-            focal: (stage.width() * 0.62).clamp(430.0, 620.0),
+            focal: (stage.width() * 0.62).clamp(430.0, 920.0),
         }
     }
 
@@ -753,10 +753,12 @@ pub(super) fn quick_picks_3d(
     let looping = tracks.len() > 1;
     let max_idx = (tracks.len().saturating_sub(1)) as f32;
     let total_w = ui.available_width().max(320.0);
-    let left_w = (total_w * 0.30).clamp(268.0, 344.0);
+    let left_w = (total_w * 0.25).clamp(264.0, 344.0);
     let right_w = (total_w - left_w - 16.0).max(160.0);
-    // Spacing sized so all 9 visible 3D slabs (-4..=+4) fit crisply inside the right area.
-    let spacing = (right_w / 8.75).clamp(52.0, 96.0);
+    // Adapt the visible 3D slab count & spacing cleanly to wide/fullscreen displays so the
+    // album rack spans edge-to-edge without leaving wide empty margins on either side.
+    let half_visible = ((right_w * 0.48) / 92.0).round().clamp(4.0, 8.0) as isize;
+    let spacing = (right_w / (half_visible as f32 * 2.0 + 0.85)).clamp(52.0, 114.0);
 
     let mut st: Shelf3dState = ui.ctx().data(|d| d.get_temp(state_id)).unwrap_or_default();
     if !st.initialized {
@@ -823,15 +825,16 @@ pub(super) fn quick_picks_3d(
         }
     }
 
-    // Render 9 visible posters (-4..=+4) plus 1 fade-in/out buffer slot on each end (-5, +5)
-    // so stepping 1 poster glides in/out smoothly with soft edge fading and zero popping.
-    const HALF_RENDER_SLABS: isize = 5;
+    // Render all visible posters (`-half_visible..=+half_visible`) plus 1 fade-in/out buffer slot
+    // on each end so stepping 1 poster glides in/out smoothly with soft edge fading and zero popping.
+    let half_render_slabs = half_visible + 1;
+    let fade_start = (half_visible as f32 - 0.85).max(2.6);
     let edge_fade = |dist: f32| -> f32 {
         let a = dist.abs();
-        if a <= 3.0 {
+        if a <= fade_start {
             1.0
         } else {
-            let t = ((a - 3.0) / 1.75).clamp(0.0, 1.0);
+            let t = ((a - fade_start) / 1.65).clamp(0.0, 1.0);
             let smooth = t * t * (3.0 - 2.0 * t);
             1.0 - smooth
         }
@@ -839,7 +842,7 @@ pub(super) fn quick_picks_3d(
 
     let center_i = st.pos.round() as isize;
     let (first_slot, last_slot) = if looping {
-        (center_i - HALF_RENDER_SLABS, center_i + HALF_RENDER_SLABS)
+        (center_i - half_render_slabs, center_i + half_render_slabs)
     } else {
         (0, 0)
     };
@@ -939,7 +942,7 @@ pub(super) fn quick_picks_3d(
     let left_x = left_rect.left() + pad_x;
     let text_max_w = (left_w - pad_x - 12.0).max(140.0);
 
-    // Official Figma MY MUZIZ logo (`4177:23840`) filling the full width of the text column
+    // Official Figma MY MUZIZ logo (`4181:23945`) filling the full width of the text column
     // (preserving exact aspect ratio and leaving clean vertical room for metadata + actions),
     // with its diagonal gradient dynamically mapped to the active poster's color palette.
     let logo_h = (text_max_w * (LOGO_INK_H / LOGO_INK_W)).clamp(48.0, 102.0);
@@ -1627,8 +1630,8 @@ fn render_coverflow_3d(
                 let mut text_ui = card_ui.new_child(egui::UiBuilder::new().max_rect(text_clip));
                 text_ui.set_clip_rect(text_clip);
 
-                let cf_hovered = is_front && (is_hovered || stage_resp.hovered());
-                if cf_hovered && title_nat.size().x > max_tw {
+                let cf_marquee = is_front && (spec.compact || is_hovered || stage_resp.hovered());
+                if cf_marquee && title_nat.size().x > max_tw {
                     let salt = format!("{salt_prefix}-t-{}", pose.idx);
                     widgets::marquee_text(&text_ui, pos2(inner.left(), title_y), item.title, false, title_font, title_col, max_tw, &salt, now);
                 } else {
@@ -1643,12 +1646,17 @@ fn render_coverflow_3d(
 
                 if let Some(sn) = sub_nat {
                     let sub_y = inner.bottom() - sn.size().y;
-                    if cf_hovered && sn.size().x > max_tw {
+                    if cf_marquee && sn.size().x > max_tw {
                         let salt = format!("{salt_prefix}-s-{}", pose.idx);
                         widgets::marquee_text(&text_ui, pos2(inner.left(), sub_y), item.subtitle, false, sub_font, sub_col, max_tw, &salt, now);
                     } else {
                         let sg = widgets::galley(&text_ui, item.subtitle, sub_font, sub_col, max_tw);
-                        text_ui.painter().galley(pos2(inner.left(), sub_y), sg, sub_col);
+                        let sx = if spec.compact {
+                            inner.center().x - sg.size().x * 0.5
+                        } else {
+                            inner.left()
+                        };
+                        text_ui.painter().galley(pos2(sx, sub_y), sg, sub_col);
                     }
                 }
             }
@@ -1825,11 +1833,13 @@ pub(super) fn mini_playlist_coverflow_3d(
     let side = (strip_rect.height() - 4.0).clamp(74.0, 96.0);
     let clip_rect = strip_rect.expand2(vec2(2.0, 12.0)).intersect(card_bounds).intersect(ui.clip_rect());
 
+    let artist_lines: Vec<String> = items.iter().map(|(_, t)| t.artist_line()).collect();
     let cf_items: Vec<CoverflowItem<'_>> = items
         .iter()
-        .map(|(_, t)| CoverflowItem {
+        .zip(artist_lines.iter())
+        .map(|((_, t), artist)| CoverflowItem {
             title: &t.title,
-            subtitle: "",
+            subtitle: artist.as_str(),
             thumbs: &t.thumbs,
             playing: playing && playing_id == Some(t.id.as_str()),
         })

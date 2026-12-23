@@ -286,6 +286,72 @@ fn is_macos_system_ui_bundle(bundle_id: &str) -> bool {
     )
 }
 
+/// Geometry & palette for the Apple-style CoreAnimation GPU Full ↔ Mini window morph overlay.
+/// All rects are `[x, y, width, height]` in macOS top-left screen points (logical points).
+#[derive(Clone)]
+pub struct WindowMorphSpec {
+    pub from_rect: [f64; 4],
+    pub to_rect: [f64; 4],
+    pub from_radius: f64,
+    pub to_radius: f64,
+    /// Optional shared-element Hero cover rect in top-left screen points (`from` → `to`) and radii.
+    pub cover_from: [f64; 4],
+    pub cover_to: [f64; 4],
+    pub cover_from_radius: f64,
+    pub cover_to_radius: f64,
+    pub bg_rgb: [u8; 3],
+    pub accent_rgb: [u8; 3],
+    /// Live blurred poster backdrop RGBA (`width, height, rgba`) so the morphing glass container
+    /// carries Muziz's exact glowing poster atmosphere with zero flash to a flat dark box.
+    pub bg_rgba: Option<(u32, u32, Vec<u8>)>,
+    /// Crisp RGBA cover pixels (`width, height, rgba`) for zero-latency Hero cover flight.
+    pub cover_rgba: Option<(u32, u32, Vec<u8>)>,
+    pub handoff_secs: f64,
+}
+
+/// Union bounding box of two screen rects padded by `pad` points so drop shadow & spring overshoot never clip.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn morph_overlay_union_rect(a: [f64; 4], b: [f64; 4], pad: f64) -> [f64; 4] {
+    let min_x = a[0].min(b[0]) - pad;
+    let min_y = a[1].min(b[1]) - pad;
+    let max_x = (a[0] + a[2]).max(b[0] + b[2]) + pad;
+    let max_y = (a[1] + a[3]).max(b[1] + b[3]) + pad;
+    [min_x, min_y, (max_x - min_x).max(1.0), (max_y - min_y).max(1.0)]
+}
+
+/// Launch the macOS CoreAnimation GPU morph overlay and hide the main window while `winit/wgpu`
+/// resizes unseen. Returns `true` when the native GPU morph started (`false` on Linux/Windows or
+/// headless runs, so callers seamlessly fall back to in-window Spring Choreography).
+pub fn start_window_morph(spec: WindowMorphSpec) -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::start_window_morph(spec);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = spec;
+        false
+    }
+}
+
+/// True while a native macOS CoreAnimation GPU morph overlay is actively flying.
+pub fn morph_active() -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::morph_active();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Reveal the settled main window and crossfade out the GPU morph overlay once the spring reaches
+/// its handoff cushion. Returns `true` on the exact frame the real window becomes visible.
+pub fn finish_window_morph_if_ready(window_settled: bool) -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::finish_window_morph_if_ready(window_settled);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window_settled;
+        false
+    }
+}
+
 /// Called as soon as app shutdown begins so macOS dispatch callbacks never touch a closing window.
 pub fn shutdown() {
     #[cfg(target_os = "macos")]
@@ -367,6 +433,11 @@ mod mac {
     #[link(name = "CoreFoundation", kind = "framework")]
     unsafe extern "C" {
         fn CFRelease(cf: *const std::ffi::c_void);
+        fn CFDataCreate(
+            allocator: *const std::ffi::c_void,
+            bytes: *const u8,
+            length: isize,
+        ) -> *const std::ffi::c_void;
         fn CFStringGetCString(
             the_string: *const std::ffi::c_void,
             buffer: *mut std::ffi::c_char,
@@ -380,7 +451,39 @@ mod mac {
         static kCGColorSpaceSRGB: *const std::ffi::c_void;
         fn CGColorSpaceCreateWithName(name: *const std::ffi::c_void) -> *const std::ffi::c_void;
         fn CGColorSpaceRelease(space: *const std::ffi::c_void);
+        fn CGColorCreateSRGB(red: f64, green: f64, blue: f64, alpha: f64) -> *const std::ffi::c_void;
+        fn CGColorRelease(color: *const std::ffi::c_void);
+        fn CGDataProviderCreateWithCFData(data: *const std::ffi::c_void) -> *const std::ffi::c_void;
+        fn CGDataProviderRelease(provider: *const std::ffi::c_void);
+        fn CGImageCreate(
+            width: usize,
+            height: usize,
+            bits_per_component: usize,
+            bits_per_pixel: usize,
+            bytes_per_row: usize,
+            space: *const std::ffi::c_void,
+            bitmap_info: u32,
+            provider: *const std::ffi::c_void,
+            decode: *const f64,
+            should_interpolate: bool,
+            intent: i32,
+        ) -> *const std::ffi::c_void;
+        fn CGImageRelease(image: *const std::ffi::c_void);
     }
+
+    #[link(name = "QuartzCore", kind = "framework")]
+    unsafe extern "C" {}
+
+    struct MorphState {
+        generation: u64,
+        started_at: std::time::Instant,
+        handoff_secs: f64,
+        handed_off: bool,
+    }
+
+    static MORPH_OVERLAY_WIN: AtomicPtr<AnyObject> = AtomicPtr::new(std::ptr::null_mut());
+    static MORPH_STATE: Mutex<Option<MorphState>> = Mutex::new(None);
+    static MORPH_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
     const NS_WINDOW_OCCLUSION_STATE_VISIBLE: usize = 1 << 1;
@@ -476,11 +579,435 @@ mod mac {
     }
 
     pub fn shutdown() {
+        cancel_window_morph();
         SHUTDOWN.store(true, Ordering::SeqCst);
         VIEW.store(std::ptr::null_mut(), Ordering::SeqCst);
         *LAST_SHAPE.lock().unwrap() = None;
         *PENDING_RESIZE.lock().unwrap() = None;
         *DRAG_OFFSET.lock().unwrap() = None;
+    }
+
+    /// Create or reuse the single borderless CoreAnimation overlay `NSWindow` used for GPU morphs.
+    unsafe fn ensure_morph_overlay(frame: NSRect) -> Option<*mut AnyObject> {
+        unsafe {
+            let existing = MORPH_OVERLAY_WIN.load(Ordering::SeqCst);
+            if !existing.is_null() {
+                let _: () = msg_send![existing, setFrame: frame, display: false];
+                return Some(existing);
+            }
+            let win_cls = AnyClass::get(c"NSWindow")?;
+            let alloc: *mut AnyObject = msg_send![win_cls, alloc];
+            if alloc.is_null() {
+                return None;
+            }
+            // styleMask = 0 (NSWindowStyleMaskBorderless), backing = 2 (NSBackingStoreBuffered), defer = false.
+            let win: *mut AnyObject = msg_send![
+                alloc,
+                initWithContentRect: frame,
+                styleMask: 0usize,
+                backing: 2usize,
+                defer: false
+            ];
+            if win.is_null() {
+                return None;
+            }
+            let _: () = msg_send![win, setOpaque: false];
+            let _: () = msg_send![win, setHasShadow: false];
+            let _: () = msg_send![win, setIgnoresMouseEvents: true];
+            let _: () = msg_send![win, setReleasedWhenClosed: false];
+            // NSFloatingWindowLevel (3) + 1 = 4: hovers cleanly above both Normal & Floating Muziz
+            // without ever eclipsing macOS Control Center / Menu Bar / Spotlight.
+            let _: () = msg_send![win, setLevel: 4isize];
+            // CanJoinAllSpaces (1 << 0) | Stationary (1 << 4) | IgnoresCycle (1 << 6) | FullScreenAuxiliary (1 << 8).
+            let _: () = msg_send![win, setCollectionBehavior: (1usize | 16usize | 64usize | 256usize)];
+            if let Some(color_cls) = AnyClass::get(c"NSColor") {
+                let clear: *mut AnyObject = msg_send![color_cls, clearColor];
+                if !clear.is_null() {
+                    let _: () = msg_send![win, setBackgroundColor: clear];
+                }
+            }
+            let cv: *mut AnyObject = msg_send![win, contentView];
+            if !cv.is_null() {
+                let _: () = msg_send![cv, setWantsLayer: true];
+            }
+            MORPH_OVERLAY_WIN.store(win, Ordering::SeqCst);
+            Some(win)
+        }
+    }
+
+    unsafe fn attach_spring_anim(
+        layer: *mut AnyObject,
+        key_path: &str,
+        from_val: *mut AnyObject,
+        to_val: *mut AnyObject,
+    ) {
+        unsafe {
+            let Some(spring_cls) = AnyClass::get(c"CASpringAnimation") else { return };
+            let kp = objc2_foundation::NSString::from_str(key_path);
+            let anim: *mut AnyObject = msg_send![spring_cls, animationWithKeyPath: &*kp];
+            if anim.is_null() {
+                return;
+            }
+            // Apple PiP / Dynamic Island critically-damped liquid spring: zeta ~= 1.00,
+            // smooth ~0.36s deceleration with zero jittery bounce.
+            let _: () = msg_send![anim, setMass: 1.0_f64];
+            let _: () = msg_send![anim, setStiffness: 290.0_f64];
+            let _: () = msg_send![anim, setDamping: 34.0_f64];
+            let settling: f64 = msg_send![anim, settlingDuration];
+            let _: () = msg_send![anim, setDuration: settling.clamp(0.30, 0.46)];
+            let _: () = msg_send![anim, setFromValue: from_val];
+            let _: () = msg_send![anim, setToValue: to_val];
+            let _: () = msg_send![layer, addAnimation: anim, forKey: &*kp];
+        }
+    }
+
+    unsafe fn rgba_to_cgimage(w: u32, h: u32, rgba: &[u8]) -> *const std::ffi::c_void {
+        let expected = (w as usize).saturating_mul(h as usize).saturating_mul(4);
+        if w == 0 || h == 0 || rgba.len() < expected {
+            return std::ptr::null();
+        }
+        unsafe {
+            let cf_data = CFDataCreate(std::ptr::null(), rgba.as_ptr(), expected as isize);
+            if cf_data.is_null() {
+                return std::ptr::null();
+            }
+            let provider = CGDataProviderCreateWithCFData(cf_data);
+            CFRelease(cf_data);
+            if provider.is_null() {
+                return std::ptr::null();
+            }
+            let cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            if cs.is_null() {
+                CGDataProviderRelease(provider);
+                return std::ptr::null();
+            }
+            // kCGImageAlphaPremultipliedLast (1) reads tightly packed [R, G, B, A] bytes directly.
+            let img = CGImageCreate(
+                w as usize,
+                h as usize,
+                8,
+                32,
+                (w as usize) * 4,
+                cs,
+                1,
+                provider,
+                std::ptr::null(),
+                true,
+                0,
+            );
+            CGColorSpaceRelease(cs);
+            CGDataProviderRelease(provider);
+            img
+        }
+    }
+
+    unsafe extern "C" fn morph_hide_overlay_cb(ctx: *mut std::ffi::c_void) {
+        let target_gen = ctx as usize as u64;
+        if MORPH_GEN.load(Ordering::SeqCst) != target_gen {
+            return;
+        }
+        let win = MORPH_OVERLAY_WIN.load(Ordering::SeqCst);
+        if !win.is_null() {
+            unsafe {
+                let _: () = msg_send![win, orderOut: std::ptr::null_mut::<AnyObject>()];
+            }
+        }
+        let mut st = MORPH_STATE.lock().unwrap();
+        if st.as_ref().is_some_and(|s| s.generation == target_gen) {
+            *st = None;
+        }
+    }
+
+    unsafe extern "C" fn morph_safety_timeout_cb(ctx: *mut std::ffi::c_void) {
+        let target_gen = ctx as usize as u64;
+        if MORPH_GEN.load(Ordering::SeqCst) != target_gen {
+            return;
+        }
+        if let Some((_, main_win)) = main_window() {
+            unsafe {
+                let _: () = msg_send![&*main_win, setAlphaValue: 1.0_f64];
+            }
+        }
+        let win = MORPH_OVERLAY_WIN.load(Ordering::SeqCst);
+        if !win.is_null() {
+            unsafe {
+                let _: () = msg_send![win, orderOut: std::ptr::null_mut::<AnyObject>()];
+            }
+        }
+        let mut st = MORPH_STATE.lock().unwrap();
+        if st.as_ref().is_some_and(|s| s.generation == target_gen) {
+            *st = None;
+        }
+    }
+
+    pub fn start_window_morph(spec: super::WindowMorphSpec) -> bool {
+        if SHUTDOWN.load(Ordering::SeqCst) || std::env::var_os("YTM_BACKGROUND").is_some() {
+            return false;
+        }
+        let Some((mtm, main_win)) = main_window() else { return false };
+        let Some(primary_h) = primary_height(mtm) else { return false };
+        let to_cocoa = |r: [f64; 4]| -> [f64; 4] { [r[0], primary_h - r[1] - r[3], r[2].max(1.0), r[3].max(1.0)] };
+        let from_c = to_cocoa(spec.from_rect);
+        let to_c = to_cocoa(spec.to_rect);
+        let cover_from_c = to_cocoa(spec.cover_from);
+        let cover_to_c = to_cocoa(spec.cover_to);
+
+        let mut union = super::morph_overlay_union_rect(from_c, to_c, 36.0);
+        union = super::morph_overlay_union_rect(union, cover_from_c, 8.0);
+        union = super::morph_overlay_union_rect(union, cover_to_c, 8.0);
+        let overlay_frame = NSRect::new(NSPoint::new(union[0], union[1]), NSSize::new(union[2], union[3]));
+
+        unsafe {
+            let Some(overlay) = ensure_morph_overlay(overlay_frame) else { return false };
+            let cv: *mut AnyObject = msg_send![overlay, contentView];
+            if cv.is_null() {
+                return false;
+            }
+            let _: () = msg_send![cv, setWantsLayer: true];
+            let root_layer: *mut AnyObject = msg_send![cv, layer];
+            let Some(ca_layer_cls) = AnyClass::get(c"CALayer") else { return false };
+            let Some(ca_tx_cls) = AnyClass::get(c"CATransaction") else { return false };
+            let Some(ns_val_cls) = AnyClass::get(c"NSValue") else { return false };
+            let Some(ns_num_cls) = AnyClass::get(c"NSNumber") else { return false };
+            if root_layer.is_null() {
+                return false;
+            }
+
+            let morph_gen = MORPH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+            let _: () = msg_send![ca_tx_cls, begin];
+            let _: () = msg_send![ca_tx_cls, setDisableActions: true];
+
+            let _: () = msg_send![root_layer, removeAllAnimations];
+            let _: () = msg_send![root_layer, setOpacity: 1.0_f32];
+            let _: () = msg_send![root_layer, setSublayers: std::ptr::null_mut::<AnyObject>()];
+
+            let ox = union[0];
+            let oy = union[1];
+            let local_pos = |r: [f64; 4]| NSPoint::new(r[0] - ox + r[2] * 0.5, r[1] - oy + r[3] * 0.5);
+            let local_bounds = |r: [f64; 4]| NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(r[2], r[3]));
+
+            // 1. Soft shadow shell layer (unclipped) + 2. Clipped Liquid Glass backdrop carrying
+            // the live blurred poster texture (`bg_rgba`) so the morph never flashes to a flat box.
+            let mix = |a: u8, b: u8, t: f64| ((a as f64) * (1.0 - t) + (b as f64) * t) / 255.0;
+            let p_from: *mut AnyObject = msg_send![ns_val_cls, valueWithPoint: local_pos(from_c)];
+            let p_to: *mut AnyObject = msg_send![ns_val_cls, valueWithPoint: local_pos(to_c)];
+            let b_from: *mut AnyObject = msg_send![ns_val_cls, valueWithRect: local_bounds(from_c)];
+            let b_to: *mut AnyObject = msg_send![ns_val_cls, valueWithRect: local_bounds(to_c)];
+            let r_from: *mut AnyObject = msg_send![ns_num_cls, numberWithDouble: spec.from_radius];
+            let r_to: *mut AnyObject = msg_send![ns_num_cls, numberWithDouble: spec.to_radius];
+
+            let shadow_layer: *mut AnyObject = msg_send![ca_layer_cls, layer];
+            if !shadow_layer.is_null() {
+                let bg_col = CGColorCreateSRGB(
+                    mix(spec.bg_rgb[0], spec.accent_rgb[0], 0.14),
+                    mix(spec.bg_rgb[1], spec.accent_rgb[1], 0.14),
+                    mix(spec.bg_rgb[2], spec.accent_rgb[2], 0.14),
+                    0.96,
+                );
+                let shadow_col = CGColorCreateSRGB(0.0, 0.0, 0.0, 1.0);
+                if !bg_col.is_null() {
+                    let _: () = msg_send![shadow_layer, setBackgroundColor: bg_col];
+                    CGColorRelease(bg_col);
+                }
+                if !shadow_col.is_null() {
+                    let _: () = msg_send![shadow_layer, setShadowColor: shadow_col];
+                    let _: () = msg_send![shadow_layer, setShadowOpacity: 0.40_f32];
+                    let _: () = msg_send![shadow_layer, setShadowRadius: 24.0_f64];
+                    let _: () = msg_send![shadow_layer, setShadowOffset: NSSize::new(0.0, -8.0)];
+                    CGColorRelease(shadow_col);
+                }
+                let _: () = msg_send![shadow_layer, setPosition: local_pos(to_c)];
+                let _: () = msg_send![shadow_layer, setBounds: local_bounds(to_c)];
+                let _: () = msg_send![shadow_layer, setCornerRadius: spec.to_radius];
+                let _: () = msg_send![root_layer, addSublayer: shadow_layer];
+                attach_spring_anim(shadow_layer, "position", p_from, p_to);
+                attach_spring_anim(shadow_layer, "bounds", b_from, b_to);
+                attach_spring_anim(shadow_layer, "cornerRadius", r_from, r_to);
+            }
+
+            let card_layer: *mut AnyObject = msg_send![ca_layer_cls, layer];
+            if !card_layer.is_null() {
+                let _: () = msg_send![card_layer, setMasksToBounds: true];
+                if let Some((bw, bh, ref bg_rgba)) = spec.bg_rgba {
+                    let bg_img = rgba_to_cgimage(bw, bh, bg_rgba);
+                    if !bg_img.is_null() {
+                        let _: () = msg_send![card_layer, setContents: bg_img];
+                        let grav = objc2_foundation::NSString::from_str("resizeAspectFill");
+                        let _: () = msg_send![card_layer, setContentsGravity: &*grav];
+                        CGImageRelease(bg_img);
+                    }
+                }
+                let scrim_col = CGColorCreateSRGB(
+                    mix(spec.bg_rgb[0], 10, 0.55),
+                    mix(spec.bg_rgb[1], 10, 0.55),
+                    mix(spec.bg_rgb[2], 14, 0.55),
+                    0.44,
+                );
+                let rim_col = CGColorCreateSRGB(
+                    mix(spec.accent_rgb[0], 255, 0.72),
+                    mix(spec.accent_rgb[1], 255, 0.72),
+                    mix(spec.accent_rgb[2], 255, 0.72),
+                    0.28,
+                );
+                if !scrim_col.is_null() {
+                    let _: () = msg_send![card_layer, setBackgroundColor: scrim_col];
+                    CGColorRelease(scrim_col);
+                }
+                if !rim_col.is_null() {
+                    let _: () = msg_send![card_layer, setBorderColor: rim_col];
+                    let _: () = msg_send![card_layer, setBorderWidth: 1.0_f64];
+                    CGColorRelease(rim_col);
+                }
+                let _: () = msg_send![card_layer, setPosition: local_pos(to_c)];
+                let _: () = msg_send![card_layer, setBounds: local_bounds(to_c)];
+                let _: () = msg_send![card_layer, setCornerRadius: spec.to_radius];
+                let _: () = msg_send![root_layer, addSublayer: card_layer];
+                attach_spring_anim(card_layer, "position", p_from, p_to);
+                attach_spring_anim(card_layer, "bounds", b_from, b_to);
+                attach_spring_anim(card_layer, "cornerRadius", r_from, r_to);
+            }
+
+            // 2. Shared-Element Hero cover art layer flying smoothly along the exact same spring arc.
+            if let Some((cw, ch, ref rgba)) = spec.cover_rgba
+                && cover_from_c[2] >= 8.0
+                && cover_to_c[2] >= 8.0
+            {
+                let cg_img = rgba_to_cgimage(cw, ch, rgba);
+                if !cg_img.is_null() {
+                    let hero_layer: *mut AnyObject = msg_send![ca_layer_cls, layer];
+                    if !hero_layer.is_null() {
+                        let _: () = msg_send![hero_layer, setContents: cg_img];
+                        let grav = objc2_foundation::NSString::from_str("resizeAspectFill");
+                        let _: () = msg_send![hero_layer, setContentsGravity: &*grav];
+                        let _: () = msg_send![hero_layer, setMasksToBounds: true];
+                        let h_rim = CGColorCreateSRGB(1.0, 1.0, 1.0, 0.24);
+                        if !h_rim.is_null() {
+                            let _: () = msg_send![hero_layer, setBorderColor: h_rim];
+                            let _: () = msg_send![hero_layer, setBorderWidth: 1.0_f64];
+                            CGColorRelease(h_rim);
+                        }
+                        let _: () = msg_send![hero_layer, setPosition: local_pos(cover_to_c)];
+                        let _: () = msg_send![hero_layer, setBounds: local_bounds(cover_to_c)];
+                        let _: () = msg_send![hero_layer, setCornerRadius: spec.cover_to_radius];
+                        let _: () = msg_send![root_layer, addSublayer: hero_layer];
+
+                        let hp_from: *mut AnyObject = msg_send![ns_val_cls, valueWithPoint: local_pos(cover_from_c)];
+                        let hp_to: *mut AnyObject = msg_send![ns_val_cls, valueWithPoint: local_pos(cover_to_c)];
+                        let hb_from: *mut AnyObject = msg_send![ns_val_cls, valueWithRect: local_bounds(cover_from_c)];
+                        let hb_to: *mut AnyObject = msg_send![ns_val_cls, valueWithRect: local_bounds(cover_to_c)];
+                        let hr_from: *mut AnyObject = msg_send![ns_num_cls, numberWithDouble: spec.cover_from_radius];
+                        let hr_to: *mut AnyObject = msg_send![ns_num_cls, numberWithDouble: spec.cover_to_radius];
+                        attach_spring_anim(hero_layer, "position", hp_from, hp_to);
+                        attach_spring_anim(hero_layer, "bounds", hb_from, hb_to);
+                        attach_spring_anim(hero_layer, "cornerRadius", hr_from, hr_to);
+                    }
+                    CGImageRelease(cg_img);
+                }
+            }
+
+            let _: () = msg_send![ca_tx_cls, commit];
+            // Flush CoreAnimation before hiding `main_win` so WindowServer already displays frame 0
+            // of the GPU morph with zero blank-frame flicker between the two windows.
+            let _: () = msg_send![overlay, orderFront: std::ptr::null_mut::<AnyObject>()];
+            let _: () = msg_send![ca_tx_cls, flush];
+            let _: () = msg_send![&*main_win, setAlphaValue: 0.0_f64];
+
+            *MORPH_STATE.lock().unwrap() = Some(MorphState {
+                generation: morph_gen,
+                started_at: std::time::Instant::now(),
+                handoff_secs: spec.handoff_secs.clamp(0.16, 0.36),
+                handed_off: false,
+            });
+
+            // Hard safety timer guarantees main_win ALWAYS returns to alpha = 1.0 even on unexpected interrupts.
+            let when = dispatch_time(DISPATCH_TIME_NOW, 580_000_000);
+            dispatch_after_f(when, &raw const _dispatch_main_q, morph_gen as usize as *mut std::ffi::c_void, morph_safety_timeout_cb);
+            true
+        }
+    }
+
+    pub fn morph_active() -> bool {
+        MORPH_STATE.lock().unwrap().as_ref().is_some_and(|s| !s.handed_off)
+    }
+
+    pub fn finish_window_morph_if_ready(window_settled: bool) -> bool {
+        let handoff_gen = {
+            let mut guard = MORPH_STATE.lock().unwrap();
+            let Some(st) = guard.as_mut() else { return false };
+            if st.handed_off {
+                return false;
+            }
+            let elapsed = st.started_at.elapsed().as_secs_f64();
+            if !(window_settled && elapsed >= st.handoff_secs) && elapsed < 0.48 {
+                return false;
+            }
+            st.handed_off = true;
+            st.generation
+        };
+        unsafe {
+            // Coordinated smooth crossfade (0.11s): main window glides 0 -> 1 via NSAnimationContext
+            // while the morph overlay dissolves 1 -> 0 on the exact same frame — zero brightness snap.
+            if let Some((_, main_win)) = main_window() {
+                if let Some(anim_ctx_cls) = AnyClass::get(c"NSAnimationContext") {
+                    let _: () = msg_send![anim_ctx_cls, beginGrouping];
+                    let current: *mut AnyObject = msg_send![anim_ctx_cls, currentContext];
+                    if !current.is_null() {
+                        let _: () = msg_send![current, setDuration: 0.11_f64];
+                    }
+                    let animator: *mut AnyObject = msg_send![&*main_win, animator];
+                    if !animator.is_null() {
+                        let _: () = msg_send![animator, setAlphaValue: 1.0_f64];
+                    } else {
+                        let _: () = msg_send![&*main_win, setAlphaValue: 1.0_f64];
+                    }
+                    let _: () = msg_send![anim_ctx_cls, endGrouping];
+                } else {
+                    let _: () = msg_send![&*main_win, setAlphaValue: 1.0_f64];
+                }
+            }
+            let overlay = MORPH_OVERLAY_WIN.load(Ordering::SeqCst);
+            if !overlay.is_null() {
+                let cv: *mut AnyObject = msg_send![overlay, contentView];
+                let root_layer: *mut AnyObject = if !cv.is_null() { msg_send![cv, layer] } else { std::ptr::null_mut() };
+                if !root_layer.is_null()
+                    && let Some(ca_tx_cls) = AnyClass::get(c"CATransaction")
+                    && let Some(basic_cls) = AnyClass::get(c"CABasicAnimation")
+                    && let Some(ns_num_cls) = AnyClass::get(c"NSNumber")
+                {
+                    let _: () = msg_send![ca_tx_cls, begin];
+                    let _: () = msg_send![ca_tx_cls, setDisableActions: true];
+                    let _: () = msg_send![root_layer, setOpacity: 0.0_f32];
+                    let kp = objc2_foundation::NSString::from_str("opacity");
+                    let fade: *mut AnyObject = msg_send![basic_cls, animationWithKeyPath: &*kp];
+                    if !fade.is_null() {
+                        let v1: *mut AnyObject = msg_send![ns_num_cls, numberWithDouble: 1.0_f64];
+                        let v0: *mut AnyObject = msg_send![ns_num_cls, numberWithDouble: 0.0_f64];
+                        let _: () = msg_send![fade, setDuration: 0.11_f64];
+                        let _: () = msg_send![fade, setFromValue: v1];
+                        let _: () = msg_send![fade, setToValue: v0];
+                        let _: () = msg_send![root_layer, addAnimation: fade, forKey: &*kp];
+                    }
+                    let _: () = msg_send![ca_tx_cls, commit];
+                }
+                let when = dispatch_time(DISPATCH_TIME_NOW, 130_000_000);
+                dispatch_after_f(when, &raw const _dispatch_main_q, handoff_gen as usize as *mut std::ffi::c_void, morph_hide_overlay_cb);
+            }
+        }
+        true
+    }
+
+    pub fn cancel_window_morph() {
+        let _ = MORPH_GEN.fetch_add(1, Ordering::SeqCst);
+        *MORPH_STATE.lock().unwrap() = None;
+        unsafe {
+            if let Some((_, main_win)) = main_window() {
+                let _: () = msg_send![&*main_win, setAlphaValue: 1.0_f64];
+            }
+            let overlay = MORPH_OVERLAY_WIN.load(Ordering::SeqCst);
+            if !overlay.is_null() {
+                let _: () = msg_send![overlay, orderOut: std::ptr::null_mut::<AnyObject>()];
+            }
+        }
     }
 
     fn main_window() -> Option<(MainThreadMarker, Retained<NSWindow>)> {
@@ -578,7 +1105,18 @@ mod mac {
         window.setContentMinSize(loose_min);
         window.setContentMaxSize(loose_max);
         if !same_frame {
-            window.setFrame_display(target, false);
+            // Commit frame change inside a disabled CATransaction so Pill <-> Card height resizes
+            // composite atomically in one VSync with zero 1-frame vertical jitter/flicker.
+            unsafe {
+                if let Some(ca_tx_cls) = AnyClass::get(c"CATransaction") {
+                    let _: () = msg_send![ca_tx_cls, begin];
+                    let _: () = msg_send![ca_tx_cls, setDisableActions: true];
+                    window.setFrame_display(target, true);
+                    let _: () = msg_send![ca_tx_cls, commit];
+                } else {
+                    window.setFrame_display(target, true);
+                }
+            }
         }
         window.setContentMinSize(NSSize::new(min_cw, ch));
         window.setContentMaxSize(NSSize::new(max_cw, ch));
@@ -1191,5 +1729,11 @@ mod tests {
         assert!(!super::is_macos_system_ui_bundle("com.google.Chrome"));
         assert!(!super::is_macos_system_ui_bundle("com.apple.Safari"));
         assert!(!super::is_macos_system_ui_bundle("com.apple.finder"));
+    }
+
+    #[test]
+    fn morph_overlay_union_encloses_both_rects_with_shadow_padding() {
+        let u = super::morph_overlay_union_rect([100.0, 80.0, 1200.0, 800.0], [1080.0, 790.0, 340.0, 68.0], 36.0);
+        assert_eq!(u, [64.0, 44.0, 1392.0, 872.0]);
     }
 }

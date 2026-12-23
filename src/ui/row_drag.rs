@@ -34,6 +34,7 @@ pub struct Dropped {
     pub from: usize,
     pub gap: usize,
     pub id: String,
+    #[allow(dead_code)]
     pub entry: Option<String>,
 }
 
@@ -79,7 +80,7 @@ pub fn grip(ui: &mut Ui, drag: &mut Option<RowDrag>, list: Id, i: usize, t: &Tra
 }
 
 pub fn grip_entry(ui: &mut Ui, drag: &mut Option<RowDrag>, list: Id, i: usize, entry: &Entry) {
-    grip_track(ui, drag, list, i, &entry.track, entry.jam_id());
+    grip_track(ui, drag, list, i, &entry.track, None);
 }
 
 fn grip_track(ui: &mut Ui, drag: &mut Option<RowDrag>, list: Id, i: usize, t: &Track, entry: Option<&str>) {

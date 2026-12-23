@@ -10,7 +10,7 @@ use crate::model::{Target, Track};
 use super::lists::{self, LIBRARY_SONGS, LIKED_MUSIC};
 use super::queue::{QueueFill, QueueList};
 use super::undo::Undo;
-use super::{Action, App, Dialog, LibTab, NpTab, Page, SongCredits, Unlike, jam, palette, transfer};
+use super::{Action, App, Dialog, LibTab, NpTab, Page, SongCredits, Unlike, palette, transfer};
 
 impl App {
     pub(super) fn heard_like_action(&self, like: bool) -> Option<Action> {
@@ -71,15 +71,6 @@ impl App {
     }
 
     pub(super) fn apply(&mut self, a: Action) {
-        // In someone else's jam, playback changes become requests to the host.
-        let a = if self.jam.guest() {
-            match jam::guest_action(self, a) {
-                Some(a) => a,
-                None => return,
-            }
-        } else {
-            a
-        };
         match a {
             // Clicking the song that's already playing pauses/resumes it, not restart it —
             // unless it's clicked in another list than the queue's, which plays it again from there.
@@ -135,17 +126,6 @@ impl App {
                 self.backend.request(Req::PlayCollection { target });
             }
             Action::Open(Target::Song(t)) | Action::Radio(t) if self.explicit_hidden(&t) => {}
-            // Hosting a jam, a song clicked plays now and what people queued stays after it.
-            // Its Radio button and Start radio still put a radio in the queue's place.
-            Action::Open(Target::Song(t)) if self.jam.is_host() => {
-                if self.playing_song().is(&t.id) {
-                    return;
-                }
-                let entry = super::jam::host_entry(self, t, false);
-                self.queue.play_now(entry);
-                super::jam::reorder(self);
-                self.play_current();
-            }
             // Autoplay off: a song clicked plays on its own, with no similar songs after it
             // (#648). Its Radio button and Start radio still put a radio in the queue's place.
             Action::Open(Target::Song(t)) if !self.autoplay => {
@@ -169,9 +149,7 @@ impl App {
             Action::OpenLink(link, queue) => self.open_link(link, queue),
             Action::PlayNext(t) | Action::Enqueue(t) | Action::QueueInsert { track: t, .. } if self.explicit_hidden(&t) => {}
             Action::PlayNext(t) => {
-                let entry = super::jam::host_entry(self, t, true);
-                let start = self.queue.play_next(entry);
-                super::jam::reorder(self);
+                let start = self.queue.play_next(t);
                 self.toast(crate::tr!("status-playing-next"));
                 if start {
                     self.play_current();
@@ -180,9 +158,7 @@ impl App {
                 }
             }
             Action::Enqueue(t) => {
-                let entry = super::jam::host_entry(self, t, false);
-                let start = self.queue.enqueue(entry);
-                super::jam::reorder(self);
+                let start = self.queue.enqueue(t);
                 self.toast(crate::tr!("status-added-queue"));
                 if start {
                     self.play_current();
@@ -214,8 +190,6 @@ impl App {
             }
             Action::QueueNext(i) => {
                 if self.queue.move_track(i, self.queue.index.map_or(0, |c| c + 1)) {
-                    // The host's own order, which By listener would undo.
-                    self.jam.order = super::jam::Order::Added;
                     self.prefetch_next();
                 }
                 self.toast(crate::tr!("status-playing-next"));
@@ -227,18 +201,13 @@ impl App {
             }
             Action::Undo => self.undo(),
             Action::QueueInsert { gap, track } => {
-                // Dropped where the host wants it: As added, so By listener doesn't move it.
-                self.jam.order = super::jam::Order::Added;
-                let entry = super::jam::host_entry(self, track, false);
-                self.queue.insert_at(gap, entry);
+                self.queue.insert_at(gap, track);
                 self.toast(crate::tr!("status-added-queue"));
                 self.prefetch_next();
             }
-            Action::QueueMove { from, gap, id, entry } => {
-                let same_row = self.queue.entries.get(from).is_some_and(|e| e.track.id == id && e.jam_id() == entry.as_deref());
+            Action::QueueMove { from, gap, id, .. } => {
+                let same_row = self.queue.entries.get(from).is_some_and(|e| e.track.id == id);
                 if same_row && self.queue.move_track(from, gap) {
-                    // The host's own order, which By listener would undo.
-                    self.jam.order = super::jam::Order::Added;
                     self.prefetch_next();
                 }
             }
@@ -250,7 +219,7 @@ impl App {
                 // song's music video goes with Video off; Video on leaves a song be.
                 if self.show_video == self.current().is_some_and(Track::has_video) {
                     self.play_listed_upload();
-                } else if !self.show_video && self.current().is_some_and(|t| t.music_video) && self.play_songs && !self.jam.active() {
+                } else if !self.show_video && self.current().is_some_and(|t| t.music_video) && self.play_songs {
                     self.play_song_version();
                 }
                 // Set here, it speaks for this play too; an earlier switch choice gives way.
@@ -316,7 +285,7 @@ impl App {
             Action::Dislike(t) => {
                 if !self.logged_in { self.toast(crate::tr!("status-sign-in-rate")); return; }
                 let id = Some(t.id.as_str());
-                let skip_generation = (!self.jam.guest() && (self.current_id() == id || self.playing_id() == id)).then_some(self.generation);
+                let skip_generation = (self.current_id() == id || self.playing_id() == id).then_some(self.generation);
                 self.rating(|id| id == t.id);
                 self.set_liked(std::slice::from_ref(&t), false);
                 self.backend.request(Req::Dislike { video_id: t.id, skip_generation });
@@ -620,7 +589,6 @@ impl App {
         }
         match (&link, known) {
             (Link::Page(target), _) => return self.apply(Action::Open(target.clone())),
-            (Link::Jam(code), _) => return jam::open_link(self, code.clone()),
             (Link::Song { .. }, Some(t)) if queue => return self.apply(Action::Enqueue(t)),
             (Link::Song { list: None, .. }, Some(t)) => return self.play_from_link(&link, |app| app.play_linked(t)),
             (Link::Song { .. }, _) if queue => return self.backend.request(Req::Link { link, to: LinkUse::Queue }),
@@ -639,10 +607,7 @@ impl App {
 
     /// Play what `link` led to with `play`, its song starting where the link says (#597).
     pub(super) fn play_from_link(&mut self, link: &Link, play: impl FnOnce(&mut Self)) {
-        // Someone else's jam plays at the host's position.
-        if let Link::Song { id, start: Some(s), .. } = link
-            && !self.jam.guest()
-        {
+        if let Link::Song { id, start: Some(s), .. } = link {
             self.link_start = Some((id.clone(), Duration::from_secs((*s).into())));
             // Last session's song, not loaded yet: it starts there, not where it was left
             // (a seek once it starts would come before there's anything to seek).
@@ -682,10 +647,7 @@ impl App {
         if tracks.is_empty() {
             return;
         }
-        // In a jam, the first is the host's Play next, as a song's is: By listener keeps it next.
-        let entries: Vec<_> = tracks.into_iter().enumerate().map(|(i, t)| jam::host_entry(self, t, next && i == 0)).collect();
-        let start = self.queue.add_many(entries, next);
-        jam::reorder(self);
+        let start = self.queue.add_many(tracks.into_iter().map(Into::into).collect(), next);
         self.toast(if next { crate::tr!("status-playing-next") } else { crate::tr!("status-added-queue") });
         if start {
             self.play_current();
@@ -697,7 +659,7 @@ impl App {
     /// The song of a link: as from its card, but one that's on and paused goes on too.
     pub(super) fn play_linked(&mut self, t: Track) {
         let hidden = self.hide_explicit && t.explicit;
-        let paused = !hidden && !self.playing() && !self.jam.guest() && self.playing_song().is(&t.id);
+        let paused = !hidden && !self.playing() && self.playing_song().is(&t.id);
         self.drop_pending_play();
         self.apply(Action::Open(Target::Song(t)));
         if paused {
@@ -830,13 +792,13 @@ impl App {
         if like && let Some(action) = self.heard_like_action(!self.heard_liked()) {
             self.actions.push(action);
         }
-        if full && self.np_open {
-            self.toggle_fullscreen(ctx);
-        }
+        let _ = full;
         // A menu or dialog that's open takes this Esc for itself.
         if esc && !egui::Popup::is_any_open(ctx) && ctx.memory(|m| m.top_modal_layer()).is_none() {
             if self.row_drag.take().is_some() {
                 // Just the drag.
+            } else if self.chill_night {
+                self.chill_night = false;
             } else if self.fullscreen {
                 self.set_fullscreen(ctx, false);
             } else if self.settings_open && !self.np_open {
@@ -872,21 +834,14 @@ impl App {
         }
     }
 
-    /// Full screen in now playing, or out of it (F).
-    pub(super) fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+    /// Open Now Playing (relying on OS/system fullscreen rather than in-app fullscreen).
+    #[allow(dead_code)]
+    pub(super) fn toggle_fullscreen(&mut self, _ctx: &egui::Context) {
         if self.mini.active() {
             self.pending_video_fullscreen = true;
             self.mini.request(false);
-            return;
-        }
-        // With a video on show, full screen is the video's, as F is on YouTube.
-        if self.fullscreen {
-            self.set_fullscreen(ctx, false);
-        } else if self.shown_video().is_some() {
-            self.np_open = true;
-            self.set_video_fullscreen(ctx, true);
         } else {
-            self.set_fullscreen(ctx, true);
+            self.np_open = true;
         }
     }
 
@@ -910,14 +865,20 @@ impl App {
         }
     }
 
-    /// Into the mini player or back. Full screen ends first, a frame ahead.
+    /// Into the mini player or back. Exit both app & OS/system fullscreen first and wait for
+    /// macOS to leave the Fullscreen Space so Mini View never lands on an empty black Space.
     pub(super) fn set_mini(&mut self, ctx: &egui::Context, on: bool, now: f64) {
         if on == self.mini.active() {
             return;
         }
-        if on && self.fullscreen {
+        if !on {
+            self.pending_mini_after_fs = None;
+        }
+        let os_fs = ctx.input(|i| i.viewport().fullscreen == Some(true));
+        if on && (self.fullscreen || os_fs) {
             self.set_fullscreen(ctx, false);
-            self.mini.request(true);
+            self.pending_mini_after_fs = Some(now);
+            ctx.request_repaint_after(Duration::from_millis(32));
             return;
         }
         if on && !self.pending_unlikes().is_empty() {
@@ -927,6 +888,19 @@ impl App {
         // With a video on show, the mini player is that video (picture in picture), even if
         // Now Playing was collapsed to the bottom bar while keeping video mode on.
         let video = on && self.shown_video().is_some();
+        let morph_art = self
+            .cover_colours()
+            .map(|art| super::mini::MorphArt {
+                bg_rgb: [art.mini_bg.deep_dark.r(), art.mini_bg.deep_dark.g(), art.mini_bg.deep_dark.b()],
+                accent_rgb: [art.accent.r(), art.accent.g(), art.accent.b()],
+                bg_rgba: Some((crate::art::SIZE, crate::art::SIZE, art.rgba.clone())),
+                cover_rgba: Some((crate::art::SIZE, crate::art::SIZE, art.sharp_rgba.clone())),
+            })
+            .unwrap_or_else(|| {
+                let a = self.accent_color();
+                super::mini::MorphArt { bg_rgb: [18, 18, 24], accent_rgb: [a.r(), a.g(), a.b()], bg_rgba: None, cover_rgba: None }
+            });
+        self.mini.set_morph_art(morph_art);
         self.mini.toggle(ctx, now, video);
     }
 

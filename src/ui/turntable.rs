@@ -42,10 +42,30 @@ struct TurntableRuntime {
     angular_vel: f32,
     arm_angle_deg: f32,
     arm_lift: f32,
+    arm_dragging: bool,
+    arm_drop_spark_at: f64,
     living_phase: f32,
     living_level: f32,
     shadow_col: Option<Color32>,
     initialized: bool,
+}
+
+/// Shortest distance from point `p` to line segment `a..=b`.
+fn dist_point_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let len2 = ab.length_sq();
+    if len2 <= 1e-4 {
+        return p.distance(a);
+    }
+    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
+}
+
+/// Convert pointer position around gimbal `pivot` to tonearm angle in degrees (`0°` parked
+/// vertically down on the rest, positive clockwise inward over the vinyl platter).
+fn tonearm_angle_from_pointer(pivot: Pos2, pointer: Pos2) -> f32 {
+    let d = pointer - pivot;
+    (-d.x).atan2(d.y.max(4.0)).to_degrees().clamp(-3.0, 39.0)
 }
 
 /// Center-crop any aspect ratio (e.g. Apple Music `3:4` tall Motion Artwork or `1:1` square)
@@ -271,9 +291,9 @@ fn paint_chassis_inner_shadow(painter: &egui::Painter, rect: Rect, radius: f32, 
     const ARC: usize = 8;
     const RINGS: usize = 18;
 
-    let half = (rect.size() * 0.5).max(vec2(1.0, 1.0));
+    let half = (rect.size() * 0.5).max(vec2(2.0, 2.0));
     let max_depth = depth.min(half.x.min(half.y) * 0.48);
-    let r_outer = radius.clamp(2.0, half.x.min(half.y));
+    let r_outer = radius.clamp(2.0, half.x.min(half.y).max(2.0));
     let corners = [vec2(1.0, 1.0), vec2(-1.0, 1.0), vec2(-1.0, -1.0), vec2(1.0, -1.0)];
 
     // Sample `N` points per rounded perimeter ring (same topology across all rings for clean quads).
@@ -285,9 +305,9 @@ fn paint_chassis_inner_shadow(painter: &egui::Painter, rect: Rect, radius: f32, 
     for ring in 0..RINGS {
         let t = ring as f32 / (RINGS - 1) as f32;
         let inset = max_depth * t;
-        let rx = (half.x - inset).max(1.0);
-        let ry = (half.y - inset).max(1.0);
-        let rr = (r_outer - inset).clamp(2.0, rx.min(ry));
+        let rx = (half.x - inset).max(2.0);
+        let ry = (half.y - inset).max(2.0);
+        let rr = (r_outer - inset).clamp(2.0, rx.min(ry).max(2.0));
         // Wide, feathery Gaussian-like falloff so the shadow dissolves gently without any harsh rim.
         let fade = (1.0 - t).powf(2.65);
         let col = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), (255.0 * a * fade).round() as u8);
@@ -456,7 +476,7 @@ fn paint_sleeve(
         let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url.as_str()).load_for_size(ui.ctx(), base_rect.size()) else {
             return None;
         };
-        Some((texture.id, t.square_uv()))
+        Some((texture.id, widgets::cover_fit_uv(texture.size, base_rect.size(), &url, 1.0)))
     });
     let gray = (255.0 * shade.clamp(0.2, 1.0)).round() as u8;
     let tint = Color32::from_gray(gray).gamma_multiply(alpha);
@@ -558,7 +578,8 @@ pub fn paint(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track,
         .or(app.cover_flip.cur_palette)
         .unwrap_or_else(|| app.mini.ambient_palette());
     let cur_variant = app.cover_flip.cur_vinyl_variant;
-    let motion_px = (col.width().min(col.height()) * 0.58 * ctx.pixels_per_point()).round().clamp(320.0, 720.0) as u32;
+    // Keep texture request size stable across panel open/close glide so artwork never reloads mid-animation.
+    let motion_px = (screen_steady_art_px(&ctx)).clamp(360, 720);
     let motion_clip = super::nowplaying::cover_clip(app, &ctx, track, motion_px, now);
     let anim = app.track_switch_pose(&ctx, now);
     let switch_u = if anim.is_some() {
@@ -584,11 +605,31 @@ pub fn paint(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track,
         .map_or(1.0, |v| v.spin_speed.clamp(0.0, 2.4));
 
     let mut needle_spark = 0.0_f32;
-    if let Some(u) = switch_u {
+    if rt.arm_drop_spark_at > 0.0 {
+        let age = (now - rt.arm_drop_spark_at) as f32;
+        if (0.0..0.32).contains(&age) {
+            needle_spark = ((age / 0.32) * std::f32::consts::PI).sin().powf(1.1);
+            if !app.window_hidden {
+                super::pace::repaint_smooth(&ctx);
+            }
+        } else {
+            rt.arm_drop_spark_at = 0.0;
+        }
+    }
+    if rt.arm_dragging {
+        // User is actively dragging the tonearm: keep gentle lift and smooth vinyl inertia.
+        rt.arm_lift += (0.88 - rt.arm_lift) * (1.0 - (-dt * 16.0).exp());
+        let target_vel = if playing { VINYL_SPIN_RAD_PER_SEC * 0.45 } else { 0.0 };
+        rt.angular_vel += (target_vel - rt.angular_vel) * (1.0 - (-dt * 8.0).exp());
+        rt.angle = (rt.angle + rt.angular_vel * dt) % TAU;
+        if !app.window_hidden {
+            super::pace::repaint_smooth(&ctx);
+        }
+    } else if let Some(u) = switch_u {
         let (arm_deg, lift, spark) = tonearm_for_switch(u, target_play_arm, target_play_arm, playing);
         rt.arm_angle_deg = arm_deg;
         rt.arm_lift = lift;
-        needle_spark = spark;
+        needle_spark = needle_spark.max(spark);
         let target_vel = if playing { VINYL_SPIN_RAD_PER_SEC * spin_speed } else { 0.0 };
         rt.angular_vel += (target_vel - rt.angular_vel) * (1.0 - (-dt * 12.0).exp());
         rt.angle = (rt.angle + rt.angular_vel * dt) % TAU;
@@ -629,28 +670,17 @@ pub fn paint(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track,
     rt.shadow_col = Some(inner_shadow_col);
     ctx.data_mut(|d| d.insert_temp(rt_id, rt.clone()));
 
-    // Compute turntable chassis layout in `col`; in split view shift slightly left so the large
-    // tilted album sleeve naturally overflows & bleeds off the left viewport border (Figma 4134:3146).
+    // Compute responsive turntable chassis + tilted album sleeve layout inside `col`:
+    // 1. Scale proportionally by viewport % (especially in macOS System Fullscreen / wide displays)
+    //    using a strictly continuous formula with zero branch jumps during lyrics panel glide.
+    // 2. Center the turntable chassis ITSELF (`chassis.center().x == col.center().x`) along with its
+    //    metadata beneath it, only nudging right if the tilted album sleeve would otherwise clip past
+    //    the left viewport edge.
+    // 3. Guarantee `min <= max` on every clamp so live window resizing / fullscreen transitions can never panic.
     let screen = ui.ctx().content_rect();
-    let meta_h = 92.0;
-    let avail_h = (col.height() - meta_h - 24.0).max(180.0);
-    let max_w_from_col = (col.width() * 0.84).clamp(240.0, 560.0);
-    let max_w_from_h = (avail_h * CHASSIS_ASPECT).clamp(240.0, 560.0);
-    let chassis_w = max_w_from_col.min(max_w_from_h);
-    let chassis_h = chassis_w / CHASSIS_ASPECT;
-    let scale_k = (chassis_w / 520.0).clamp(0.55, 1.18);
-
-    let total_h = chassis_h + 22.0 + meta_h;
-    // Shift cluster slightly lower so the tilted album sleeve stays comfortably clear of the
-    // macOS traffic lights / close chevron while remaining well-balanced above the bottom dock.
-    let free_h = (col.height() - total_h).max(0.0);
-    let min_top = col.top() + (26.0 * scale_k).min(free_h);
-    let max_top = (col.bottom() - total_h - 6.0).max(col.top());
-    let top_y = (col.top() + free_h * 0.58 + 14.0 * scale_k).clamp(min_top, max_top);
-    let split_left = screen.left() + chassis_w * 0.22;
-    let centered_left = col.center().x - chassis_w * 0.5 + chassis_w * 0.07;
-    let chassis_left = egui::lerp(split_left..=centered_left, center_t);
-    let chassis = Rect::from_min_size(pos2(chassis_left, top_y), vec2(chassis_w, chassis_h));
+    let os_fs = app.fullscreen || ui.ctx().input(|i| i.viewport().fullscreen == Some(true));
+    let (chassis, scale_k) = compute_turntable_chassis(col, screen, os_fs);
+    let (chassis_w, chassis_h) = (chassis.width(), chassis.height());
     let chassis_r = chassis_w * (73.85 / 751.0);
     let platter_center = pos2(
         chassis.left() + chassis_w * PLATTER_CENTER_UV.0,
@@ -658,7 +688,7 @@ pub fn paint(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track,
     );
     let platter_r = chassis_w * PLATTER_RADIUS_W;
 
-    // Large tilted album sleeve bleeding cleanly past the left screen border (clipped cleanly by viewport).
+    // Large tilted album sleeve overlapping the left edge of the chassis cleanly inside the viewport.
     let sleeve_side = chassis_w * 0.69;
     let sleeve_center = pos2(
         chassis.left() - sleeve_side * 0.05,
@@ -809,8 +839,39 @@ pub fn paint(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track,
     tui.painter().circle_filled(platter_center, spindle_r, Color32::from_rgb(238, 240, 244));
     tui.painter().circle_filled(platter_center - vec2(1.2, 1.2), spindle_r * 0.42, Color32::WHITE);
 
+    // Direct Vinyl Platter click/tap gesture to Play / Pause (drawn after chassis buttons & vinyl,
+    // before sleeve and tonearm so sleeve hover & tonearm drag always take priority in overlap zones).
+    let pivot = pos2(
+        chassis.left() + chassis_w * GIMBAL_PIVOT_UV.0,
+        chassis.top() + chassis_h * GIMBAL_PIVOT_UV.1,
+    );
+    let arm_size = vec2(chassis_w * ARM_SIZE_REL.0, chassis_h * ARM_SIZE_REL.1);
+    let cur_arm_rad = rt.arm_angle_deg.to_radians();
+    let cur_arm_scale = 1.0 + 0.045 * rt.arm_lift;
+    let cur_tip = stylus_tip_pos(chassis, cur_arm_rad, cur_arm_scale);
+    let ptr_pos = tui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()));
+    let ptr_on_arm = ptr_pos.is_some_and(|p| dist_point_to_segment(p, pivot, cur_tip) <= 24.0 * scale_k.max(0.85));
+    let ptr_on_vinyl = !rt.arm_dragging
+        && !ptr_on_arm
+        && ptr_pos.is_some_and(|p| p.distance(platter_center) <= platter_r && !sleeve_rect.contains(p) && !play_rect.contains(p));
+    let vinyl_rect = Rect::from_center_size(platter_center, Vec2::splat(platter_r * 2.0));
+    if ptr_on_vinyl {
+        let vinyl_resp = widgets::named(
+            tui.interact(vinyl_rect, tui.scope_id().with("tt-vinyl-platter"), Sense::click()),
+            if playing { crate::tr!("ui-pause") } else { crate::tr!("ui-play") },
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let vh = theme::anim_bool(&ctx, vinyl_resp.id.with("h"), vinyl_resp.hovered(), 0.14);
+        if vh > 0.01 {
+            tui.painter().circle_stroke(platter_center, platter_r - 1.0, egui::Stroke::new(1.5, Color32::WHITE.gamma_multiply(0.16 * vh)));
+        }
+        if vinyl_resp.clicked() {
+            do_toggle = true;
+        }
+    }
+
     // ------------------------------------------------------------------ Layer 3: Synchronized Overflowing Tilted Album Sleeve (Left)
-    let px = (sleeve_side * ctx.pixels_per_point()).round().max(320.0) as u32;
+    let px = motion_px;
     let living_amt = theme::anim_bool(&ctx, tui.scope_id().with("living-cover-on"), playing && !theme::anim_off(), 0.55);
     if let Some(pose) = &anim {
         for layer in &pose.covers {
@@ -880,17 +941,54 @@ pub fn paint(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track,
         }
     }
 
-    // ------------------------------------------------------------------ Layer 4: Metallic Tonearm (Right)
-    let pivot = pos2(
-        chassis.left() + chassis_w * GIMBAL_PIVOT_UV.0,
-        chassis.top() + chassis_h * GIMBAL_PIVOT_UV.1,
-    );
-    let arm_size = vec2(chassis_w * ARM_SIZE_REL.0, chassis_h * ARM_SIZE_REL.1);
+    // ------------------------------------------------------------------ Layer 4: Interactive Metallic Tonearm (Drag in/out or Click to Play/Pause)
+    let arm_hit = Rect::from_two_pos(pivot, cur_tip).expand(24.0 * scale_k.max(0.85));
+    if rt.arm_dragging || ptr_on_arm {
+        let arm_resp = widgets::named(
+            tui.interact(arm_hit, tui.scope_id().with("tt-tonearm-drag"), Sense::click_and_drag()),
+            if playing { crate::tr!("ui-pause") } else { crate::tr!("ui-play") },
+        );
+        if rt.arm_dragging {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if arm_resp.hovered() {
+            ctx.set_cursor_icon(egui::CursorIcon::Grab);
+        }
+        if arm_resp.drag_started() {
+            rt.arm_dragging = true;
+        }
+        if rt.arm_dragging {
+            if let Some(pt) = tui.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos())) {
+                rt.arm_angle_deg = tonearm_angle_from_pointer(pivot, pt);
+            }
+            if arm_resp.drag_stopped() || !tui.input(|i| i.pointer.primary_down()) {
+                rt.arm_dragging = false;
+                let want_play = rt.arm_angle_deg >= 14.0;
+                if want_play != playing {
+                    do_toggle = true;
+                    if want_play {
+                        rt.arm_drop_spark_at = now;
+                    }
+                }
+            }
+            ctx.data_mut(|d| d.insert_temp(rt_id, rt.clone()));
+        } else if arm_resp.clicked() {
+            do_toggle = true;
+            if !playing {
+                rt.arm_drop_spark_at = now;
+                ctx.data_mut(|d| d.insert_temp(rt_id, rt.clone()));
+            }
+        }
+    }
+
     let arm_rad = rt.arm_angle_deg.to_radians();
     let arm_scale = 1.0 + 0.045 * rt.arm_lift;
+    let tip = stylus_tip_pos(chassis, arm_rad, arm_scale);
 
+    if rt.arm_dragging {
+        // Subtle tactile halo around the headshell while dragging the tonearm.
+        tui.painter().circle_filled(tip, 14.0 * scale_k, Color32::from_rgba_unmultiplied(130, 232, 255, 42));
+    }
     if needle_spark > 0.01 {
-        let tip = stylus_tip_pos(chassis, arm_rad, arm_scale);
         paint_needle_spark(tui.painter(), tip, needle_spark, scale_k);
     }
 
@@ -918,42 +1016,91 @@ pub fn paint(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track,
         );
     }
 
+    drop(anim);
     // ------------------------------------------------------------------ Track Metadata below chassis
-    let meta_top = chassis.bottom() + 20.0 * scale_k;
-    let meta_left = chassis.left() + chassis_w * 0.04;
-    let meta_w = chassis_w * 0.92;
-    let now_label = crate::tr!("ui-now-playing");
-    let now_font = theme::semibold(14.5 * scale_k.clamp(0.85, 1.15));
-    let title_font = theme::bold(24.0 * scale_k.clamp(0.82, 1.15));
-    let artist_font = theme::regular(15.0 * scale_k.clamp(0.85, 1.15));
-    let dim_col = Color32::WHITE.gamma_multiply(0.55);
+    // In Chill Night mode, hide all text/chrome except the Vinyl Turntable + Album Sleeve.
+    let chill_t = theme::anim_spring_tier(
+        &ctx,
+        "chill-night",
+        if app.chill_night && app.np_open { 1.0 } else { 0.0 },
+        theme::SpringTier::Stage,
+    )
+    .clamp(0.0, 1.0);
+    let meta_alpha = (1.0 - chill_t).clamp(0.0, 1.0);
+    if meta_alpha > 0.01 {
+        let mut mui = tui.new_child(egui::UiBuilder::new().max_rect(col));
+        mui.set_clip_rect(screen);
+        if meta_alpha < 0.999 {
+            mui.multiply_opacity(meta_alpha);
+        }
+        let meta_top = chassis.bottom() + 20.0 * scale_k;
+        let meta_left = chassis.left() + chassis_w * 0.04;
+        let meta_w = chassis_w * 0.92;
+        let now_label = crate::tr!("ui-now-playing");
+        let now_font = theme::semibold(14.5 * scale_k.clamp(0.85, 1.15));
+        let title_font = theme::bold(24.0 * scale_k.clamp(0.82, 1.15));
+        let artist_font = theme::regular(15.0 * scale_k.clamp(0.85, 1.15));
+        let dim_col = Color32::WHITE.gamma_multiply(0.55);
 
-    let paint_meta_line = |ui: &Ui, text: &str, explicit: bool, font: egui::FontId, color: Color32, y: f32, salt: &str| -> f32 {
-        let natural = if crate::bidi::has_rtl(text) {
-            ui.fonts_mut(|f| f.layout_job(crate::bidi::job_based(text, font.clone(), color, None)))
-        } else {
-            ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color)
+        let _ = center_t;
+        let paint_meta_line = |ui: &Ui, text: &str, explicit: bool, font: egui::FontId, color: Color32, y: f32, salt: &str| -> f32 {
+            let natural = if crate::bidi::has_rtl(text) {
+                ui.fonts_mut(|f| f.layout_job(crate::bidi::job_based(text, font.clone(), color, None)))
+            } else {
+                ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color)
+            };
+            let ppp = ui.ctx().pixels_per_point();
+            let badge_side = (font.size * 0.78 * ppp).round().max(9.0) / ppp;
+            let badge_gap = ((badge_side * ppp * 0.4).round() / ppp).max(3.0);
+            let total_w = natural.size().x + if explicit { badge_gap + badge_side } else { 0.0 };
+            let x = if total_w <= meta_w {
+                chassis.center().x - total_w * 0.5
+            } else {
+                meta_left
+            };
+            let (rect, _) = widgets::marquee_text(ui, pos2(x, y), text, explicit, font, color, meta_w, salt, now);
+            rect.height().max(natural.size().y)
         };
-        let ppp = ui.ctx().pixels_per_point();
-        let badge_side = (font.size * 0.78 * ppp).round().max(9.0) / ppp;
-        let badge_gap = ((badge_side * ppp * 0.4).round() / ppp).max(3.0);
-        let total_w = natural.size().x + if explicit { badge_gap + badge_side } else { 0.0 };
-        let x = if total_w <= meta_w {
-            egui::lerp(meta_left..=(chassis.center().x - total_w * 0.5), center_t)
-        } else {
-            meta_left
-        };
-        let (rect, _) = widgets::marquee_text(ui, pos2(x, y), text, explicit, font, color, meta_w, salt, now);
-        rect.height().max(natural.size().y)
-    };
-    let h1 = paint_meta_line(&tui, now_label, false, now_font, dim_col, meta_top, "np-tt-label");
-    let h2 = paint_meta_line(&tui, &track.title, track.explicit, title_font, Color32::WHITE, meta_top + h1 + 6.0, "np-tt-title");
-    let artist_line = track.artist_line();
-    if !artist_line.is_empty() {
-        paint_meta_line(&tui, &artist_line, false, artist_font, dim_col, meta_top + h1 + h2 + 12.0, "np-tt-artist");
+        let h1 = paint_meta_line(&mui, now_label, false, now_font, dim_col, meta_top, "np-tt-label");
+        let h2 = paint_meta_line(&mui, &track.title, track.explicit, title_font, Color32::WHITE, meta_top + h1 + 6.0, "np-tt-title");
+        let artist_line = track.artist_line();
+        if !artist_line.is_empty() {
+            let natural = if crate::bidi::has_rtl(&artist_line) {
+                mui.fonts_mut(|f| f.layout_job(crate::bidi::job_based(&artist_line, artist_font.clone(), dim_col, None)))
+            } else {
+                mui.painter().layout_no_wrap(artist_line.clone(), artist_font.clone(), dim_col)
+            };
+            let x = if natural.size().x <= meta_w {
+                chassis.center().x - natural.size().x * 0.5
+            } else {
+                meta_left
+            };
+            let _ = widgets::marquee_linked_text(
+                &mui,
+                pos2(x, meta_top + h1 + h2 + 12.0),
+                &artist_line,
+                &track.artists,
+                artist_font,
+                dim_col,
+                meta_w,
+                "np-tt-artist",
+                now,
+                false,
+                &mut app.actions,
+            );
+        }
+        if let Some(tag) = app.mv_intro_skipped.as_deref() {
+            let tag_y = meta_top + h1 + h2 + 40.0;
+            let tag_font = theme::semibold(11.0);
+            let g = mui.painter().layout_no_wrap(tag.to_owned(), tag_font, Color32::from_rgb(138, 232, 182));
+            let pill_w = g.size().x + 18.0;
+            let pill_r = Rect::from_center_size(pos2(chassis.center().x, tag_y + 10.0), vec2(pill_w, 22.0));
+            mui.painter().rect_filled(pill_r, 11.0, Color32::from_rgba_unmultiplied(24, 52, 38, 178));
+            mui.painter().rect_stroke(pill_r, 11.0, egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(110, 225, 165, 84)), egui::StrokeKind::Inside);
+            mui.painter().galley(pill_r.center() - g.size() * 0.5, g, Color32::from_rgb(138, 232, 182));
+        }
     }
 
-    drop(anim);
     if do_toggle {
         app.toggle();
     } else if do_prev {
@@ -963,9 +1110,85 @@ pub fn paint(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track,
     }
 }
 
+/// Stable artwork request resolution derived from window dimensions (independent of panel glide).
+fn screen_steady_art_px(ctx: &egui::Context) -> u32 {
+    let s = ctx.content_rect();
+    (s.width().min(s.height()) * 0.62 * ctx.pixels_per_point()).round().clamp(360.0, 720.0) as u32
+}
+
+/// Pure, panic-free, C0-continuous layout solver for the Now Playing vinyl turntable chassis.
+fn compute_turntable_chassis(col: Rect, screen: Rect, os_fs: bool) -> (Rect, f32) {
+    const SLEEVE_LEFT_OVERHANG: f32 = 0.43;
+    let sw = screen.width().max(240.0);
+    let screen_cap_w = if os_fs {
+        (sw * 0.46).clamp(540.0, 780.0)
+    } else {
+        (sw * 0.43).clamp(480.0, 660.0)
+    };
+    let approx_scale = (screen_cap_w / 500.0).clamp(0.65, 1.48);
+    let meta_h = (96.0 * approx_scale.clamp(0.85, 1.25)).round();
+    let avail_w = (col.width() - 24.0).max(170.0);
+    let avail_h = (col.height() - meta_h - 28.0).max(140.0);
+    // Smoothly include any horizontal room left of `col` down to `screen.left() + 18.0` so
+    // toggling Lyrics ON/OFF glides size continuously with zero threshold jump.
+    let extra_left_room = (col.left() - (screen.left() + 18.0)).max(0.0);
+    let total_avail_w = (avail_w + extra_left_room).min((sw - 36.0).max(170.0));
+    let max_w_from_col = (total_avail_w / (1.0 + SLEEVE_LEFT_OVERHANG)).min(avail_w).clamp(170.0, screen_cap_w);
+    let max_w_from_h = (avail_h * CHASSIS_ASPECT).clamp(170.0, screen_cap_w);
+    let chassis_w = max_w_from_col.min(max_w_from_h);
+    let chassis_h = chassis_w / CHASSIS_ASPECT;
+    let scale_k = (chassis_w / 500.0).clamp(0.50, 1.48);
+    let left_overhang = chassis_w * SLEEVE_LEFT_OVERHANG;
+
+    let total_h = chassis_h + 20.0 * scale_k.clamp(0.8, 1.25) + meta_h;
+    let free_h = (col.height() - total_h).max(0.0);
+    let max_top = (col.bottom() - total_h - 6.0).max(col.top());
+    let min_top = (col.top() + (20.0 * scale_k).min(free_h)).min(max_top);
+    let top_y = (col.top() + free_h * 0.50 + 6.0 * scale_k).clamp(min_top, max_top);
+
+    let safe_left = screen.left() + 18.0 + left_overhang;
+    let max_chassis_left = (col.right() - chassis_w - 6.0).max(safe_left);
+    let chassis_centered_left = col.center().x - chassis_w * 0.5;
+    let chassis_left = chassis_centered_left.clamp(safe_left, max_chassis_left);
+    (Rect::from_min_size(pos2(chassis_left, top_y), vec2(chassis_w, chassis_h)), scale_k)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chassis_layout_never_panics_and_glides_continuously_on_any_window_size() {
+        for os_fs in [false, true] {
+            for w in (200..=2600).step_by(120) {
+                for h in (120..=1600).step_by(60) {
+                    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, h as f32));
+                    let col_full = screen.shrink2(vec2(24.0, 48.0));
+                    let (r1, s1) = compute_turntable_chassis(col_full, screen, os_fs);
+                    assert!(r1.width().is_finite() && r1.height().is_finite() && s1.is_finite());
+
+                    let col_left = Rect::from_min_size(col_full.min, vec2(col_full.width() * 0.5, col_full.height()));
+                    let (r2, _) = compute_turntable_chassis(col_left, screen, os_fs);
+                    assert!(r2.width().is_finite() && r2.height().is_finite());
+                }
+            }
+        }
+        // Verify C0 continuity across lyrics open/close glide (`t = 0.0 -> 1.0`, 100 steps): no jump > 12px/step.
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1728.0, 1020.0));
+        let col_art = Rect::from_center_size(screen.center(), vec2((screen.width() * 0.92).min(screen.height() * 1.48), screen.height() - 120.0));
+        let col_panel = Rect::from_min_size(pos2(36.0, col_art.top()), vec2(screen.width() * 0.48, col_art.height()));
+        let mut prev: Option<Rect> = None;
+        for step in 0..=100 {
+            let t = step as f32 / 100.0;
+            let col = Rect::from_min_max(col_art.min.lerp(col_panel.min, t), col_art.max.lerp(col_panel.max, t));
+            let (cur, _) = compute_turntable_chassis(col, screen, false);
+            if let Some(p) = prev {
+                assert!((cur.width() - p.width()).abs() < 12.0, "step {step}: width jumped {} -> {}", p.width(), cur.width());
+                assert!((cur.center().x - p.center().x).abs() < 16.0, "step {step}: x jumped");
+            }
+            prev = Some(cur);
+        }
+    }
 
     #[test]
     fn tonearm_lifts_during_mini_synced_switch_and_sparks_on_drop() {
@@ -1073,5 +1296,21 @@ mod tests {
             assert!((0.0..=1.0).contains(&pos.x) && (0.0..=1.0).contains(&pos.y));
             assert!((0.0..=0.30).contains(&a));
         }
+    }
+
+    #[test]
+    fn tonearm_drag_angle_and_segment_hit_work_across_rest_and_play_positions() {
+        let pivot = pos2(400.0, 120.0);
+        // Straight down on rest = 0 deg.
+        assert!(tonearm_angle_from_pointer(pivot, pos2(400.0, 320.0)).abs() < 0.01);
+        // Swung inward left onto the vinyl platter = positive angle (~26..35 deg).
+        let on_platter = tonearm_angle_from_pointer(pivot, pos2(300.0, 290.0));
+        assert!((25.0..=36.0).contains(&on_platter), "expected play angle, got {on_platter}");
+        // Clamped within safe mechanical stops.
+        assert_eq!(tonearm_angle_from_pointer(pivot, pos2(100.0, 130.0)), 39.0);
+        assert_eq!(tonearm_angle_from_pointer(pivot, pos2(500.0, 300.0)), -3.0);
+        // Segment distance check.
+        assert!(dist_point_to_segment(pos2(400.0, 220.0), pivot, pos2(400.0, 320.0)) < 0.01);
+        assert!((dist_point_to_segment(pos2(415.0, 220.0), pivot, pos2(400.0, 320.0)) - 15.0).abs() < 0.01);
     }
 }

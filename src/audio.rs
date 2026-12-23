@@ -49,7 +49,8 @@ pub enum AudioCmd {
     /// A song was asked for: open the device now, while its stream is still on the way.
     Warm,
     /// Seek to where `pos` will have moved on to by the time the seek lands (`pos` was
-    /// current at `at`): following someone else's playback (listen together).
+    /// current at `at`).
+    #[allow(dead_code)]
     SeekLive { pos: Duration, at: std::time::Instant },
     Volume(f32),
     /// The output device failed (unplugged, headphones disconnected): sent by the
@@ -399,9 +400,8 @@ const STYLE_MASK: u32 = CrossfadeStyle::Smooth as u32 | CrossfadeStyle::BassSwap
 /// `QUICK_FADE_MS`, for a song that's already fading out by itself.
 const HOLD: u32 = 1 << 31;
 
-/// How long pausing fades out, and resuming fades back in, like foobar2000 and Spotify:
-/// short enough not to hold anything up, long enough not to sound cut off.
-const PAUSE_FADE_MS: u32 = 200;
+/// How long pausing fades out dry audio (before the reverb tail rings out), and resuming fades back in.
+const PAUSE_FADE_MS: u32 = 240;
 
 /// With the fade off (Settings â€º Sound), pausing and playing again still ramp, this
 /// briefly: too short to hear, but cutting off at full volume would click.
@@ -1055,9 +1055,8 @@ impl Drop for Fading {
 /// one too close to the end of the song.
 const QUICK_FADE_MS: u32 = 40;
 
-/// How long after a pause the players really pause: once the fade has gone through the
-/// device's buffer.
-const PAUSE_AFTER: Duration = Duration::from_millis(PAUSE_FADE_MS as u64 + 60);
+/// Keep the output stream alive through the dry fade-out + silky stereo reverb tail before pausing.
+const PAUSE_AFTER: Duration = Duration::from_millis(PAUSE_FADE_MS as u64 + reverb::PAUSE_TAIL_MS as u64 + 60);
 /// The same with the fade off.
 const INSTANT_PAUSE_AFTER: Duration = Duration::from_millis(INSTANT_FADE_MS as u64 + 60);
 
@@ -1486,7 +1485,18 @@ impl Output {
         let rate = sink.config().sample_rate().get().max(1);
         let buffer_ms = match sink.config().buffer_size() {
             rodio::cpal::BufferSize::Fixed(n) => *n as u64 * 1000 / rate as u64,
-            rodio::cpal::BufferSize::Default => 0,
+            rodio::cpal::BufferSize::Default => {
+                // CoreAudio on macOS reports Default while running a 512-frame IOProc buffer
+                // plus HAL output mixer latency (~35 ms total before speakers/headphones).
+                #[cfg(target_os = "macos")]
+                {
+                    35
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    0
+                }
+            }
         };
         status.latency_ms.store((buffer_ms + 10) as u32 + limiter::LOOKAHEAD_MS, Ordering::Relaxed);
         status.cast_clock.store(false, Ordering::Relaxed);
@@ -2099,6 +2109,7 @@ fn run(
                 }
                 rewind = None;
                 if status.hushed.swap(false, Ordering::Relaxed) {
+                    status.reverb.set_pause_tail(false);
                     fading.clear();
                 }
                 let gain = norm_gain(&status, Some(&s));
@@ -2308,12 +2319,13 @@ fn run(
                 // Cancel any unstarted or in-flight gapless track so pausing near the end
                 // can't start the next song; resuming re-stages it if still near the end.
                 clear_queued(&mut queued, &mut prepare_sent, false);
-                // Fade out first; the players pause once it's done (below). Another pause
-                // meanwhile (the media controls' and the window's) doesn't put that off.
-                // With the fade off, it's over in a few ms.
+                // Fade out dry audio while blooming into a natural stereo reverb tail before halting.
+                // With instant pause enabled, cut smoothly over a few ms with no tail.
+                let instant = status.instant_pause.load(Ordering::Relaxed);
+                status.reverb.set_pause_tail(!instant);
                 status.hushed.store(true, Ordering::Relaxed);
                 if !player.is_paused() && pause_at.is_none() {
-                    let after = if status.instant_pause.load(Ordering::Relaxed) { INSTANT_PAUSE_AFTER } else { PAUSE_AFTER };
+                    let after = if instant { INSTANT_PAUSE_AFTER } else { PAUSE_AFTER };
                     pause_at = Some(Instant::now() + after);
                 }
                 status.playing.store(false, Ordering::Relaxed);
@@ -2343,6 +2355,7 @@ fn run(
                         fading.iter().for_each(|f| f.player.set_volume(v));
                     }
                     // Fades back in from where the pause got to (in a few ms with the fade off).
+                    status.reverb.set_pause_tail(false);
                     status.hushed.store(false, Ordering::Relaxed);
                     sleep_hush = false;
                     pause_at = None;
@@ -3351,10 +3364,11 @@ mod tests {
         assert_eq!(both(fade + 1), Some((0.0, 0.0)));
         status.hushed.store(false, Ordering::Relaxed);
         both(fade);
-        // Back at full: still mirroring, half way into the crossfade.
+        // Back at full: still mirroring, seamlessly continuing the crossfade.
         let (a, b) = both(1).unwrap();
         assert!((a + b - 1.0).abs() < 1e-4);
-        assert!((a - 0.501).abs() < 1e-3);
+        let expected = (100 + fade * 2 + 1) as f32 / 1000.0;
+        assert!((a - expected).abs() < 1e-3);
     }
 
     #[test]

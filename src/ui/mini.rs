@@ -530,10 +530,91 @@ fn go_size(target: Place, zoom: f32, mini: bool) -> Vec2 {
     if mini { clamp_size(target).size() } else { target.size_at(zoom) }
 }
 
+/// Active cover art & palette snapshot handed to the Full ↔ Mini GPU morph overlay.
+#[derive(Clone, Default)]
+pub struct MorphArt {
+    pub bg_rgb: [u8; 3],
+    pub accent_rgb: [u8; 3],
+    pub bg_rgba: Option<(u32, u32, Vec<u8>)>,
+    pub cover_rgba: Option<(u32, u32, Vec<u8>)>,
+}
+
+/// Spring landing choreography parameters applied to Mini View after settling (subtle cushion
+/// + stagger + specular sheen after macOS CoreAnimation handoff, or full directional spring
+/// landing on Linux/non-macOS).
+#[derive(Clone, Copy)]
+struct Landing {
+    active: bool,
+    scale: f32,
+    glide: Vec2,
+    inner_alpha: f32,
+    sheen: f32,
+}
+
+impl Default for Landing {
+    fn default() -> Self {
+        Self { active: false, scale: 1.0, glide: Vec2::ZERO, inner_alpha: 1.0, sheen: 0.0 }
+    }
+}
+
+/// Convert a window `Place` to macOS top-left screen points `[x, y, w, h]`, corner radius, and
+/// shared-element Hero cover rect/radius for pixel-exact symmetric Full ↔ Mini CoreAnimation morphing.
+/// `alignment`: `0.0` (left-aligned pill) .. `1.0` (right-aligned pill), matching `pill_rect()`.
+fn place_to_morph_geom(
+    p: Place,
+    is_mini: bool,
+    is_pill: bool,
+    is_card: bool,
+    card_lyrics: bool,
+    opens_up: bool,
+    alignment: f64,
+) -> ([f64; 4], f64, [f64; 4], f64) {
+    let scale = f64::from(p.scale.max(1.0));
+    let zoom = f64::from(p.zoom.max(0.5));
+    let wx = f64::from(p.x) / scale;
+    let wy = f64::from(p.y) / scale;
+    let ww = (f64::from(p.w) * zoom).max(1.0);
+    let wh = (f64::from(p.h) * zoom).max(1.0);
+    if !is_mini {
+        // Full window frame + floating bottom player dock circular cover on the bottom-left.
+        let cover_d = 44.0 * zoom;
+        let cover = [wx + 28.0 * zoom, (wy + wh - 66.0 * zoom).max(wy + 8.0), cover_d, cover_d];
+        return ([wx, wy, ww, wh], 12.0, cover, cover_d * 0.5);
+    }
+    if is_pill && !is_card {
+        let pw = (f64::from(PILL_REST) * zoom).min(ww);
+        let ph = (f64::from(PILL_HEIGHT) * zoom).min(wh);
+        let a = alignment.clamp(0.0, 1.0);
+        let px = wx + zoom + (ww - 2.0 * zoom - pw).max(0.0) * a;
+        let py = wy + zoom;
+        let cd = 44.0 * zoom;
+        let cover = [px + 12.0 * zoom, py + (ph - cd) * 0.5, cd, cd];
+        return ([px, py, pw, ph], ph * 0.5, cover, cd * 0.5);
+    }
+    if is_pill && is_card {
+        let cw = (f64::from(CARD_SIZE.x) * zoom).min(ww);
+        let target_h = if card_lyrics { CARD_LYRICS_H } else { CARD_SIZE.y };
+        let ch = f64::from(target_h) * zoom;
+        let cx = wx + (ww - zoom - cw).max(0.0);
+        // When the card opens upwards from the saved pill position, its bottom stays anchored
+        // at the pill's bottom edge (`wy + wh`).
+        let cy = if opens_up { wy + wh - ch } else { wy + zoom };
+        let cd = 84.0 * zoom;
+        let cover = [cx + 18.0 * zoom, cy + 44.0 * zoom, cd, cd];
+        return ([cx, cy, cw, ch], f64::from(CARD_RADIUS) * zoom, cover, 14.0 * zoom);
+    }
+    // Strip or PiP mini window.
+    let cd = (wh - 28.0 * zoom).clamp(32.0, 56.0 * zoom);
+    let cover = [wx + 12.0 * zoom, wy + 12.0 * zoom, cd, cd];
+    ([wx, wy, ww, wh], 14.0, cover, 8.0)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
     /// Waiting for a maximized full window to come down, so its normal place is known.
     Unmaximize,
+    /// Non-macOS pre-collapse anticipation (~110ms) telegraphing direction toward Mini View.
+    Collapse,
     /// Move and resize now.
     Resize,
     /// Moved onto a monitor with another scale: size it once the window has that scale.
@@ -825,6 +906,16 @@ pub struct Mini {
     wave_at: f64,
     /// Multi-layered ambient poster gradient state (1.2s palette crossfade + 14s breathing).
     ambient_bg: AmbientBgState,
+    /// Active cover & palette snapshot for the next Full ↔ Mini CoreAnimation GPU morph.
+    morph_art: MorphArt,
+    /// True while macOS's CoreAnimation GPU morph overlay is flying and hiding `main_window`.
+    morph_in_flight: bool,
+    /// True when the latest transition ran through macOS's native GPU morph overlay.
+    used_gpu_morph: bool,
+    /// Count of settled frames painted since `switch` ended (ensures 1 real frame renders before reveal).
+    settled_frames: u8,
+    /// Unit direction vector from the previous window center to the new window center for landing glide.
+    landing_dir: Vec2,
 }
 
 impl Mini {
@@ -900,7 +991,16 @@ impl Mini {
             wave_bars: [0.0; crate::audio::spectrum::BARS],
             wave_at: f64::NEG_INFINITY,
             ambient_bg: AmbientBgState::default(),
+            morph_art: MorphArt::default(),
+            morph_in_flight: false,
+            used_gpu_morph: false,
+            settled_frames: 0,
+            landing_dir: vec2(0.0, 1.0),
         }
+    }
+
+    pub fn set_morph_art(&mut self, art: MorphArt) {
+        self.morph_art = art;
     }
 
     pub(super) fn cover_changed(&mut self) {}
@@ -1162,9 +1262,9 @@ impl Mini {
         self.switch.is_some()
     }
 
-    /// True during the brief fade-in right after entering the mini player.
+    /// True during the brief GPU morph handoff or spring landing right after entering Mini View.
     pub fn fading(&self, now: f64) -> bool {
-        self.showing() && (now - self.shown_at) < 0.25
+        self.morph_in_flight || (self.showing() && (now - self.shown_at) < 0.38)
     }
 
     /// The strip is showing (not mid-switch).
@@ -1216,13 +1316,62 @@ impl Mini {
         if theme::anim_off() {
             return;
         }
-        let t = ((now - self.shown_at) / theme::secs(0.18)).clamp(0.0, 1.0) as f32;
+        // On non-macOS, telegraph the collapse smoothly toward Mini View before resizing.
+        if let Some(sw) = &self.switch
+            && sw.step == Step::Collapse
+        {
+            let p = ((now - sw.since) / theme::secs(0.11)).clamp(0.0, 1.0) as f32;
+            ctx.request_repaint();
+            let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("mini-fade"));
+            ctx.layer_painter(layer).rect_filled(ctx.content_rect(), 0.0, base.gamma_multiply(theme::smootherstep(p) * 0.85));
+            return;
+        }
+        // While hidden behind macOS's CoreAnimation GPU morph overlay, paint the clean window as-is
+        // so the coordinated NSAnimationContext crossfade has zero double-veil dimness.
+        if self.morph_in_flight || self.used_gpu_morph {
+            return;
+        }
+        let t = ((now - self.shown_at) / theme::secs(0.22)).clamp(0.0, 1.0) as f32;
         if t >= 1.0 {
             return;
         }
         ctx.request_repaint();
         let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("mini-fade"));
         ctx.layer_painter(layer).rect_filled(ctx.content_rect(), 0.0, base.gamma_multiply(1.0 - theme::smootherstep(t)));
+    }
+
+    /// Apple-style spring landing choreography:
+    /// - After macOS CoreAnimation GPU morph handoff: keeps exact 1:1 window geometry (`scale = 1.0`,
+    ///   `glide = 0`) so there is ZERO post-handoff jump/flicker, adding only silky staggered inner
+    ///   reveal & top-edge specular sheen.
+    /// - On Linux/non-macOS: full directional spring landing (`scale 0.86 -> 1.0`, `glide 14px -> 0`,
+    ///   inner stagger, and specular sheen).
+    fn landing(&self, ctx: &egui::Context, now: f64) -> Landing {
+        if theme::anim_off() || self.morph_in_flight || !self.showing() {
+            return Landing::default();
+        }
+        let elapsed = (now - self.shown_at).max(0.0) as f32;
+        let total = if self.used_gpu_morph { theme::secs(0.24) as f32 } else { theme::secs(0.36) as f32 };
+        if elapsed >= total {
+            return Landing::default();
+        }
+        super::pace::repaint_smooth(ctx);
+        let u = (elapsed / total).clamp(0.0, 1.0);
+        if self.used_gpu_morph {
+            let inner_alpha = 0.62 + 0.38 * theme::smootherstep((u / 0.65).clamp(0.0, 1.0));
+            let sheen = (u * std::f32::consts::PI).sin().powf(1.25);
+            return Landing { active: true, scale: 1.0, glide: Vec2::ZERO, inner_alpha, sheen };
+        }
+        let damping = 6.2_f32;
+        let omega = 11.2_f32;
+        let spring = 1.0 - (-damping * u).exp() * ((omega * u).cos() + (damping / omega) * (omega * u).sin());
+        let scale = 0.86 + 0.14 * spring;
+        let glide_rem = (1.0 - theme::ease_out(u)).clamp(0.0, 1.0);
+        let glide = -self.landing_dir * (14.0 * glide_rem);
+        let inner_u = ((elapsed - 0.035) / (total * 0.58)).clamp(0.0, 1.0);
+        let inner_alpha = theme::smootherstep(inner_u);
+        let sheen = (u * std::f32::consts::PI).sin().powf(1.3);
+        Landing { active: true, scale: scale.clamp(0.84, 1.02), glide, inner_alpha, sheen }
     }
 
     #[cfg(target_os = "macos")]
@@ -1284,8 +1433,12 @@ impl Mini {
             if self.was_maximized {
                 ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
                 step = Step::Unmaximize;
+            } else if !cfg!(target_os = "macos") && !theme::anim_off() {
+                // Linux/Windows fallback (Phương án 2): telegraph directional collapse before resize.
+                step = Step::Collapse;
             }
         }
+        self.settled_frames = 0;
         self.switch = Some(Switch { to_mini, step, since: now, from: ctx.content_rect().size(), restore_pos: None });
         ctx.request_repaint();
     }
@@ -1401,6 +1554,26 @@ impl Mini {
             self.cloaked = false;
             crate::fullscreen::set_cloaked(false);
         }
+        // Drive seamless handoff from macOS CoreAnimation GPU morph overlay once the real resized
+        // window has settled (and expanded to Card height if returning to Mini Card mode!) and
+        // painted crisp real frames unseen behind the overlay.
+        if self.morph_in_flight {
+            super::pace::repaint_smooth(ctx);
+            if self.switch.is_none() {
+                let card_ready = !self.on || !pill_active() || !self.card || (self.grown && (self.lifted || !self.up));
+                if card_ready {
+                    self.settled_frames = self.settled_frames.saturating_add(1);
+                }
+                if crate::fullscreen::finish_window_morph_if_ready(self.settled_frames >= 2) {
+                    self.morph_in_flight = false;
+                    self.shown_at = now;
+                } else if !crate::fullscreen::morph_active() {
+                    self.morph_in_flight = false;
+                }
+            } else if !crate::fullscreen::morph_active() {
+                self.morph_in_flight = false;
+            }
+        }
         let Some(sw) = &mut self.switch else { return };
         ctx.request_repaint();
         let waited = now - sw.since;
@@ -1414,6 +1587,7 @@ impl Mini {
                 }
                 (down || waited > 0.5).then_some(Step::Resize)
             }
+            Step::Collapse => (waited >= theme::secs(0.11)).then_some(Step::Resize),
             Step::Resize => Some(self.resize(ctx, to_mini)),
             Step::Rescale(target) => (scale.is_some_and(|s| (s - target.scale).abs() < 0.01) || waited > 0.6).then(|| {
                 self.limits(ctx, to_mini);
@@ -1588,6 +1762,7 @@ impl Mini {
             if let Some(sw) = &mut self.switch {
                 sw.restore_pos = Some(target);
             }
+            self.launch_morph_if_possible(now_place, target, true);
             self.go(ctx, target, false, true)
         } else {
             if let Some(p) = now_place {
@@ -1598,7 +1773,10 @@ impl Mini {
             set_level(ctx, false);
             // Kept until the window has settled: a save meanwhile still writes it.
             match self.full {
-                Some((p, max)) if self.visible(p, frame) => self.go(ctx, p, max, false),
+                Some((p, max)) if self.visible(p, frame) => {
+                    self.launch_morph_if_possible(now_place, p, false);
+                    self.go(ctx, p, max, false)
+                }
                 // Its monitor is gone: its size, in the middle of the strip's monitor.
                 full => {
                     let zoom = ctx.zoom_factor();
@@ -1609,6 +1787,7 @@ impl Mini {
                             // Its new place is the one to save (and restore down to).
                             let target = centered(area, size, frame, here.scale, zoom);
                             self.full = Some((target, max));
+                            self.launch_morph_if_possible(now_place, target, false);
                             self.go(ctx, target, max, false)
                         }
                         _ => {
@@ -1640,6 +1819,61 @@ impl Mini {
             return Step::Settle(None);
         }
         Step::Settle(Some(size))
+    }
+
+    /// Launch the native macOS CoreAnimation GPU Morph Overlay (and record the directional landing
+    /// vector for both macOS post-handoff polish and Linux Spring Choreography).
+    fn launch_morph_if_possible(&mut self, from_place: Option<Place>, to_place: Place, to_mini: bool) {
+        let Some(from_p) = from_place else {
+            self.used_gpu_morph = false;
+            return;
+        };
+        let is_pill = pill_now();
+        let mini_p = if to_mini { to_place } else { from_p };
+        // Compute exact pill horizontal alignment (0.0 left .. 1.0 right) & upward card direction
+        // relative to the monitor work area so the GPU morph lands within 0.0pt of the real window.
+        let (alignment, opens_up) = match (self.screens.work_area)() {
+            Some(area) => {
+                let mw = mini_p.w * mini_p.scale * mini_p.zoom;
+                let mh = mini_p.h * mini_p.scale * mini_p.zoom;
+                let cx = mini_p.x + mw * 0.5;
+                let cy = mini_p.y + mh * 0.5;
+                let align = if cx < area.center().x { 0.0 } else { 1.0 };
+                let up = cy > area.center().y;
+                (align, up)
+            }
+            None => (1.0, self.up),
+        };
+        let (from_rect, from_radius, cover_from, cover_from_radius) =
+            place_to_morph_geom(from_p, !to_mini, is_pill, !to_mini && self.card, self.lyrics, opens_up, alignment);
+        let (to_rect, to_radius, cover_to, cover_to_radius) =
+            place_to_morph_geom(to_place, to_mini, is_pill, to_mini && self.card, self.lyrics, opens_up, alignment);
+        let fc = vec2((from_rect[0] + from_rect[2] * 0.5) as f32, (from_rect[1] + from_rect[3] * 0.5) as f32);
+        let tc = vec2((to_rect[0] + to_rect[2] * 0.5) as f32, (to_rect[1] + to_rect[3] * 0.5) as f32);
+        let delta = tc - fc;
+        self.landing_dir = if delta.length_sq() > 1.0 { delta.normalized() } else { vec2(0.0, if to_mini { 1.0 } else { -1.0 }) };
+        if theme::anim_off() {
+            self.used_gpu_morph = false;
+            return;
+        }
+        let spec = crate::fullscreen::WindowMorphSpec {
+            from_rect,
+            to_rect,
+            from_radius,
+            to_radius,
+            cover_from,
+            cover_to,
+            cover_from_radius,
+            cover_to_radius,
+            bg_rgb: self.morph_art.bg_rgb,
+            accent_rgb: self.morph_art.accent_rgb,
+            bg_rgba: self.morph_art.bg_rgba.clone(),
+            cover_rgba: self.morph_art.cover_rgba.clone(),
+            handoff_secs: theme::secs(0.26),
+        };
+        let started = crate::fullscreen::start_window_morph(spec);
+        self.morph_in_flight = started;
+        self.used_gpu_morph = started;
     }
 
     /// The window's size limits for a mode. Shrinking sets them first, so the full
@@ -1675,11 +1909,31 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
     let track = app.current().cloned();
     let pad = 12.0;
     let art = Rect::from_min_size(r.min + Vec2::splat(pad), Vec2::splat(r.height() - 2.0 * pad - 4.0));
+    let art_r = theme::thumb_radius() + 1.0;
     match &track {
-        Some(t) => super::paint_player_cover(app, ui, art, &t.thumbs, theme::thumb_radius() + 1.0, 0.94, now),
+        Some(t) => super::paint_player_cover(app, ui, art, &t.thumbs, art_r, 0.94, now),
         None => {
-            ui.painter().rect_filled(art, theme::thumb_radius() + 1.0, theme::glass_panel(0.08));
+            ui.painter().rect_filled(art, art_r, theme::glass_panel(0.08));
             icon_at(ui, art.center(), icon::MUSIC, 28.0, sub_ink());
+        }
+    }
+    if track.is_some() {
+        let art_resp = named(ui.interact(art, ui.scope_id().with("strip-art-fs"), Sense::click()), crate::tr!("player-full-window"))
+            .on_hover_text(crate::tr!("player-full-window"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if art_resp.is_pointer_button_down_on() {
+            titlebar::block_mini_drag(&ctx);
+        }
+        let ah = theme::anim_bool(&ctx, art_resp.id.with("h"), art_resp.hovered(), 0.14);
+        if ah > 0.01 {
+            ui.painter().rect_filled(art, art_r, theme::shade(0.42 * ah));
+            let badge_r = (art.width() * 0.24).clamp(11.0, 15.0);
+            ui.painter().circle_filled(art.center(), badge_r, theme::glass(0.20 * ah));
+            ui.painter().circle_stroke(art.center(), badge_r, egui::Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.32 * ah)));
+            icon_at(ui, art.center(), icon::EXPAND, badge_r * 0.95, Color32::WHITE.gamma_multiply(ah));
+        }
+        if art_resp.clicked() {
+            app.actions.push(Action::VideoFullscreen);
         }
     }
 
@@ -1709,9 +1963,8 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
             resp.on_hover_text(&t.title);
         }
     }
-    let (ar, ar_elided) = widgets::marquee_text(ui, pos2(x0, art.top() + 22.0), &artists, false, theme::regular(12.5), sub_ink(), text_w, "strip-artists", now);
-    if ar_elided {
-        ui.interact(ar, ui.scope_id().with("strip-artists"), Sense::hover()).on_hover_text(&artists);
+    if let Some(t) = &track {
+        let _ = widgets::marquee_linked_text(ui, pos2(x0, art.top() + 22.0), &artists, &t.artists, theme::regular(12.5), sub_ink(), text_w, "strip-artists", now, true, &mut app.actions);
     }
 
     if !cfg!(target_os = "macos") {
@@ -1758,7 +2011,7 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
     if own_close_button() && top_btn(ui, icon::X, "close", crate::tr!("ui-close"), true, false) {
         close_window(app, &ctx);
     }
-    if top_btn(ui, icon::MAXIMIZE_2, "full", &crate::tr!("player-with-shortcut", action = crate::tr!("player-full-window"), key = "Ctrl+M"), false, false) {
+    if top_btn(ui, icon::MAXIMIZE_2, "full", crate::tr!("player-full-window"), false, false) {
         app.actions.push(Action::Mini(false));
     }
     let pinned = app.mini.pinned;
@@ -1946,9 +2199,16 @@ pub fn pill(app: &mut App, ui: &mut Ui, frame: &eframe::Frame, now: f64) {
     ctx.data_mut(|d| d.insert_temp(width_id, width));
     let card_h = egui::lerp(CARD_SIZE.y..=CARD_LYRICS_H, lyrics_open).min((r.height() - 2.0).max(CARD_SIZE.y));
     let (small, card) = (pill_rect(r, width, low, alignment), card_rect_at(r, card_h, low));
-    let rect = Rect::from_min_max(small.min.lerp(card.min, grow), small.max.lerp(card.max, grow));
+    let raw_rect = Rect::from_min_max(small.min.lerp(card.min, grow), small.max.lerp(card.max, grow));
     let radius = egui::lerp(PILL_HEIGHT / 2.0..=CARD_RADIUS, grow);
-    app.mini.shape_to(&ctx, rect, radius);
+    app.mini.shape_to(&ctx, raw_rect, radius);
+    let land = app.mini.landing(&ctx, now);
+    let rect = if land.active {
+        let scaled = Rect::from_center_size(raw_rect.center() + land.glide, raw_rect.size() * land.scale);
+        scaled.intersect(r)
+    } else {
+        raw_rect
+    };
 
     // Only once it has settled: a quick second click on More or Less mustn't land on what's
     // fading in under the pointer, nor count as a double-click on the background. Opening
@@ -1976,13 +2236,14 @@ pub fn pill(app: &mut App, ui: &mut Ui, frame: &eframe::Frame, now: f64) {
     let px = 1.0 / ctx.pixels_per_point();
     let border = if theme::light() { theme::glass(0.12) } else { theme::glass(0.24) };
     ui.painter().rect_stroke(rect, cr, egui::Stroke::new(px, border), egui::StrokeKind::Inside);
-    // Subtle top-lit specular inner rim highlight along the pill/card glass edge.
+    // Subtle top-lit specular inner rim highlight along the pill/card glass edge (+ Apple landing sheen).
     if !theme::light() {
         let rim = rect.shrink(px);
         let rim_cr = egui::CornerRadius::same((radius - px).max(0.0).round().clamp(0.0, 255.0) as u8);
         let top_clip = ui.clip_rect().intersect(Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + (radius * 0.95).max(18.0))));
         let top_painter = ui.painter().with_clip_rect(top_clip);
-        top_painter.rect_stroke(rim, rim_cr, egui::Stroke::new(px, Color32::WHITE.gamma_multiply(0.13 * see_through)), egui::StrokeKind::Inside);
+        let rim_alpha = (0.13 + 0.28 * land.sheen) * see_through;
+        top_painter.rect_stroke(rim, rim_cr, egui::Stroke::new(px, Color32::WHITE.gamma_multiply(rim_alpha)), egui::StrokeKind::Inside);
     }
 
     // Overlapping C2 crossfade + gentle settle slide eliminates the midpoint blank gap and top header clipping.
@@ -1997,14 +2258,15 @@ pub fn pill(app: &mut App, ui: &mut Ui, frame: &eframe::Frame, now: f64) {
         1.0
     } else {
         theme::smootherstep(1.0 - ((grow - 0.02) / 0.28).clamp(0.0, 1.0))
-    };
-    let card_alpha = theme::smootherstep(((grow - 0.22) / 0.50).clamp(0.0, 1.0));
+    } * land.inner_alpha;
+    let card_alpha = theme::smootherstep(((grow - 0.22) / 0.50).clamp(0.0, 1.0)) * land.inner_alpha;
+    let stagger_shift = vec2(0.0, 5.0 * (1.0 - land.inner_alpha));
     if pill_alpha > 0.005 {
-        let mut pui = inside.new_child(egui::UiBuilder::new().max_rect(rect));
+        let mut pui = inside.new_child(egui::UiBuilder::new().max_rect(rect.translate(stagger_shift)));
         if pill_alpha < 0.999 {
             pui.multiply_opacity(pill_alpha);
         }
-        pill_row(app, &mut pui, small, reveal, toast, now, false, active);
+        pill_row(app, &mut pui, small.translate(stagger_shift), reveal, toast, now, false, active);
     }
     if card_alpha > 0.005 {
         let slide = if grow >= 0.995 {
@@ -2014,7 +2276,7 @@ pub fn pill(app: &mut App, ui: &mut Ui, frame: &eframe::Frame, now: f64) {
         } else {
             (rect.bottom() - card.bottom()) * 0.10
         };
-        let shifted_card = card.translate(vec2(0.0, slide));
+        let shifted_card = card.translate(vec2(0.0, slide) + stagger_shift);
         let mut cui = inside.new_child(egui::UiBuilder::new().max_rect(shifted_card));
         if card_alpha < 0.999 {
             cui.multiply_opacity(card_alpha);
@@ -2053,6 +2315,23 @@ fn pill_row(app: &mut App, ui: &mut Ui, rect: Rect, reveal: f32, toast: Option<S
         None => {
             ui.painter().rect_filled(art, art_radius, theme::glass_panel(0.08));
             icon_at(ui, c, icon::MUSIC, 19.0, sub_ink());
+        }
+    }
+    if track.is_some() {
+        let art_resp = named(ui.interact(art, ui.scope_id().with("pill-art-fs"), Sense::click()), crate::tr!("player-full-window"))
+            .on_hover_text(crate::tr!("player-full-window"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if art_resp.is_pointer_button_down_on() {
+            titlebar::block_mini_drag(&ctx);
+        }
+        let ah = theme::anim_bool(&ctx, art_resp.id.with("h"), art_resp.hovered(), 0.14);
+        if ah > 0.01 {
+            ui.painter().circle_filled(c, art_radius, theme::shade(0.48 * ah));
+            ui.painter().circle_stroke(c, art_radius, egui::Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.35 * ah)));
+            icon_at(ui, c, icon::EXPAND, 14.5, Color32::WHITE.gamma_multiply(ah));
+        }
+        if art_resp.clicked() {
+            app.actions.push(Action::VideoFullscreen);
         }
     }
 
@@ -2106,7 +2385,9 @@ fn pill_row(app: &mut App, ui: &mut Ui, rect: Rect, reveal: f32, toast: Option<S
             }
         } else {
             widgets::marquee_text(&detail_ui, pos2(x0, cy - 19.0 + dy), &title, explicit, theme::semibold(14.0), Color32::WHITE, text_w, "pill-title", now);
-            widgets::marquee_text(&detail_ui, pos2(x0, cy + 3.0 + dy), &artists, false, theme::regular(12.0), sub_ink(), text_w, "pill-artists", now);
+            if let Some(t) = &track {
+                widgets::marquee_linked_text(&detail_ui, pos2(x0, cy + 3.0 + dy), &artists, &t.artists, theme::regular(12.0), sub_ink(), text_w, "pill-artists", now, true, &mut app.actions);
+            }
         }
     }
 
@@ -2216,7 +2497,7 @@ fn pill_credit(app: &App) -> Option<crate::lyrics::UnisonCredit> {
     if lyrics.sync == crate::lyrics::Sync::None {
         return None;
     }
-    let pos = app.audio.status.position_smooth().as_secs_f64() - app.audio.status.lyric_latency().as_secs_f64();
+    let pos = app.lyric_pos_raw(id, lyrics);
     let off = app.lyric_prefs.offset(id, lyrics.provider, lyrics.sync == crate::lyrics::Sync::Word);
     credit_due(app, lyrics, pos - off, off).and(lyrics.unison.clone())
 }
@@ -2274,7 +2555,7 @@ fn pill_lyrics(app: &mut App, ui: &mut Ui, area: Rect, clip: Rect, now: f64) {
         return;
     }
     let playing = app.playing();
-    let pos = app.audio.status.position_smooth().as_secs_f64() - app.audio.status.lyric_latency().as_secs_f64();
+    let pos = app.lyric_pos_raw(id, lyrics);
     let pos = app.lyric_clock.tick(pos, playing, now, app.audio.status.speed() as f64);
     let t = pos - app.lyric_prefs.offset(id, lyrics.provider, lyrics.sync == crate::lyrics::Sync::Word);
     let t_ms = (t * 1000.0) as i32;
@@ -2511,7 +2792,7 @@ fn card_lyrics(app: &mut App, ui: &mut Ui, area: Rect, now: f64) {
     }
     let full = app.mini.lyric_lines.as_ref().expect("the lyrics were cached above");
     let playing = app.playing();
-    let pos = app.audio.status.position_smooth().as_secs_f64() - app.audio.status.lyric_latency().as_secs_f64();
+    let pos = app.lyric_pos_raw(id, lyrics);
     let pos = app.lyric_clock.tick(pos, playing, now, app.audio.status.speed() as f64);
     let off = app.lyric_prefs.offset(id, lyrics.provider, lyrics.sync == crate::lyrics::Sync::Word);
     let t = pos - off;
@@ -2672,7 +2953,7 @@ fn card_body(app: &mut App, ui: &mut Ui, cr: Rect, lyrics_open: f32, grow: f32, 
         if button(ui, pos2(rt - 8.0, head), if app.mini.up { icon::CHEVRON_DOWN } else { icon::CHEVRON_UP }, 16.0, crate::tr!("player-less"), false) {
             app.mini.set_card(&ctx, false);
         }
-        if button(ui, pos2(rt - 42.0, head), icon::MAXIMIZE_2, 14.0, &crate::tr!("player-with-shortcut", action = crate::tr!("player-full-window"), key = "Ctrl+M"), false) {
+        if button(ui, pos2(rt - 42.0, head), icon::MAXIMIZE_2, 14.0, crate::tr!("player-full-window"), false) {
             app.actions.push(Action::Mini(false));
         }
         let pinned = app.mini.pinned;
@@ -2842,7 +3123,8 @@ fn card_body(app: &mut App, ui: &mut Ui, cr: Rect, lyrics_open: f32, grow: f32, 
     let art_hit = ui.interact(art, ui.scope_id().with("card-art"), Sense::click());
     let art_hit = named(art_hit, if app.playing() { crate::tr!("ui-pause") } else { crate::tr!("ui-play") });
     let art_hit = if enabled { art_hit.on_hover_cursor(egui::CursorIcon::PointingHand) } else { art_hit };
-    let art_hover = theme::anim_bool(&ctx, art_hit.id.with("h"), enabled && art_hit.hovered(), 0.14);
+    let ptr_in_art = enabled && !menu_open && !crate::fullscreen::dragging_unconstrained() && ui.rect_contains_pointer(art);
+    let art_hover = theme::anim_bool(&ctx, art_hit.id.with("h"), art_hit.hovered() || ptr_in_art, 0.14);
     let mut hover_parallax = Vec2::ZERO;
     if let Some(pose) = &anim {
         // Clip left-sliding covers neatly to the inside of the card edge so thrown layers never clip past the card border.
@@ -2913,7 +3195,7 @@ fn card_body(app: &mut App, ui: &mut Ui, cr: Rect, lyrics_open: f32, grow: f32, 
             }
         }
     } else {
-        let art_hovered = enabled && !menu_open && !crate::fullscreen::dragging_unconstrained() && art_hit.hovered();
+        let art_hovered = ptr_in_art || (enabled && !menu_open && !crate::fullscreen::dragging_unconstrained() && art_hit.hovered());
         let hover_pose = widgets::interactive_poster_state(ui, ui.scope_id().with("card-art-3d"), art, art_hovered);
         hover_parallax = hover_pose.parallax;
         let sh_off = hover_pose.shadow_offset - vec2(0.0, 4.0);
@@ -2958,7 +3240,7 @@ fn card_body(app: &mut App, ui: &mut Ui, cr: Rect, lyrics_open: f32, grow: f32, 
                             let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url.as_str()).load_for_size(&ctx, art.size()) else {
                                 return None;
                             };
-                            Some((texture.id, th.square_uv()))
+                            Some((texture.id, widgets::cover_fit_uv(texture.size, art.size(), &url, 1.0)))
                         });
                         if let Some((tex_id, base_uv)) = ready {
                             let uv = super::turntable::living_cover_uv(base_uv, mini_phase, mini_fallback);
@@ -3063,10 +3345,31 @@ fn card_body(app: &mut App, ui: &mut Ui, cr: Rect, lyrics_open: f32, grow: f32, 
             );
         }
     }
+    let mut expand_clicked = false;
     if art_hover > 0.01 {
         play_glyph(app, ui, art.center() + hover_parallax * 0.85, 1.15, Color32::WHITE.gamma_multiply(art_hover), now);
+        // Hovering the Mini View poster reveals a crisp circular button to expand directly into Fullscreen.
+        let exp_c = pos2(art.right() - 18.0, art.top() + 18.0) + hover_parallax * 0.45;
+        let exp_r = Rect::from_center_size(exp_c, Vec2::splat(26.0));
+        let exp_resp = named(ui.interact(exp_r, ui.scope_id().with("card-art-fs"), Sense::click()), crate::tr!("player-full-window"))
+            .on_hover_text(crate::tr!("player-full-window"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if exp_resp.is_pointer_button_down_on() {
+            titlebar::block_mini_drag(&ctx);
+        }
+        let eh = widgets::icon_hover(&ctx, exp_resp.id, exp_resp.hovered());
+        let eh_c = eh.clamp(0.0, 1.0);
+        let escale = widgets::icon_tactile_scale(eh, exp_resp.is_pointer_button_down_on());
+        let bg_a = (0.48 + 0.18 * eh_c) * art_hover * ui.opacity();
+        ui.painter().circle_filled(exp_c, 13.0 * escale, Color32::from_black_alpha((bg_a * 255.0) as u8));
+        ui.painter().circle_stroke(exp_c, 13.0 * escale, egui::Stroke::new(1.0, Color32::WHITE.gamma_multiply((0.26 + 0.20 * eh_c) * art_hover * ui.opacity())));
+        icon_at(ui, exp_c, icon::EXPAND, 12.5 * escale, Color32::WHITE.gamma_multiply((0.88 + 0.12 * eh_c) * art_hover * ui.opacity()));
+        if exp_resp.clicked() && enabled {
+            expand_clicked = true;
+            app.actions.push(Action::VideoFullscreen);
+        }
     }
-    if art_hit.clicked() && enabled {
+    if art_hit.clicked() && !expand_clicked && enabled {
         app.toggle();
     }
 
@@ -3081,10 +3384,7 @@ fn card_body(app: &mut App, ui: &mut Ui, cr: Rect, lyrics_open: f32, grow: f32, 
                 tresp.on_hover_text(&t.title);
             }
             let artists = t.artist_line();
-            let (ar, a_elided) = widgets::marquee_text(ui, pos2(x0, art.top() + 24.5), &artists, false, theme::regular(12.5), sub_ink(), text_w, "card-artists", now);
-            if a_elided {
-                ui.interact(ar, ui.scope_id().with("card-artists"), Sense::hover()).on_hover_text(&artists);
-            }
+            let _ = widgets::marquee_linked_text(ui, pos2(x0, art.top() + 24.5), &artists, &t.artists, theme::regular(12.5), sub_ink(), text_w, "card-artists", now, true, &mut app.actions);
             if let Some(album) = &t.album {
                 let (alr, al_elided) = widgets::marquee_text(ui, pos2(x0, art.top() + 43.5), &album.name, false, theme::regular(11.5), sub_ink(), text_w, "card-album", now);
                 if al_elided {
@@ -4681,10 +4981,10 @@ pub fn video_pip(app: &mut App, ui: &mut Ui, now: f64) {
     if own_close_button() && corner(ui, icon::X, "close", crate::tr!("ui-close")) {
         close_window(app, &ctx);
     }
-    if corner(ui, icon::EXPAND, "fullscreen", &crate::tr!("player-with-shortcut", action = crate::tr!("player-full-screen"), key = "F")) {
+    if corner(ui, icon::EXPAND, "fullscreen", crate::tr!("player-full-window")) {
         app.actions.push(Action::VideoFullscreen);
     }
-    if corner(ui, icon::MAXIMIZE_2, "full", &crate::tr!("player-with-shortcut", action = crate::tr!("player-full-window"), key = "Ctrl+M")) {
+    if corner(ui, icon::MAXIMIZE_2, "full", crate::tr!("player-full-window")) {
         app.actions.push(Action::Mini(false));
     }
     let pinned = app.mini.pinned;
@@ -5196,5 +5496,34 @@ mod tests {
         assert!(!m.lyrics && !m.lyric_auto_collapsed);
         assert_eq!(update_mini_lyrics_presence(&mut m, Some("e"), Some(true), 70.0), None);
         assert!(!m.lyrics);
+    }
+
+    #[test]
+    fn full_to_mini_morph_geometry_and_spring_landing_are_symmetric() {
+        let full = Place { x: 200.0, y: 160.0, w: 1200.0, h: 800.0, scale: 2.0, zoom: 1.0 };
+        let mini = Place { x: 1800.0, y: 1500.0, w: PILL_WINDOW.x, h: PILL_WINDOW.y, scale: 2.0, zoom: 1.0 };
+        let (fr, frad, fcov, fcrad) = place_to_morph_geom(full, false, true, false, false, true, 1.0);
+        let (mr, mrad, mcov, mcrad) = place_to_morph_geom(mini, true, true, false, false, true, 1.0);
+        let (mr_left, _, _, _) = place_to_morph_geom(mini, true, true, false, false, true, 0.0);
+        assert_eq!(fr, [100.0, 80.0, 1200.0, 800.0]);
+        assert_eq!(frad, 12.0);
+        assert_eq!(fcrad, 22.0);
+        assert!(fcov[0] > fr[0] && fcov[1] > fr[1]);
+        assert!((mrad - f64::from(PILL_HEIGHT) * 0.5).abs() < 0.01);
+        assert_eq!(mcrad, 22.0);
+        assert!(mcov[0] >= mr[0] && mcov[1] >= mr[1]);
+        assert!(mr_left[0] < mr[0], "left-aligned pill morph target must stay on left edge");
+
+        let ctx = egui::Context::default();
+        let mut m = Mini::load(|_| None);
+        m.on = true;
+        m.shown_at = 10.0;
+        m.used_gpu_morph = false;
+        let early = m.landing(&ctx, 10.02);
+        let mid = m.landing(&ctx, 10.14);
+        let done = m.landing(&ctx, 10.50);
+        assert!(early.active && early.scale < 0.96 && early.inner_alpha < mid.inner_alpha);
+        assert!(mid.active && mid.sheen > 0.3);
+        assert!(!done.active && done.scale == 1.0 && done.inner_alpha == 1.0);
     }
 }

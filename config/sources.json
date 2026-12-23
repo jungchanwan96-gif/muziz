@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-19",
+  "circuit_breaker": {
+    "failure_threshold": 3,
+    "cooldown_secs": 900
+  },
+  "music": {
+    "youtube_music": { "enabled": true },
+    "apple_music": { "enabled": true },
+    "spotify": { "enabled": true },
+    "deezer": { "enabled": true },
+    "soundcloud": { "enabled": true },
+    "zing_mp3": { "enabled": true }
+  },
+  "lyrics": {
+    "better_lyrics_proxy": {
+      "enabled": true,
+      "url": "https://ytm-rs-lyrics.grapedjuice.workers.dev/",
+      "mirrors": []
+    },
+    "unison": {
+      "enabled": true,
+      "url": "https://unison.betterlyrics.org/lyrics",
+      "mirrors": []
+    },
+    "lyricsplus": {
+      "enabled": true,
+      "url": "https://lyricsplus.binimum.org/v2/lyrics/get",
+      "mirrors": []
+    },
+    "paxsenix_apple": {
+      "enabled": true,
+      "url": "https://lyrics.paxsenix.org/apple-music/lyrics",
+      "mirrors": []
+    },
+    "lrclib": {
+      "enabled": true,
+      "url": "https://lrclib.net/api/search",
+      "mirrors": []
+    },
+    "netease": {
+      "enabled": true,
+      "url": "https://music.163.com",
+      "mirrors": []
+    },
+    "lyrics_ovh": {
+      "enabled": true,
+      "url": "https://api.lyrics.ovh/v1/",
+      "mirrors": []
+    }
+  }
+}

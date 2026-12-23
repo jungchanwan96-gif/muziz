@@ -1,0 +1,81 @@
+name: Sources & Lyrics Health Monitor
+
+# Runs daily at 07:00 Vietnam time (00:00 UTC) and on manual dispatch to verify every
+# music & lyrics provider in Muziz. Opens/updates a GitHub Issue automatically when any
+# source breaks or changes API, and auto-closes it once all sources recover.
+on:
+  schedule:
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  health-check:
+    runs-on: ubuntu-22.04
+    name: Live Music & Lyrics Smoke Tests
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: muziz-health-linux
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
+            libxdo-dev libayatana-appindicator3-dev libdbus-1-dev \
+            nasm
+
+      - name: Validate config/sources.json & Circuit Breaker unit tests
+        run: cargo test --locked -- source_health::tests
+
+      - name: Run live Music & Lyrics smoke tests
+        id: smoke
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test --locked -- --ignored --nocapture smoke_source_ smoke_lyrics_ 2>&1 | tee smoke.log
+
+      - name: Publish Step Summary & Alert Issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+        run: |
+          echo "## Muziz Sources & Lyrics Health Report" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          grep -E "^(\[OK\]|test .* (ok|FAILED)|test result:)" smoke.log >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+          ISSUE_TITLE="[Sources Health] Cảnh báo nguồn nhạc / lời bài hát cần kiểm tra"
+          EXISTING=$(gh issue list --state open --search "\"$ISSUE_TITLE\" in:title" --json number -q '.[0].number // empty')
+
+          if [ "$SMOKE_OUTCOME" != "success" ]; then
+            FAILED=$(grep -E "FAILED|^\[OK\]|thread '.*' panicked" smoke.log | tail -n 60 || true)
+            BODY=$(cat <<EOF
+          Phát hiện nguồn nhạc hoặc nguồn lời bài hát không ổn định trong lần kiểm tra tự động ([Run #${{ github.run_id }}](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})).
+
+          \`\`\`text
+          ${FAILED}
+          \`\`\`
+
+          Bạn có thể cập nhật URL mirror hoặc tạm tắt nguồn lỗi ngay trong [\`config/sources.json\`](https://github.com/${{ github.repository }}/blob/main/config/sources.json) mà không cần phát hành lại app.
+          EOF
+          )
+            if [ -n "$EXISTING" ]; then
+              gh issue comment "$EXISTING" --body "$BODY"
+            else
+              gh issue create --title "$ISSUE_TITLE" --body "$BODY"
+            fi
+            exit 1
+          elif [ -n "$EXISTING" ]; then
+            gh issue close "$EXISTING" --comment "Toàn bộ nguồn nhạc và nguồn lời bài hát đã hoạt động ổn định trở lại ([Run #${{ github.run_id }}](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}))."
+          fi

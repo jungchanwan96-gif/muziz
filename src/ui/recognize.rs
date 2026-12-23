@@ -61,13 +61,13 @@ struct Paused {
     settled: bool,
 }
 
-/// Starts listening via microphone + Shazam; pauses Muziz playback meanwhile (except in Jam).
+/// Starts listening via microphone + Shazam; pauses Muziz playback meanwhile.
 pub(super) fn start(app: &mut App) {
     if app.recognize.busy() {
         return;
     }
     let kept = app.recognizing.paused.take().filter(|p| app.current_id() == Some(p.id.as_str()));
-    let pause = kept.is_none() && app.playing() && !app.jam.active();
+    let pause = kept.is_none() && app.playing();
     let settling = pause || kept.as_ref().is_some_and(|p| !p.settled);
     app.recognizing = Recognizing { paused: kept, ..Default::default() };
     let skip = if settling { PAUSE_SETTLES } else { Duration::ZERO };
@@ -136,7 +136,7 @@ pub(super) fn tick(app: &mut App, ctx: &egui::Context) {
 /// Applies Shazam result: opens Search for the identified song and plays if it paused ours.
 fn answer(app: &mut App, phase: Phase, now: f64) {
     app.recognizing.answered = Some(now);
-    let ours = app.recognizing.paused.take().is_some() && !app.jam.active();
+    let ours = app.recognizing.paused.take().is_some();
     let found = match phase {
         Phase::Found(t) => {
             app.actions.push(Action::Go(Page::Search(format!("{} {}", t.title, t.artist_line()))));

@@ -245,9 +245,7 @@ impl App {
         let total = self.seek_length();
         let pos = self.seek_drag.unwrap_or(self.audio.status.position_smooth().as_secs_f32()).min(total.max(0.0));
         let (down, pointer) = ctx.input(|i| (i.pointer.any_down(), i.pointer.latest_pos()));
-        // Nor for a jam guest the host hasn't given control: the bar would move, then go
-        // back once the host said no.
-        if down || self.jam.guest_without_control() {
+        if down {
             self.seek_wheel.over = None;
         }
         if self.seek_wheel.take(events, time, pointer, pos, total) {
@@ -266,7 +264,7 @@ impl App {
         // A drag on a seek bar has the position, as it does from the wheel.
         let (down, time) = ctx.input(|i| (i.pointer.any_down(), i.time));
         let played_out = self.ended && self.resume_at.is_none();
-        if self.current().is_none() || played_out || down || self.jam.guest_without_control() {
+        if self.current().is_none() || played_out || down {
             return;
         }
         let total = self.seek_length();

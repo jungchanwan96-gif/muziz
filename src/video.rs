@@ -18,8 +18,8 @@ use openh264::formats::YUVSource;
 use crate::audio::AudioStatus;
 use crate::innertube::{VideoSource, VideoStream};
 
-/// Frames kept ready: under half a second, about 30 MB at 720p.
-const READY: usize = 12;
+/// Frames kept ready: ~1 s at 30 fps / 0.5 s at 60 fps so network jitter never drops frames.
+const READY: usize = 30;
 /// Decoded this far behind the clock, a frame isn't worth converting: it would never show.
 const LATE: f64 = 0.05;
 /// The clock this far before what's waiting to show is a seek back.
@@ -845,7 +845,7 @@ fn wait_room_or_seek(starts: &[f64], next: usize, pts: f64, showing_from: f64, s
             return Some(None);
         }
         let _ = pts;
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(4));
     }
 }
 
@@ -863,13 +863,27 @@ fn run_hls(stream: &VideoStream, segments: &[(f64, String)], http: &reqwest::Cli
     let mut waiting_since = Some((std::time::Instant::now(), starts[next]));
     let showing_from = |last_out: f64| shared.frames.lock().unwrap().front().map_or(last_out, |f| f.pts);
 
+    // Background async segment prefetcher so network I/O overlaps H.264 decoding with 0 ms boundary stalls.
+    let mut prefetch: Option<(usize, tokio::task::JoinHandle<anyhow::Result<Vec<u8>>>)> = None;
+    let spawn_seg = |rt: &tokio::runtime::Runtime, idx: usize| {
+        let http = http.clone();
+        let url = segments[idx].1.clone();
+        rt.spawn(async move { fetch_segment_async(&http, &url).await })
+    };
+
     'play: while !shared.stop.load(Ordering::Relaxed) {
         if shared.paused.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(40));
+            if let Some((_, h)) = prefetch.take() {
+                h.abort();
+            }
+            std::thread::sleep(Duration::from_millis(30));
             continue;
         }
         let clock = clock_secs(status, shared);
         if let Some(at) = restart.take().or_else(|| seek_target_starts(&starts, next, clock, showing_from(last_out))) {
+            if let Some((_, h)) = prefetch.take() {
+                h.abort();
+            }
             next = at;
             last_out = starts[at];
             waiting_since = Some((std::time::Instant::now(), clock));
@@ -877,19 +891,51 @@ fn run_hls(stream: &VideoStream, segments: &[(f64, String)], http: &reqwest::Cli
             shared.frames.lock().unwrap().clear();
         }
         if shared.frames.lock().unwrap().len() >= READY || next >= segments.len() {
-            std::thread::sleep(Duration::from_millis(15));
+            // Even while buffer is full, keep the upcoming segment pre-warmed in background.
+            if next < segments.len() && prefetch.as_ref().is_none_or(|(pi, _)| *pi != next) {
+                if let Some((_, h)) = prefetch.take() {
+                    h.abort();
+                }
+                prefetch = Some((next, spawn_seg(&rt, next)));
+            }
+            std::thread::sleep(Duration::from_millis(4));
             continue;
         }
         let idx = next;
         next += 1;
-        let seg_url = &segments[idx].1;
-        let raw = match download_segment(&rt, http, seg_url, || {
-            shared.stop.load(Ordering::Relaxed)
-                || shared.paused.load(Ordering::Relaxed)
-                || seek_target_starts(&starts, idx, clock_secs(status, shared), showing_from(last_out)).is_some()
-        })? {
-            Some(bytes) => bytes,
-            None => continue,
+        // Start prefetching `idx + 1` in parallel right before decoding `idx`.
+        let current_handle = match prefetch.take() {
+            Some((pi, h)) if pi == idx => Some(h),
+            Some((_, h)) => {
+                h.abort();
+                None
+            }
+            None => None,
+        };
+        if next < segments.len() {
+            prefetch = Some((next, spawn_seg(&rt, next)));
+        }
+        let raw = if let Some(h) = current_handle {
+            match rt.block_on(h) {
+                Ok(Ok(bytes)) => bytes,
+                _ => match download_segment(&rt, http, &segments[idx].1, || {
+                    shared.stop.load(Ordering::Relaxed)
+                        || shared.paused.load(Ordering::Relaxed)
+                        || seek_target_starts(&starts, idx, clock_secs(status, shared), showing_from(last_out)).is_some()
+                })? {
+                    Some(bytes) => bytes,
+                    None => continue,
+                },
+            }
+        } else {
+            match download_segment(&rt, http, &segments[idx].1, || {
+                shared.stop.load(Ordering::Relaxed)
+                    || shared.paused.load(Ordering::Relaxed)
+                    || seek_target_starts(&starts, idx, clock_secs(status, shared), showing_from(last_out)).is_some()
+            })? {
+                Some(bytes) => bytes,
+                None => continue,
+            }
         };
         let packets = crate::hls::transport::unpack_video(&raw)?;
         for pkt in packets {
@@ -931,7 +977,73 @@ fn run_hls(stream: &VideoStream, segments: &[(f64, String)], http: &reqwest::Cli
             }
         }
     }
+    if let Some((_, h)) = prefetch.take() {
+        h.abort();
+    }
     Ok(())
+}
+
+async fn fetch_segment_async(http: &reqwest::Client, url: &str) -> anyhow::Result<Vec<u8>> {
+    let mut tries = 0u32;
+    loop {
+        let res = async {
+            let resp = http.get(url).header("User-Agent", crate::innertube::UA).timeout(Duration::from_secs(15)).send().await?.error_for_status()?;
+            anyhow::Ok(resp.bytes().await?.to_vec())
+        }
+        .await;
+        match res {
+            Ok(data) => return Ok(data),
+            Err(e) => {
+                if e.downcast_ref::<reqwest::Error>().is_some_and(|re| re.status().is_some_and(|s| s.is_client_error())) {
+                    return Err(e);
+                }
+                tries += 1;
+                if tries >= 3 {
+                    return Err(e);
+                }
+            }
+        }
+    }
+}
+
+async fn fetch_range_async(http: &reqwest::Client, url: &str, from: u64, to: u64) -> anyhow::Result<Vec<u8>> {
+    let mut cur_url = url.to_owned();
+    let mut buf = Vec::with_capacity((to.saturating_sub(from) + 1) as usize);
+    let mut tries = 0u32;
+    loop {
+        let at = from + buf.len() as u64;
+        if at > to {
+            return Ok(buf);
+        }
+        let req_url = format!("{cur_url}&range={at}-{to}");
+        let res = async {
+            let mut resp = http.get(&req_url).header("User-Agent", crate::innertube::UA).timeout(Duration::from_secs(20)).send().await?.error_for_status()?;
+            while let Some(chunk) = resp.chunk().await? {
+                buf.extend_from_slice(&chunk);
+            }
+            anyhow::Ok(())
+        }
+        .await;
+        match res {
+            Ok(()) => {
+                if from + buf.len() as u64 > to {
+                    return Ok(buf);
+                }
+            }
+            Err(e) => {
+                if unresponsive(&e)
+                    && let Some(next) = crate::stream::second_host(&cur_url)
+                {
+                    cur_url = next;
+                    continue;
+                }
+                tries += 1;
+                if tries >= 3 {
+                    return Err(e);
+                }
+            }
+        }
+    }
 }
 
 fn download_segment(rt: &tokio::runtime::Runtime, http: &reqwest::Client, url: &str, cancel: impl Fn() -> bool) -> anyhow::Result<Option<Vec<u8>>> {
@@ -990,13 +1102,28 @@ fn run_mp4(stream: &VideoStream, stream_url: &str, init_end: u64, index: (u64, u
     let mut waiting_since = Some((std::time::Instant::now(), fragments[next].start));
     // The earliest frame still to show.
     let showing_from = |last_out: f64| shared.frames.lock().unwrap().front().map_or(last_out, |f| f.pts);
+    // Background async MP4 fragment prefetcher: overlaps fragment N+1 download with fragment N decode.
+    let mut prefetch: Option<(usize, tokio::task::JoinHandle<anyhow::Result<Vec<u8>>>)> = None;
+    let spawn_frag = |rt: &tokio::runtime::Runtime, idx: usize, cur_url: &str| {
+        let http = http.clone();
+        let u = cur_url.to_owned();
+        let f = fragments[idx];
+        rt.spawn(async move { fetch_range_async(&http, &u, f.offset, f.offset + f.size as u64 - 1).await })
+    };
+
     'play: while !shared.stop.load(Ordering::Relaxed) {
         if shared.paused.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(40));
+            if let Some((_, h)) = prefetch.take() {
+                h.abort();
+            }
+            std::thread::sleep(Duration::from_millis(30));
             continue;
         }
         let clock = clock_secs(status, shared);
         if let Some(at) = restart.take().or_else(|| seek_target_starts(&starts, next, clock, showing_from(last_out))) {
+            if let Some((_, h)) = prefetch.take() {
+                h.abort();
+            }
             next = at;
             last_out = fragments[at].start;
             waiting_since = Some((std::time::Instant::now(), clock));
@@ -1004,11 +1131,80 @@ fn run_mp4(stream: &VideoStream, stream_url: &str, init_end: u64, index: (u64, u
             shared.frames.lock().unwrap().clear();
         }
         if shared.frames.lock().unwrap().len() >= READY || next >= fragments.len() {
-            std::thread::sleep(Duration::from_millis(15));
+            if next < fragments.len() && prefetch.as_ref().is_none_or(|(pi, _)| *pi != next) {
+                if let Some((_, h)) = prefetch.take() {
+                    h.abort();
+                }
+                prefetch = Some((next, spawn_frag(&rt, next, &url.borrow())));
+            }
+            std::thread::sleep(Duration::from_millis(4));
             continue;
         }
-        let f = fragments[next];
+        let cur_idx = next;
+        let f = fragments[cur_idx];
         next += 1;
+        let prefetched_handle = match prefetch.take() {
+            Some((pi, h)) if pi == cur_idx => Some(h),
+            Some((_, h)) => {
+                h.abort();
+                None
+            }
+            None => None,
+        };
+        if next < fragments.len() {
+            prefetch = Some((next, spawn_frag(&rt, next, &url.borrow())));
+        }
+
+        // If fragment `cur_idx` was already prefetched in the background, decode straight from RAM
+        // with zero network stall; otherwise stream-decode chunks as they arrive.
+        let mut prefetched_bytes: Option<Vec<u8>> = None;
+        if let Some(h) = prefetched_handle
+            && let Ok(Ok(buf)) = rt.block_on(h)
+        {
+            prefetched_bytes = Some(buf);
+        }
+
+        if let Some(bytes) = prefetched_bytes {
+            let samples = parse_fragment(&bytes, &track);
+            for sample in samples {
+                if sample.at + sample.size > bytes.len() {
+                    break;
+                }
+                if shared.paused.load(Ordering::Relaxed) || shared.stop.load(Ordering::Relaxed) {
+                    continue 'play;
+                }
+                let data = &bytes[sample.at..sample.at + sample.size];
+                let clock = clock_secs(status, shared);
+                if let Some(at) = seek_target_starts(&starts, next - 1, clock, showing_from(last_out)) {
+                    restart = Some(at);
+                    continue 'play;
+                }
+                let need_preview = shared.need_preview.load(Ordering::Relaxed);
+                if sample.pts < clock - LATE && !need_preview && disposable(data, track.nal_len) {
+                    continue;
+                }
+                let drop_before = (!need_preview).then_some(clock - LATE);
+                let decoded = decoder.decode_sample(data, sample.pts, &track, drop_before, None);
+                for frame in decoded {
+                    let pts = frame.pts;
+                    last_out = pts;
+                    match wait_room_or_seek(&starts, next, pts, showing_from(pts).min(pts), status, shared) {
+                        None => break 'play,
+                        Some(Some(at)) => {
+                            restart = Some(at);
+                            continue 'play;
+                        }
+                        Some(None) => {}
+                    }
+                    shared.frames.lock().unwrap().push_back(frame);
+                    if let Some((since, from)) = waiting_since.take() {
+                        log::info!("video: picture {:.0} ms after starting at {from:.1} s", since.elapsed().as_secs_f64() * 1000.0);
+                    }
+                }
+            }
+            continue;
+        }
+
         // Decoded as it arrives: each picture once its bytes are in, not after all of them.
         let mut dl = download(f.offset, f.offset + f.size as u64 - 1);
         let (mut bytes, mut done) = (Vec::with_capacity(f.size as usize), 0);
@@ -1056,6 +1252,9 @@ fn run_mp4(stream: &VideoStream, stream_url: &str, init_end: u64, index: (u64, u
                 break;
             }
         }
+    }
+    if let Some((_, h)) = prefetch.take() {
+        h.abort();
     }
     Ok(())
 }

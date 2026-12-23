@@ -199,7 +199,6 @@ impl App {
     pub(super) fn undo(&mut self) {
         let Some(undo) = self.undo.take() else { return };
         match undo {
-            Undo::Queue(_) if self.jam.guest() => self.toast(crate::tr!("jam-host-only-queue")),
             Undo::Queue(saved) => {
                 let source = &self.queue_source;
                 let Some(go_on) = self.queue.restore(saved, |id| matches!(source, Some(Target::Playlist(p)) if p == id)) else {
@@ -210,7 +209,6 @@ impl App {
                 if !live {
                     self.queue.fill = None;
                 }
-                super::jam::queue_came_back(self);
                 self.toast = None;
                 if go_on {
                     self.next();

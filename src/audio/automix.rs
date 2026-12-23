@@ -63,16 +63,21 @@ fn smoothstep(t: f32) -> f32 {
     x * x * (3.0 - 2.0 * x)
 }
 
-/// Compute 3-band DJ EQ gains for normalized fade progress `x` (`0.0 -> 1.0`).
+#[inline]
+fn equal_power_in(t: f32) -> f32 {
+    (t.clamp(0.0, 1.0) * std::f32::consts::FRAC_PI_2).sin()
+}
+
+/// Compute Apple Music-style 3-band DJ EQ gains for normalized fade progress `x` (`0.0 -> 1.0`).
 ///
-/// - **Highs** glide in early and float out softly, keeping cymbal/vocal air open.
-/// - **Mids** cross smoothly across `0.12..=0.88` so lyrics never clash cleanly at the edges.
-/// - **Lows** execute a crisp DJ bass swap across `0.40..=0.60` right around the center beat.
+/// - **Highs** glide in early with an equal-power cosine/sine envelope so cymbal & air stay constant-loudness (`0 dB` dip).
+/// - **Mids** cross smoothly across `0.14..=0.86` with equal-power weighting so vocal phrases hand off cleanly without a center dip.
+/// - **Lows** execute a tight DJ bass swap across `0.42..=0.58` right on the center beat to prevent double-kick muddiness.
 pub fn band_gains(x: f32) -> BandGains {
     let x = x.clamp(0.0, 1.0);
-    let low = smoothstep((x - 0.40) / 0.20);
-    let mid = smoothstep((x - 0.12) / 0.76);
-    let high = 0.5 * smoothstep(x / 0.75) + 0.5 * smoothstep((x - 0.25) / 0.75);
+    let low = smoothstep((x - 0.42) / 0.16);
+    let mid = equal_power_in((x - 0.14) / 0.72);
+    let high = equal_power_in(smoothstep(x));
     BandGains { low, mid, high }
 }
 
@@ -388,7 +393,7 @@ fn detect_outro_phrase_drop(db_50ms: &[f32]) -> Option<u32> {
         return None;
     }
     let mut best_back: Option<u32> = None;
-    let mut best_drop = 3.0f32;
+    let mut best_drop = 2.8f32;
     for back in (min_back..=max_back).step_by(5) {
         let idx = active_end - back;
         let ahead_end = active_end.min(idx + 30);
@@ -398,12 +403,25 @@ fn detect_outro_phrase_drop(db_50ms: &[f32]) -> Option<u32> {
         let before_avg = slice[before_start..idx].iter().copied().filter(|d| d.is_finite()).sum::<f32>()
             / (idx - before_start).max(1) as f32;
         let drop = before_avg - ahead_avg;
-        if before_avg >= plateau - 3.0 && drop >= best_drop {
+        if before_avg >= plateau - 3.2 && drop >= best_drop {
             best_drop = drop;
             best_back = Some(back as u32 * 50);
         }
     }
-    best_back
+    if best_back.is_some() {
+        return best_back;
+    }
+    // Fallback: detect a gradual musical fade-out where RMS drops monotonically by >= 6 dB
+    // below the song's plateau across the final 4..11 seconds.
+    for back in (80..=max_back.min(220)).step_by(10) {
+        let idx = active_end - back;
+        let start_lvl = slice[idx.saturating_sub(10)..idx].iter().copied().filter(|d| d.is_finite()).sum::<f32>() / 10.0;
+        let end_lvl = slice[active_end.saturating_sub(15)..active_end].iter().copied().filter(|d| d.is_finite()).sum::<f32>() / 15.0;
+        if start_lvl >= plateau - 3.0 && start_lvl - end_lvl >= 6.0 {
+            return Some(back as u32 * 50);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -437,11 +455,15 @@ mod tests {
             let x = i as f32 / 100.0;
             let inc = band_gains(x);
             let out = band_gains(1.0 - x);
+            // Bass uses an exact unity linear swap so overlapping kicks never sum above 1.0.
             assert!((inc.low + out.low - 1.0).abs() < 1e-5, "low at {x}");
-            assert!((inc.mid + out.mid - 1.0).abs() < 1e-5, "mid at {x}");
-            assert!((inc.high + out.high - 1.0).abs() < 1e-5, "high at {x}");
+            // Mid & High use equal-power cosine/sine curves so uncorrelated stereo RMS energy stays flat (0 dB dip).
+            let mid_pwr = inc.mid * inc.mid + out.mid * out.mid;
+            let high_pwr = inc.high * inc.high + out.high * out.high;
+            assert!((mid_pwr - 1.0).abs() < 1e-4, "mid power {mid_pwr} at {x}");
+            assert!((high_pwr - 1.0).abs() < 1e-4, "high power {high_pwr} at {x}");
         }
-        // Highs enter before bass swaps; bass holds near zero in first third.
+        // Highs enter before bass swaps; bass holds zero in first third.
         let early = band_gains(0.25);
         assert!(early.high > early.mid && early.mid > early.low);
         assert!(early.low < 1e-5);

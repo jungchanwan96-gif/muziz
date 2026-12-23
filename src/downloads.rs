@@ -293,6 +293,7 @@ pub fn per_list() -> bool {
     STATE.read().unwrap().per_list
 }
 
+#[allow(dead_code)]
 pub fn set_per_list(on: bool) {
     STATE.write().unwrap().per_list = on;
 }
@@ -330,6 +331,7 @@ pub fn opus_only() -> bool {
     STATE.read().unwrap().opus_only
 }
 
+#[allow(dead_code)]
 pub fn set_opus_only(on: bool) {
     STATE.write().unwrap().opus_only = on;
 }

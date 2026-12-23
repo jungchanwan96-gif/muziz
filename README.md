@@ -1,6 +1,6 @@
 # Muziz
 
-**Muziz** là ứng dụng nghe nhạc native siêu mượt cho **macOS** và **Linux** viết bằng Rust, với giao diện Liquid Glass, nền động ánh xạ màu ảnh bìa, nâng cấp âm thanh thời gian thực **AI Sound**, **Spatial Audio**, lời bài hát đồng bộ từng âm tiết và linh vật tương tác **Mochi**.
+**Muziz** là ứng dụng nghe nhạc native siêu mượt dành riêng cho **macOS** (Apple Silicon & Intel) viết bằng Rust, với giao diện Liquid Glass, nền động ánh xạ màu ảnh bìa, máy phát đĩa than tương tác, **Chill Night**, nâng cấp âm thanh thời gian thực **AI Sound**, **Spatial Audio**, lời bài hát đồng bộ từng âm tiết và linh vật tương tác **Mochi**.
 
 [![Latest Release](https://img.shields.io/github/v/release/jungchanwan96-gif/muziz?label=Download%20Muziz&style=for-the-badge)](https://github.com/jungchanwan96-gif/muziz/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg?style=for-the-badge)](LICENSE)
@@ -35,31 +35,6 @@
 
 ---
 
-## Tải xuống & Cài đặt (Linux `x86_64`)
-
-Chọn 1 trong các gói cài đặt phù hợp với bản phân phối Linux của bạn tại [**Releases mới nhất**](https://github.com/jungchanwan96-gif/muziz/releases/latest):
-
-- **AppImage (chạy ngay trên hầu hết mọi distro, tự động cập nhật)**:
-  ```bash
-  chmod +x Muziz-<version>-linux-x86_64.AppImage
-  ./Muziz-<version>-linux-x86_64.AppImage
-  ```
-- **Ubuntu / Debian / Mint / Pop!_OS (`.deb`)**:
-  ```bash
-  sudo apt install ./muziz_<version>_amd64.deb
-  ```
-- **Fedora / openSUSE (`.rpm`)**:
-  ```bash
-  sudo dnf install ./muziz-<version>-1.x86_64.rpm
-  ```
-- **Cài nhanh qua script (tự động cài thư viện cần thiết & tự động cập nhật)**:
-  ```bash
-  curl -fsSL https://raw.githubusercontent.com/jungchanwan96-gif/muziz/main/linux/install.sh | sh
-  ```
-- **Portable (`.tar.gz`)**: giải nén `Muziz-portable-<version>-linux-x86_64.tar.gz` và chạy `./muziz` (lưu toàn bộ dữ liệu ngay trong thư mục `data` bên cạnh).
-
----
-
 ## Cập nhật lên phiên bản mới
 
 Muziz tự động kiểm tra bản cập nhật mới mỗi khi khởi động, hoặc bạn có thể kiểm tra thủ công tại **Cài đặt › Giới thiệu › Kiểm tra cập nhật**. Khi tải xong, chỉ cần bấm **Khởi động lại để cập nhật** — ứng dụng sẽ tự thay thế bản mới mà giữ nguyên toàn bộ cài đặt, tài khoản và thư viện của bạn.
@@ -68,13 +43,13 @@ Muziz tự động kiểm tra bản cập nhật mới mỗi khi khởi động,
 
 ## Phát hành bản mới (dành cho nhà phát triển)
 
-Mỗi bản phát hành mới cần tăng số phiên bản theo chuẩn SemVer (`v1.0.0` → `v1.0.1` cho bản vá lỗi, `v1.1.0` cho tính năng mới, `v2.0.0` cho thay đổi lớn) để người dùng đang dùng bản cũ tự động nhận cập nhật.
+Mỗi bản phát hành mới tăng tuần tự phiên bản (`v1.1.9` → `v1.2.0` → `v1.2.1`...) để người dùng đang dùng bản cũ tự động nhận cập nhật.
 
-Chỉ cần tăng `version` trong `Cargo.toml`, commit và đẩy tag mới — GitHub Actions sẽ tự động build cho cả **macOS (Apple Silicon & Intel)** và **Linux (AppImage, `.deb`, `.rpm`, `.tar.gz`)** rồi xuất bản lên GitHub Releases:
+Chỉ cần tăng `version` trong `Cargo.toml`, commit và đẩy tag mới — GitHub Actions sẽ tự động build cho **macOS (Apple Silicon & Intel)** rồi xuất bản lên GitHub Releases:
 
 ```bash
-git tag v1.0.1
-git push origin main v1.0.1
+git tag v1.2.0
+git push origin main v1.2.0
 ```
 
 ---
