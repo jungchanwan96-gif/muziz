@@ -192,6 +192,16 @@ fn hls_segments(media: &str) -> (Vec<(f64, String)>, f64) {
     (out, at)
 }
 
+/// One H.264 variant inside an HLS master manifest, used for initial selection and Auto ABR.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HlsVariant {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bandwidth: u64,
+    pub url: String,
+}
+
 /// A video's H.264 stream: HLS MPEG-TS segments (`Hls`) or fragmented MP4 (`Mp4`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct VideoStream {
@@ -205,6 +215,12 @@ pub enum VideoSource {
     Hls {
         /// Each segment's playlist start time (s) and URL.
         segments: Vec<(f64, String)>,
+        /// Available H.264 variants sorted ascending by resolution for Auto ABR switching.
+        variants: Vec<HlsVariant>,
+        /// Index into `variants` matching `segments`.
+        active_variant: usize,
+        /// True when the listener chose `"Auto"` (`max_height == 0`).
+        auto: bool,
     },
     Mp4 {
         url: String,
@@ -215,15 +231,56 @@ pub enum VideoSource {
     },
 }
 
-/// The best of `formats` at most `max_height` tall. Of two as tall, the lower frame rate:
-/// a 60 fps video takes twice the decoding, which 720p already can't keep up with.
+/// Hardware Media Engine (macOS VideoToolbox) decodes 60 fps effortlessly; CPU OpenH264 prefers <= 30 fps.
+#[inline]
+fn prefer_high_fps() -> bool {
+    cfg!(target_os = "macos")
+}
+
+/// Maps measured session bandwidth (bits/s) to a smooth initial MP4 resolution cap for `"Auto"`.
+/// Cold start (`0` bps) begins at 720p so playback starts fast without stalling.
+pub(crate) fn auto_target_height(bw_bps: u64) -> u64 {
+    match bw_bps {
+        0 => 720,
+        b if b >= 5_500_000 => 1080,
+        b if b >= 2_200_000 => 720,
+        b if b >= 1_000_000 => 480,
+        _ => 360,
+    }
+}
+
+/// Picks the initial HLS variant index when `"Auto"` (`max_height == 0`) is selected.
+pub(crate) fn auto_initial_variant(variants: &[HlsVariant], bw_bps: u64) -> Option<usize> {
+    if variants.is_empty() {
+        return None;
+    }
+    if bw_bps == 0 {
+        // Cold start: pick tallest variant <= 720p for fast first-frame startup, then ABR upgrades.
+        return variants.iter().rposition(|v| v.height <= 720).or(Some(0));
+    }
+    // Measured throughput: pick tallest variant <= 1080p that fits with 25% safety headroom.
+    variants
+        .iter()
+        .rposition(|v| v.height <= 1080 && (v.bandwidth == 0 || v.bandwidth.saturating_mul(5) / 4 <= bw_bps))
+        .or(Some(0))
+}
+
+/// The best of `formats` at most `max_height` tall (`0` = Auto adaptive target).
+/// On macOS VideoToolbox hardware decoding, prefers smooth 60 fps streams; elsewhere prefers <= 30 fps.
 fn pick_video(formats: &[Value], max_height: u64) -> Option<VideoStream> {
+    let cap = if max_height == 0 { auto_target_height(crate::video::estimated_bandwidth_bps()) } else { max_height };
     let range = |v: &Value| Some((v["start"].as_str()?.parse().ok()?, v["end"].as_str()?.parse().ok()?));
+    let high_fps = prefer_high_fps();
     formats
         .iter()
         .filter(|f| f["mimeType"].as_str().is_some_and(|m| m.starts_with("video/mp4") && m.contains("avc1")))
-        .filter(|f| f["height"].as_u64().is_some_and(|h| h <= max_height))
-        .max_by_key(|f| (f["height"].as_u64(), std::cmp::Reverse(f["fps"].as_u64())))
+        .filter(|f| f["height"].as_u64().is_some_and(|h| h > 0 && h <= cap))
+        .max_by_key(|f| {
+            let h = f["height"].as_u64().unwrap_or(0);
+            let fps = f["fps"].as_u64().unwrap_or(30).min(60);
+            let fps_rank = if high_fps { fps } else { u64::MAX - fps };
+            (h, fps_rank)
+        })
         .and_then(|f| {
             let (_, init_end) = range(&f["initRange"])?;
             Some(VideoStream {
@@ -258,56 +315,74 @@ fn hls_attr<'a>(attrs: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-#[derive(Debug, PartialEq)]
-struct HlsVideoVariant {
-    width: u32,
-    height: u32,
-    url: String,
-}
-
-/// Picks the tallest H.264 (`avc1`) variant within `max_height` from an HLS master manifest,
-/// preferring <= 30 fps just like `pick_video`.
-fn pick_hls_video(master_base: Option<&reqwest::Url>, master: &str, max_height: u64) -> Option<HlsVideoVariant> {
+/// Parses all H.264 (`avc1`) variants up to 1080p from an HLS master manifest, picking the best
+/// variant per resolution height (preferring 60 fps on macOS VideoToolbox) and sorting ascending
+/// by height so ABR can step smoothly between quality tiers.
+fn parse_hls_variants(master_base: Option<&reqwest::Url>, master: &str) -> Vec<HlsVariant> {
+    let high_fps = prefer_high_fps();
+    let mut per_height: std::collections::BTreeMap<u32, ((u64, bool, u64), HlsVariant)> = std::collections::BTreeMap::new();
     let mut lines = master.lines().map(str::trim);
-    let mut best: Option<((u64, std::cmp::Reverse<u64>, bool, u64), HlsVideoVariant)> = None;
     while let Some(line) = lines.next() {
         let Some(attrs) = line.strip_prefix("#EXT-X-STREAM-INF:") else { continue };
-        let uri = lines.find(|l| !l.is_empty() && !l.starts_with('#'))?;
-        let codecs = hls_attr(attrs, "CODECS")?;
+        let Some(uri) = lines.find(|l| !l.is_empty() && !l.starts_with('#')) else { break };
+        let Some(codecs) = hls_attr(attrs, "CODECS") else { continue };
         if !codecs.split(',').any(|c| c.trim().starts_with("avc1.")) {
             continue;
         }
-        let res = hls_attr(attrs, "RESOLUTION")?;
-        let (w_str, h_str) = res.split_once('x')?;
-        let (width, height): (u64, u64) = (w_str.parse().ok()?, h_str.parse().ok()?);
-        if height == 0 || height > max_height {
+        let Some(res) = hls_attr(attrs, "RESOLUTION") else { continue };
+        let Some((w_str, h_str)) = res.split_once('x') else { continue };
+        let (Ok(width), Ok(height)) = (w_str.parse::<u32>(), h_str.parse::<u32>()) else { continue };
+        if height == 0 || height > 1080 {
             continue;
         }
-        let fps = hls_attr(attrs, "FRAME-RATE").and_then(|v| v.parse::<f64>().ok()).map_or(30, |f| f.round() as u64);
+        let fps = hls_attr(attrs, "FRAME-RATE").and_then(|v| v.parse::<f64>().ok()).map_or(30, |f| f.round() as u32).clamp(1, 60);
         let bw = hls_attr(attrs, "BANDWIDTH").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let aac_lc = hls_attr(attrs, "AUDIO") == Some("234");
         let url = match master_base.and_then(|b| b.join(uri).ok()) {
             Some(resolved) => resolved.into(),
             None => uri.to_owned(),
         };
-        let key = (height, std::cmp::Reverse(fps), aac_lc, bw);
-        if best.as_ref().is_none_or(|(k, _)| key > *k) {
-            best = Some((key, HlsVideoVariant { width: width as u32, height: height as u32, url }));
+        let fps_rank = if high_fps { fps as u64 } else { u64::MAX - fps as u64 };
+        let key = (fps_rank, aac_lc, bw);
+        if per_height.get(&height).is_none_or(|(k, _)| key > *k) {
+            per_height.insert(height, (key, HlsVariant { width, height, fps, bandwidth: bw, url }));
         }
     }
-    best.map(|(_, v)| v)
+    per_height.into_values().map(|(_, v)| v).collect()
+}
+
+/// Picks the best H.264 (`avc1`) variant within `max_height` (`0` = Auto) from an HLS master manifest.
+fn pick_hls_video(master_base: Option<&reqwest::Url>, master: &str, max_height: u64) -> Option<(Vec<HlsVariant>, usize)> {
+    let variants = parse_hls_variants(master_base, master);
+    let idx = if max_height == 0 {
+        auto_initial_variant(&variants, crate::video::estimated_bandwidth_bps())?
+    } else {
+        variants.iter().rposition(|v| v.height as u64 <= max_height)?
+    };
+    Some((variants, idx))
 }
 
 async fn hls_video(http: &reqwest::Client, master_url: &str, max_height: u64) -> anyhow::Result<VideoStream> {
     let master_resp = http.get(master_url).header("User-Agent", UA).timeout(std::time::Duration::from_secs(8)).send().await?.error_for_status()?;
     let master_base = master_resp.url().clone();
     let master = master_resp.text().await?;
-    let variant = pick_hls_video(Some(&master_base), &master, max_height).ok_or_else(|| anyhow::anyhow!("no H.264 stream within {max_height}p in HLS manifest"))?;
+    let (variants, active_variant) = pick_hls_video(Some(&master_base), &master, max_height)
+        .ok_or_else(|| anyhow::anyhow!("no H.264 stream within {max_height}p in HLS manifest"))?;
+    let variant = &variants[active_variant];
     let media_resp = http.get(&variant.url).header("User-Agent", UA).timeout(std::time::Duration::from_secs(8)).send().await?.error_for_status()?;
     let media_base = media_resp.url().clone();
     let media = media_resp.text().await?;
     let playlist = crate::hls::media_playlist(&media_base, &media)?;
-    Ok(VideoStream { width: variant.width, height: variant.height, source: VideoSource::Hls { segments: playlist.segments } })
+    Ok(VideoStream {
+        width: variant.width,
+        height: variant.height,
+        source: VideoSource::Hls {
+            segments: playlist.segments,
+            variants,
+            active_variant,
+            auto: max_height == 0,
+        },
+    })
 }
 
 pub async fn video_stream(http: &reqwest::Client, video_id: &str, visitor_data: &str, max_height: u64) -> anyhow::Result<VideoStream> {
@@ -393,6 +468,117 @@ async fn player_with(http: &reqwest::Client, video_id: &str, visitor_data: &str,
     Ok(resp)
 }
 
+/// Fetch official manual closed captions (`YouTube TimedText / CC`) for a YouTube video ID
+/// directly from its `player` metadata (`captionTracks` -> `fmt=json3`).
+///
+/// Automatically skips noisy auto-generated ASR tracks (`kind == "asr"`), cleans non-lyric
+/// sound tags (`[Music]`, `♪`), and returns exact video-timeline `Sync::Line` lyrics so MVs
+/// with dialogue, skits, or live performances stay 100% synchronized with the video itself.
+pub async fn timedtext_captions(http: &reqwest::Client, video_id: &str, visitor_data: &str) -> anyhow::Result<Option<crate::lyrics::Lyrics>> {
+    let resp = player(http, video_id, visitor_data).await?;
+    let Some(tracks) = resp["captions"]["playerCaptionsTracklistRenderer"]["captionTracks"].as_array() else {
+        return Ok(None);
+    };
+    let Some(base_url) = pick_caption_track_url(tracks) else {
+        return Ok(None);
+    };
+    let url = if base_url.contains("fmt=") {
+        base_url.to_owned()
+    } else if base_url.contains('?') {
+        format!("{base_url}&fmt=json3")
+    } else {
+        format!("{base_url}?fmt=json3")
+    };
+    let json: Value = http
+        .get(&url)
+        .header("User-Agent", UA)
+        .timeout(std::time::Duration::from_secs(6))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(parse_timedtext_json3(&json))
+}
+
+fn pick_caption_track_url(tracks: &[Value]) -> Option<&str> {
+    // Prefer manual (non-ASR) tracks; prioritize lyrics/original language (vi, en, ko, ja) over others.
+    let mut best: Option<(i32, &str)> = None;
+    for t in tracks {
+        if t["kind"].as_str() == Some("asr") {
+            continue;
+        }
+        let Some(url) = t["baseUrl"].as_str().filter(|u| !u.is_empty()) else { continue };
+        let lang = t["languageCode"].as_str().unwrap_or("");
+        let name = t["name"]["simpleText"].as_str().unwrap_or("").to_lowercase();
+        let mut score = 10;
+        if name.contains("lyric") || name.contains("lời") {
+            score += 40;
+        }
+        if lang.starts_with("vi") {
+            score += 20;
+        } else if lang.starts_with("en") || lang.starts_with("ko") || lang.starts_with("ja") {
+            score += 12;
+        }
+        if best.is_none_or(|(b, _)| score > b) {
+            best = Some((score, url));
+        }
+    }
+    best.map(|(_, u)| u)
+}
+
+pub(crate) fn parse_timedtext_json3(json: &Value) -> Option<crate::lyrics::Lyrics> {
+    let events = json["events"].as_array()?;
+    let mut lines: Vec<crate::lyrics::Line> = Vec::new();
+    for ev in events {
+        let Some(start_ms) = ev["tStartMs"].as_i64() else { continue };
+        let dur_ms = ev["dDurationMs"].as_i64().unwrap_or(2800).clamp(400, 15_000);
+        let Some(segs) = ev["segs"].as_array() else { continue };
+        let raw: String = segs.iter().filter_map(|s| s["utf8"].as_str()).collect();
+        let cleaned = raw
+            .replace('\n', " ")
+            .replace('♪', "")
+            .replace('♫', "")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let trimmed = cleaned.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Skip pure stage-direction cues like "[Music]", "(Applause)", "[Âm nhạc]".
+        let lower = trimmed.to_lowercase();
+        if (lower.starts_with('[') && lower.ends_with(']')) || (lower.starts_with('(') && lower.ends_with(')')) {
+            continue;
+        }
+        // Avoid duplicate consecutive cues at nearly the same timestamp.
+        if let Some(prev) = lines.last_mut()
+            && prev.text == trimmed
+            && (start_ms as i32 - prev.start).abs() < 400
+        {
+            continue;
+        }
+        lines.push(crate::lyrics::Line {
+            start: start_ms as i32,
+            dur: dur_ms as i32,
+            text: trimmed.to_owned(),
+            ..Default::default()
+        });
+    }
+    // Require at least 6 real timed lyric lines so short title cards don't masquerade as lyrics.
+    if lines.len() < 6 {
+        return None;
+    }
+    // Clamp overlapping durations to the next line's start for clean line-by-line highlights.
+    for i in 0..lines.len().saturating_sub(1) {
+        let next_start = lines[i + 1].start;
+        if next_start > lines[i].start {
+            lines[i].dur = lines[i].dur.min(next_start - lines[i].start).max(300);
+        }
+    }
+    crate::lyrics::Lyrics::new(crate::lyrics::Provider::YoutubeCaptions, lines, None, Vec::new())
+}
+
 /// The player's `playabilityStatus` when it won't play the video: `status` is
 /// LOGIN_REQUIRED, UNPLAYABLE, ERROR and so on, `reason` the words it gives.
 #[derive(Debug)]
@@ -412,6 +598,28 @@ impl std::error::Error for Refused {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timedtext_json3_parses_manual_lyrics_and_filters_stage_cues() {
+        let json = json!({
+            "events": [
+                { "tStartMs": 1000, "dDurationMs": 2000, "segs": [{ "utf8": "[Music]" }] },
+                { "tStartMs": 14000, "dDurationMs": 3000, "segs": [{ "utf8": "♪ Em là ai từ đâu bước đến" }] },
+                { "tStartMs": 17500, "dDurationMs": 3000, "segs": [{ "utf8": "nơi đây dịu dàng chân phương" }] },
+                { "tStartMs": 21000, "dDurationMs": 3000, "segs": [{ "utf8": "Em là ai tựa như ánh nắng" }] },
+                { "tStartMs": 24500, "dDurationMs": 3000, "segs": [{ "utf8": "ban mai ngọt ngào trong sương" }] },
+                { "tStartMs": 28000, "dDurationMs": 3000, "segs": [{ "utf8": "Ngắm em thật lâu" }] },
+                { "tStartMs": 31000, "dDurationMs": 3000, "segs": [{ "utf8": "con tim anh yếu mềm" }] }
+            ]
+        });
+        let lyr = parse_timedtext_json3(&json).expect("should parse 6 lyric lines");
+        assert_eq!(lyr.provider, crate::lyrics::Provider::YoutubeCaptions);
+        assert_eq!(lyr.sync, crate::lyrics::Sync::Line);
+        assert_eq!(lyr.lines.len(), 6);
+        assert_eq!(lyr.lines[0].start, 14_000);
+        assert_eq!(lyr.lines[0].text, "Em là ai từ đâu bước đến");
+        assert!(lyr.provider.is_video_native());
+    }
 
     #[test]
     fn hls_audio_rendition_and_segments() {
@@ -441,19 +649,20 @@ mod tests {
         assert_eq!(pick_video(&formats, 480).unwrap().source, VideoSource::Mp4 { url: "u135".into(), init_end: 740, index: (741, 2000) });
         assert_eq!(pick_video(&formats, 100), None);
         assert_eq!(pick_video(&formats[3..], 1080), None);
-        // The 30 fps one of the same height, whichever comes first.
+        // Frame-rate selection: macOS VideoToolbox hardware prefers smooth 60 fps; CPU fallback prefers 30 fps.
         let at = |itag: u64, fps: u64| {
             let mut f = format(itag, "video/mp4; codecs=\"avc1.4D401F\"", 720);
             f["fps"] = json!(fps);
             f
         };
-        let u136 = VideoSource::Mp4 { url: "u136".into(), init_end: 740, index: (741, 2000) };
-        assert_eq!(pick_video(&[at(298, 60), at(136, 30)], 720).unwrap().source, u136);
-        assert_eq!(pick_video(&[at(136, 30), at(298, 60)], 720).unwrap().source, u136);
+        let expected_itag = if prefer_high_fps() { "u298" } else { "u136" };
+        let expected = VideoSource::Mp4 { url: expected_itag.into(), init_end: 740, index: (741, 2000) };
+        assert_eq!(pick_video(&[at(298, 60), at(136, 30)], 720).unwrap().source, expected);
+        assert_eq!(pick_video(&[at(136, 30), at(298, 60)], 720).unwrap().source, expected);
     }
 
     #[test]
-    fn hls_video_picks_tallest_h264_and_prefers_30fps() {
+    fn hls_video_picks_tallest_h264_and_supports_auto_abr() {
         let master = "#EXTM3U\n\
             #EXT-X-STREAM-INF:BANDWIDTH=357555,CODECS=\"avc1.4D401F,mp4a.40.2\",RESOLUTION=1280x720,FRAME-RATE=30,AUDIO=\"234\"\n\
             https://v/720-30.m3u8\n\
@@ -463,11 +672,19 @@ mod tests {
             https://v/1080.m3u8\n\
             #EXT-X-STREAM-INF:BANDWIDTH=9684700,CODECS=\"vp09.00.50.08,mp4a.40.2\",RESOLUTION=3840x2160,FRAME-RATE=30,AUDIO=\"234\"\n\
             https://v/2160-vp9.m3u8\n";
-        let v1080 = pick_hls_video(None, master, 1080).unwrap();
+        let (vars1080, i1080) = pick_hls_video(None, master, 1080).unwrap();
+        let v1080 = &vars1080[i1080];
         assert_eq!((v1080.width, v1080.height, v1080.url.as_str()), (1920, 1080, "https://v/1080.m3u8"));
-        let v720 = pick_hls_video(None, master, 720).unwrap();
-        assert_eq!((v720.width, v720.height, v720.url.as_str()), (1280, 720, "https://v/720-30.m3u8"));
+        assert_eq!(vars1080.len(), 2); // 720p + 1080p H.264 tiers
+        let (vars720, i720) = pick_hls_video(None, master, 720).unwrap();
+        let v720 = &vars720[i720];
+        let expected_720 = if prefer_high_fps() { "https://v/720-60.m3u8" } else { "https://v/720-30.m3u8" };
+        assert_eq!((v720.width, v720.height, v720.url.as_str()), (1280, 720, expected_720));
         assert!(pick_hls_video(None, master, 240).is_none());
+        // Auto initial selection adapts to measured throughput.
+        assert_eq!(auto_initial_variant(&vars1080, 0), Some(0)); // cold start -> 720p
+        assert_eq!(auto_initial_variant(&vars1080, 2_000_000), Some(1)); // fast -> 1080p
+        assert_eq!(auto_initial_variant(&vars1080, 700_000), Some(0)); // slow -> 720p
     }
 
     #[test]

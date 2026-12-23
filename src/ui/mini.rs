@@ -1730,6 +1730,10 @@ impl Mini {
         if !pill_now() {
             titlebar::set_mini(to_mini);
         }
+        // Always clear any prior pill window shape / mouse-passthrough mask on mode switches so
+        // Video PiP or Full Window can never inherit `ignoresMouseEvents(true)` from the Pill.
+        self.shape = None;
+        crate::fullscreen::set_window_shape(None);
         if pill_now() {
             ctx.send_viewport_cmd(ViewportCommand::Decorations(!to_mini && !titlebar::custom()));
             // Hidden first: the frame comes back at once, the size a frame or two later.
@@ -1737,8 +1741,9 @@ impl Mini {
                 self.cloaked = true;
                 crate::fullscreen::set_cloaked(true);
             }
-            self.shape = None;
-            crate::fullscreen::set_window_shape(None);
+        } else if pill_active() {
+            // Ensure standard decorated frame is restored when switching from Pill to Video PiP / Full.
+            ctx.send_viewport_cmd(ViewportCommand::Decorations(!titlebar::custom()));
         }
         if to_mini {
             self.full = now_place.map(|p| (self.full_place(p, full_frame), self.was_maximized));
@@ -2310,8 +2315,18 @@ fn pill_row(app: &mut App, ui: &mut Ui, rect: Rect, reveal: f32, toast: Option<S
     let art_radius = art.width() * 0.5;
     let grad = poster_gradient(app);
     paint_rounded_progress(ui.painter(), art.expand(3.0), art_radius + 3.0, frac, grad);
+    // Spin the Mini Pill circular poster smoothly while playing (relaxed vinyl RPM, pausing cleanly).
+    let spin_k = theme::anim_bool(&ctx, "pill-art-spin-k", app.playing() && track.is_some() && !app.buffering && !theme::anim_off(), 0.32);
+    if !in_card && spin_k > 0.005 {
+        let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.05);
+        app.mini.vinyl_angle = (app.mini.vinyl_angle + dt * 0.38 * spin_k) % std::f32::consts::TAU;
+        super::pace::repaint_smooth(&ctx);
+    }
     match &track {
-        Some(t) => super::paint_player_cover(app, ui, art, &t.thumbs, art_radius, 0.88, now),
+        Some(t) => {
+            let px = (art.width() * ctx.pixels_per_point()).round().max(88.0) as u32;
+            widgets::paint_disc(ui, c, art_radius, &t.thumbs, app.mini.vinyl_angle, Color32::WHITE.gamma_multiply(ui.opacity()), px);
+        }
         None => {
             ui.painter().rect_filled(art, art_radius, theme::glass_panel(0.08));
             icon_at(ui, c, icon::MUSIC, 19.0, sub_ink());
@@ -4886,13 +4901,16 @@ pub(super) fn apple_pill_style() -> &'static crate::preset::LyricStyle {
 /// at the top right, and a seek line. Drag to move, double-click for the full window.
 pub fn video_pip(app: &mut App, ui: &mut Ui, now: f64) {
     let ctx = ui.ctx().clone();
+    // Defensively clear any leftover pill shape / macOS mouse-passthrough mask so Video PiP
+    // is always 100% interactive and never freezes against clicks or hover.
+    if app.mini.shape.is_some() {
+        app.mini.shape = None;
+        crate::fullscreen::set_window_shape(None);
+    }
     if !ctx.egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Z) && !i.modifiers.any()) {
         super::nowplaying::toggle_video_fill(app);
     }
     let r = ctx.content_rect();
-    if titlebar::drag_mini(ui, r, "pip").double_clicked() {
-        app.actions.push(Action::Mini(false));
-    }
     ui.painter().rect_filled(r, 0.0, Color32::BLACK);
     let track = app.current().cloned();
     let video = app.shown_video().cloned();
@@ -4919,70 +4937,94 @@ pub fn video_pip(app: &mut App, ui: &mut Ui, now: f64) {
         (None, None, None) => icon_at(ui, r.center(), icon::MUSIC, 32.0, theme::text_faint()),
     }
 
-    // The controls, while pointed at (or one has the keyboard).
-    let keys = ["prev", "play", "next", "pin", "full", "fullscreen", "close"];
+    // Pre-compute interactive button/seek hit zones so background dragging never steals clicks
+    // from transport controls, top-right corner buttons, or the bottom seek line.
+    let c = r.center();
+    let gap = (r.width() * 0.16).clamp(48.0, 84.0);
+    let seek_hit = Rect::from_min_max(pos2(r.left(), r.bottom() - 14.0), r.max);
+    let corner_count = if own_close_button() { 3.0 } else { 2.0 };
+    let corner_band = Rect::from_min_max(
+        pos2(r.right() - 22.0 - corner_count * 36.0, r.top()),
+        pos2(r.right(), r.top() + 42.0),
+    );
+    let transport_rects = [
+        Rect::from_center_size(c - vec2(gap, 0.0), Vec2::splat(44.0)),
+        Rect::from_center_size(c, Vec2::splat(56.0)),
+        Rect::from_center_size(c + vec2(gap, 0.0), Vec2::splat(44.0)),
+    ];
+    let press_or_hover = ctx.input(|i| i.pointer.press_origin().or_else(|| i.pointer.hover_pos()));
+    let ptr_on_control = press_or_hover.is_some_and(|p| {
+        seek_hit.contains(p) || corner_band.contains(p) || transport_rects.iter().any(|b| b.contains(p))
+    });
+    if ptr_on_control {
+        titlebar::block_mini_drag(&ctx);
+    } else if titlebar::drag_mini(ui, r, "pip").double_clicked() {
+        app.actions.push(Action::Mini(false));
+    }
+
+    // The controls, while pointed at (including inactive macOS floating hover) or keyboard-focused.
+    let keys = ["prev", "play", "next", "pin", "full", "close"];
     let btn_id = |key: &str| egui::Id::unique(("pip-btn", key));
     let focused = ctx.memory(|m| m.focused()).is_some_and(|f| keys.iter().any(|k| btn_id(k) == f));
-    let over = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| r.contains(p));
-    let reveal = theme::anim_bool(&ctx, "pip-controls", over || focused, 0.15);
-    if reveal <= 0.0 {
+    let over = ctx.input(|i| i.pointer.hover_pos()).is_some_and(|p| r.contains(p))
+        || crate::fullscreen::cursor_inside_window()
+        || app.seek_drag.is_some();
+    let reveal = theme::anim_bool(&ctx, "pip-controls", over || focused, 0.14);
+    if over && reveal < 0.99 {
+        super::pace::repaint_smooth(&ctx);
+    }
+    if reveal <= 0.0 && !over {
         return;
     }
-    ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha((110.0 * reveal) as u8));
+    let vis = reveal.max(if over { 0.08 } else { 0.0 });
+    ui.painter().rect_filled(r, 0.0, Color32::from_black_alpha((110.0 * vis) as u8));
     let enabled = track.is_some();
     let btn = |ui: &mut Ui, c: Pos2, side: f32, key: &str, name: &str| -> egui::Response {
         let b = Rect::from_center_size(c, Vec2::splat(side));
         let resp = named(ui.interact(b, btn_id(key), Sense::click()), name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
-        if resp.is_pointer_button_down_on() {
+        if resp.is_pointer_button_down_on() || resp.hovered() {
             titlebar::block_mini_drag(ui.ctx());
         }
         let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
         if h > 0.0 {
-            ui.painter().circle_filled(c, side / 2.0, Color32::WHITE.gamma_multiply(0.16 * h * reveal));
+            ui.painter().circle_filled(c, side / 2.0, Color32::WHITE.gamma_multiply(0.16 * h * vis));
         }
         if resp.has_focus() {
             ui.painter().circle_stroke(c, side / 2.0 - 1.0, egui::Stroke::new(1.5, Color32::WHITE));
         }
         resp
     };
-    // Not while still fading in: a quick click there was meant for the window.
-    let live = |resp: &egui::Response| resp.clicked() && (reveal > 0.5 || resp.has_focus());
-    let white = Color32::WHITE.gamma_multiply(reveal);
+    let white = Color32::WHITE.gamma_multiply(vis);
 
     // Previous, play, next, in the middle.
-    let c = r.center();
-    let gap = (r.width() * 0.16).clamp(48.0, 84.0);
     let prev = btn(ui, c - vec2(gap, 0.0), 44.0, "prev", crate::tr!("ui-previous"));
     icon_at(ui, c - vec2(gap, 0.0), icon::SKIP_BACK, 22.0, white);
-    if live(&prev) && enabled {
+    if prev.clicked() && enabled {
         app.prev();
     }
     let next = btn(ui, c + vec2(gap, 0.0), 44.0, "next", crate::tr!("ui-next"));
     icon_at(ui, c + vec2(gap, 0.0), icon::SKIP_FORWARD, 22.0, white);
-    if live(&next) && enabled {
+    if next.clicked() && enabled {
         app.next();
     }
     let play = btn(ui, c, 56.0, "play", if app.playing() { crate::tr!("ui-pause") } else { crate::tr!("ui-play") });
     let ph = theme::anim_bool(&ctx, play.id.with("h"), play.hovered(), 0.15);
-    widgets::paint_liquid_glass_circle(ui.painter(), c, 26.0, ph, reveal, app.accent_color());
-    play_glyph(app, ui, c, 1.3, Color32::WHITE.gamma_multiply(reveal), now);
-    if live(&play) && enabled {
+    widgets::paint_liquid_glass_circle(ui.painter(), c, 26.0, ph, vis, app.accent_color());
+    play_glyph(app, ui, c, 1.3, Color32::WHITE.gamma_multiply(vis), now);
+    if play.clicked() && enabled {
         app.toggle();
     }
 
-    // Top right: close (with no system frame to have one), the full window, pin.
+    // Top right: close (with no system frame to have one), expand back to full window, pin.
     let mut x = r.right() - 22.0;
     let mut corner = |ui: &mut Ui, glyph: char, key: &str, name: &str| -> bool {
         let resp = btn(ui, pos2(x, r.top() + 22.0), 32.0, key, name);
         icon_at(ui, pos2(x, r.top() + 22.0), glyph, 16.0, white);
         x -= 36.0;
-        live(&resp)
+        resp.clicked()
     };
     if own_close_button() && corner(ui, icon::X, "close", crate::tr!("ui-close")) {
         close_window(app, &ctx);
-    }
-    if corner(ui, icon::EXPAND, "fullscreen", crate::tr!("player-full-window")) {
-        app.actions.push(Action::VideoFullscreen);
     }
     if corner(ui, icon::MAXIMIZE_2, "full", crate::tr!("player-full-window")) {
         app.actions.push(Action::Mini(false));
@@ -4993,7 +5035,7 @@ pub fn video_pip(app: &mut App, ui: &mut Ui, now: f64) {
     }
 
     let mut faded = ui.new_child(egui::UiBuilder::new().max_rect(r));
-    faded.multiply_opacity(reveal);
+    faded.multiply_opacity(vis);
     seek_line(app, &mut faded, r, track.as_ref());
 }
 

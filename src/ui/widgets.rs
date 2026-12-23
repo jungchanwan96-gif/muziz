@@ -1271,7 +1271,7 @@ pub fn paint_cover(ui: &Ui, rect: Rect, thumbs: &[Thumb], radius: f32, zoom: f32
 /// texture dimensions (`tex_size`) to `dest_size`, trimming YouTube 4:3 `ytimg.com`
 /// letterbox bars first so thumbnails never stretch, squash, or show black bars.
 pub(super) fn cover_fit_uv(tex_size: Vec2, dest_size: Vec2, url: &str, zoom: f32) -> Rect {
-    if tex_size.x <= 1.0 || tex_size.y <= 1.0 || dest_size.x <= 1.0 || dest_size.y <= 1.0 {
+    if tex_size.x <= 0.0 || tex_size.y <= 0.0 || dest_size.x <= 0.0 || dest_size.y <= 0.0 {
         return Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     }
     let tex_ratio = tex_size.x / tex_size.y;
@@ -1304,7 +1304,7 @@ pub(super) fn cover_fit_uv(tex_size: Vec2, dest_size: Vec2, url: &str, zoom: f32
 /// 16:9 or 4:3 thumbnail) or leave YouTube letterbox bars, replace it with an exact cover crop
 /// while preserving any caller zoom.
 pub(super) fn reconcile_cover_uv(uv: Rect, tex_size: Vec2, dest_size: Vec2, url: &str) -> Rect {
-    if tex_size.x <= 1.0 || tex_size.y <= 1.0 || dest_size.x <= 1.0 || dest_size.y <= 1.0 {
+    if tex_size.x <= 0.0 || tex_size.y <= 0.0 || dest_size.x <= 0.0 || dest_size.y <= 0.0 {
         return uv;
     }
     let tex_ratio = tex_size.x / tex_size.y;
@@ -1325,11 +1325,18 @@ pub(super) fn reconcile_cover_uv(uv: Rect, tex_size: Vec2, dest_size: Vec2, url:
 pub(super) fn cover_texture(ui: &Ui, thumbs: &[Thumb], px: u32) -> Option<(egui::TextureId, Rect)> {
     let px = fetch_px(px);
     let t = pick_thumb(thumbs, px.min(544))?;
+    let slot = Vec2::splat(px as f32);
+    if px > t.height
+        && let Some(big) = crate::model::ytimg_max(&t.url)
+        && let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(big.as_str()).load_for_size(ui.ctx(), slot)
+    {
+        return Some((texture.id, cover_fit_uv(texture.size, slot, &big, 1.0)));
+    }
     let url = steady_url(ui.ctx(), &t.url, px);
-    let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url.as_str()).load_for_size(ui.ctx(), Vec2::splat(px as f32)) else {
+    let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url.as_str()).load_for_size(ui.ctx(), slot) else {
         return None;
     };
-    Some((texture.id, cover_fit_uv(texture.size, Vec2::splat(1.0), &url, 1.0)))
+    Some((texture.id, cover_fit_uv(texture.size, slot, &url, 1.0)))
 }
 
 /// The album cover tilted toward `tilt`, with `radius` corners. The flat cover is cut into
@@ -2440,12 +2447,20 @@ pub fn paint_disc(ui: &Ui, center: Pos2, r: f32, thumbs: &[Thumb], angle: f32, t
     ui.painter().circle_filled(center, r, theme::glass_panel(0.07));
     let px = fetch_px(px);
     let Some(t) = pick_thumb(thumbs, px.min(544)) else { return };
-    let url = steady_url(ui.ctx(), &t.url, px);
-    // While it loads, the loader wakes the UI once it's ready.
-    let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url.as_str()).load_for_size(ui.ctx(), Vec2::splat(r * 2.0)) else { return };
-    let uv = cover_fit_uv(texture.size, Vec2::splat(1.0), &url, 1.0);
+    let slot = Vec2::splat((r * 2.0).max(1.0));
+    let (tex_id, uv) = if px > t.height
+        && let Some(big) = crate::model::ytimg_max(&t.url)
+        && let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(big.as_str()).load_for_size(ui.ctx(), slot)
+    {
+        (texture.id, cover_fit_uv(texture.size, slot, &big, 1.0))
+    } else {
+        let url = steady_url(ui.ctx(), &t.url, px);
+        // While it loads, the loader wakes the UI once it's ready.
+        let Ok(egui::load::TexturePoll::Ready { texture }) = egui::Image::new(url.as_str()).load_for_size(ui.ctx(), slot) else { return };
+        (texture.id, cover_fit_uv(texture.size, slot, &url, 1.0))
+    };
     let (uc, uh) = (uv.center(), uv.width() / 2.0);
-    let mut mesh = egui::Mesh::with_texture(texture.id);
+    let mut mesh = egui::Mesh::with_texture(tex_id);
     mesh.vertices.push(egui::epaint::Vertex { pos: center, uv: uc, color: tint });
     let ppp = ui.ctx().pixels_per_point();
     // Enough sides that a big disc doesn't show them, and an edge that fades over about
@@ -5413,6 +5428,10 @@ mod menu_width_tests {
         let sw = uv_4_3.width() * 480.0;
         let sh = uv_4_3.height() * 360.0;
         assert!((sw - sh).abs() < 1.0, "expected 1:1 crop inside 4:3 ytimg, got {sw}x{sh}");
+
+        // Unit-aspect `Vec2::splat(1.0)` callers (circular discs / vinyls) must STILL crop 16:9 -> 1:1, never squash.
+        let uv_unit = super::cover_fit_uv(vec2(1280.0, 720.0), vec2(1.0, 1.0), "https://i.ytimg.com/vi/abc/maxresdefault.jpg", 1.0);
+        assert!((uv_unit.width() * 1280.0 - uv_unit.height() * 720.0).abs() < 1.0, "expected 1:1 crop for unit dest, got {uv_unit:?}");
 
         // Reconcile detects distorted metadata UV (0..1 on a 16:9 image drawn into 1:1 square) and fixes it.
         let full = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));

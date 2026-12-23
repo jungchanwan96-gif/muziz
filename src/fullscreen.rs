@@ -146,6 +146,15 @@ pub fn tick_unconstrained_drag() -> bool {
     false
 }
 
+/// True when the OS pointer is physically inside the main window's frame — works even while
+/// a pinned Video PiP window floats inactive over another application on macOS.
+pub fn cursor_inside_window() -> bool {
+    #[cfg(target_os = "macos")]
+    return mac::cursor_inside_window();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 /// Cancel any in-progress unconstrained drag (e.g. when leaving Mini / PiP mode).
 pub fn stop_unconstrained_drag() {
     #[cfg(target_os = "macos")]
@@ -1205,6 +1214,19 @@ mod mac {
 
     pub fn dragging_unconstrained() -> bool {
         DRAG_OFFSET.lock().unwrap().is_some()
+    }
+
+    pub fn cursor_inside_window() -> bool {
+        let Some((_, window)) = main_window() else { return false };
+        if !window.isVisible() {
+            return false;
+        }
+        let mouse = NSEvent::mouseLocation();
+        let frame = window.frame();
+        mouse.x >= frame.origin.x
+            && mouse.x <= frame.origin.x + frame.size.width
+            && mouse.y >= frame.origin.y
+            && mouse.y <= frame.origin.y + frame.size.height
     }
 
     /// Toggle `NSWindow::setIgnoresMouseEvents` based on whether the live cursor is inside the

@@ -527,7 +527,45 @@ impl App {
             Resp::Segments { video_id, segments } => {
                 if self.playing_id() == Some(video_id.as_str()) {
                     log::info!("sponsorblock: {} segment(s) for {video_id}", segments.len());
-                    self.segments = Some((video_id, segments));
+                    let has_intro = segments.iter().any(|s| s.non_music && s.start <= 1.5 && s.end > 1.5);
+                    self.segments = Some((video_id.clone(), segments));
+                    // When SponsorBlock lacks intro data on a playing YouTube video, trigger
+                    // background audio cross-correlation to lock studio lyrics onto the MV vocals.
+                    if !has_intro
+                        && self.mv_sync_asked.as_deref() != Some(video_id.as_str())
+                        && let Some(track) = self.playing_track().filter(|t| t.has_video()).cloned()
+                    {
+                        self.mv_sync_asked = Some(video_id.clone());
+                        self.backend.request(Req::SyncMvOffset { video_id, track });
+                    }
+                }
+            }
+            Resp::MvOffset { video_id, offset_ms, confidence } => {
+                if self.playing_id() == Some(video_id.as_str()) {
+                    let secs = offset_ms as f64 / 1000.0;
+                    log::info!("mv-sync: applied {secs:+.2}s auto-offset for {video_id} (conf {confidence:.2})");
+                    self.mv_auto_offset = Some((video_id, secs, confidence));
+                    self.lyric_view.reset();
+                    self.video_lyric_view.reset();
+                }
+            }
+            Resp::PairOffset { mv_id, studio_id, offset_ms, confidence } => {
+                log::info!("mv-pair-sync: applied {offset_ms:+} ms for video {mv_id} / audio {studio_id} (conf {confidence:.2})");
+                if self.pair_offsets.len() >= 256 {
+                    self.pair_offsets.clear();
+                }
+                self.pair_offsets.insert((mv_id.clone(), studio_id.clone()), offset_ms);
+                if let Some(Some(mv)) = self.music_videos.get_mut(&studio_id)
+                    && mv.video.id == mv_id
+                    && mv.offset_ms == 0
+                {
+                    mv.offset_ms = offset_ms;
+                }
+                if self.playing_id() == Some(studio_id.as_str())
+                    && let Some((vid, Some(player))) = &self.video
+                    && *vid == mv_id
+                {
+                    player.set_clock_offset_ms(offset_ms);
                 }
             }
             Resp::LyricsExtras { video_id, source, target, extras } => {

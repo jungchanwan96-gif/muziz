@@ -3742,7 +3742,7 @@ fn settings_videos(app: &mut App, ui: &mut Ui) {
         });
         divider(ui);
         setting_row(ui, tr!("settings-video-quality"), Some(tr!("settings-video-quality-desc")), |ui| {
-            let label = |h: u32| format!("{h}p");
+            let label = |h: u32| super::video_quality_label(h, None);
             let btn = dropdown_button(ui, &label(app.video_quality), 120.0, tr!("settings-video-quality"));
             widgets::menu_popup(&btn).show(|ui| {
                 widgets::menu_body(ui, 120.0);

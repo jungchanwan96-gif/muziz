@@ -1313,6 +1313,8 @@ pub struct Out {
     pub active_h: f32,
     /// Something was copied from a line's right-click menu.
     pub copied: Option<Copied>,
+    /// Line timestamp (ms) selected via right-click "Khớp lời tại câu này" (1-Click Sync).
+    pub sync_here_ms: Option<i32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1321,12 +1323,24 @@ pub enum Copied {
     Lyrics,
 }
 
-/// A lyric line's right-click menu: copy the line, or all the lyrics, as plain text
-/// without times. A translation or romanization under the line isn't copied.
+/// A lyric line's right-click menu: 1-Click Sync ("Khớp lời tại câu này") plus copy line/lyrics.
 pub fn copy_menu(resp: &egui::Response, lyrics: &Lyrics, li: usize) -> Option<Copied> {
+    copy_menu_with_sync(resp, lyrics, li).0
+}
+
+pub fn copy_menu_with_sync(resp: &egui::Response, lyrics: &Lyrics, li: usize) -> (Option<Copied>, Option<i32>) {
     let mut copied = None;
+    let mut sync_here_ms = None;
     super::widgets::context_popup(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
         super::widgets::menu_body(ui, crate::preset::active().app.menu_look.min_px);
+        if lyrics.sync != Sync::None
+            && let Some(raw_line) = lyrics.lines.get(li).filter(|l| !l.instrumental && !l.text.trim().is_empty())
+        {
+            if super::widgets::menu_action(ui, Some(theme::icon::SPARKLES), "Khớp lời tại câu này") {
+                sync_here_ms = Some(raw_line.start);
+            }
+            super::widgets::menu_divider(ui);
+        }
         let line = lyrics.lines.get(li).filter(|l| !l.instrumental).map(crate::lyrics::line_words).filter(|w| !w.is_empty());
         if let Some(line) = line
             && super::widgets::menu_action(ui, Some(theme::icon::COPY), crate::tr!("player-copy-lyric-line"))
@@ -1339,7 +1353,7 @@ pub fn copy_menu(resp: &egui::Response, lyrics: &Lyrics, li: usize) -> Option<Co
             copied = Some(Copied::Lyrics);
         }
     });
-    copied
+    (copied, sync_here_ms)
 }
 
 impl View {
@@ -1663,6 +1677,7 @@ impl View {
         let ppp = ctx.pixels_per_point();
         let mut seek = None;
         let mut copied = None;
+        let mut sync_here_ms = None;
         let mut menu_open = false;
         let first_active = active.first().copied().filter(|_| active_real);
         // The latest line being sung: `active` runs ahead of the song for scrolling.
@@ -2092,7 +2107,9 @@ impl View {
                     seek = Some(f.lyrics.lines[li].start as f64 / 1000.0);
                 }
                 if f.copy_menu {
-                    copied = copy_menu(&resp, f.lyrics, li).or(copied);
+                    let (c, sync_ms) = copy_menu_with_sync(&resp, f.lyrics, li);
+                    copied = c.or(copied);
+                    sync_here_ms = sync_ms.or(sync_here_ms);
                     menu_open |= egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
                 }
                 if resp.hovered() {
@@ -2113,7 +2130,7 @@ impl View {
             fade_edges(&ctx, painter.layer_id(), first_shape, visible, cfg.size, f.own.active_row);
         }
         self.menu_open = menu_open;
-        Out { seek, animating, user_scrolling: user, active_h, copied }
+        Out { seek, animating, user_scrolling: user, active_h, copied, sync_here_ms }
     }
 
     fn relayout(&mut self, ui: &mut egui::Ui, cfg: &Cfg, f: &Frame, key: u64, rect: Rect) {
@@ -4091,14 +4108,15 @@ mod tests {
         };
         let Some(s) = press(&mut view, at, PointerButton::Primary).0 else { panic!("a click didn't seek") };
         let clicked = format!("line {}", (s / 4.0).round());
-        // The menu opens at the pointer: its first row is Copy line, the second Copy lyrics.
+        // The menu opens at the pointer: row 1 is "Khớp lời tại câu này" (+ divider),
+        // row 2 is Copy line, row 3 is Copy lyrics.
         let (seek, copied, _) = press(&mut view, at, PointerButton::Secondary);
         assert_eq!((seek, copied), (None, None), "a right-click seeks or copies by itself");
-        let (_, copied, text) = press(&mut view, at + vec2(40.0, 20.0), PointerButton::Primary);
+        let (_, copied, text) = press(&mut view, at + vec2(40.0, 62.0), PointerButton::Primary);
         assert_eq!(copied, Some(Copied::Line));
         assert_eq!(text.as_deref(), Some(clicked.as_str()));
         press(&mut view, at, PointerButton::Secondary);
-        let (_, copied, text) = press(&mut view, at + vec2(40.0, 50.0), PointerButton::Primary);
+        let (_, copied, text) = press(&mut view, at + vec2(40.0, 96.0), PointerButton::Primary);
         assert_eq!(copied, Some(Copied::Lyrics));
         let all = (0..30).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
         assert_eq!(text.as_deref(), Some(all.as_str()));

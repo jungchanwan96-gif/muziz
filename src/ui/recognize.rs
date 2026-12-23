@@ -25,12 +25,13 @@ const ACTED_HOLD: f64 = 3.0;
 /// Dissolve duration in seconds.
 const FADE: f64 = 0.35;
 /// Compact Dynamic Island listening pill dimensions.
-const COMPACT_SIZE: Vec2 = Vec2::new(306.0, 54.0);
+const COMPACT_SIZE: Vec2 = Vec2::new(316.0, 54.0);
 /// Minimum expanded Dynamic Island result/status pill dimensions.
-const EXPANDED_MIN_W: f32 = 384.0;
+const EXPANDED_MIN_W: f32 = 388.0;
 const EXPANDED_MAX_W: f32 = 540.0;
-const EXPANDED_H: f32 = 98.0;
-const ISLAND_PAD: f32 = 13.0;
+const EXPANDED_H: f32 = 102.0;
+const STATUS_H: f32 = 76.0;
+const ISLAND_PAD: f32 = 14.0;
 const PILL_H: f32 = 30.0;
 const PILL_GAP: f32 = 8.0;
 /// Top margin below the screen/window edge.
@@ -174,8 +175,9 @@ fn action_pill_width(ctx: &egui::Context, label: &str) -> f32 {
 }
 
 fn expanded_size(ctx: &egui::Context, v: &View, avail_w: f32) -> Vec2 {
-    let art_size = EXPANDED_H - 2.0 * ISLAND_PAD;
     let buttons = v.track.is_some() && !v.played;
+    let h = if buttons || v.played { EXPANDED_H } else { STATUS_H };
+    let art_size = h - 2.0 * ISLAND_PAD;
     let buttons_w = if buttons {
         let play_w = if v.playable { action_pill_width(ctx, tr!("recognize-play")) + PILL_GAP } else { 0.0 };
         play_w + action_pill_width(ctx, tr!("recognize-playlist"))
@@ -184,11 +186,13 @@ fn expanded_size(ctx: &egui::Context, v: &View, avail_w: f32) -> Vec2 {
     };
     let title_w = text_width(ctx, &v.title, theme::semibold(15.0));
     let line_w = text_width(ctx, &v.line, theme::regular(12.5));
-    let text_need = (title_w.max(line_w) + 40.0).clamp(240.0, 360.0);
+    // Reserve explicit room for the 28px close button + 12px gap so text never crowds it.
+    let text_need = (title_w.max(line_w) + 42.0).clamp(210.0, 360.0);
     let content_w = buttons_w.max(text_need);
-    let raw_w = ISLAND_PAD + art_size + 12.0 + content_w + ISLAND_PAD;
+    let raw_w = ISLAND_PAD + art_size + 14.0 + content_w + ISLAND_PAD;
     let cap_w = (avail_w - 32.0).clamp(320.0, EXPANDED_MAX_W);
-    Vec2::new(raw_w.clamp(EXPANDED_MIN_W.min(cap_w), cap_w), EXPANDED_H)
+    let min_w = if buttons || v.played { EXPANDED_MIN_W } else { 332.0 };
+    Vec2::new(raw_w.clamp(min_w.min(cap_w), cap_w), h)
 }
 
 fn morphed_size(ctx: &egui::Context, v: &View, avail_w: f32) -> Vec2 {
@@ -337,79 +341,102 @@ fn island(ui: &mut Ui, r: Rect, v: &View, radius: f32) -> Out {
 
 /// Compact iPhone Dynamic Island state (`[Blue Shazam Orb] Đang nghe...  [||||||]  [X]`).
 fn paint_compact_listening(ui: &mut Ui, ctx: &egui::Context, r: Rect, v: &View, out: &mut Out) {
-    let orb_r = 18.5;
+    // Symmetric concentric left/right insets (`9 + 18 = 27 = r.height() / 2`).
+    let orb_r = 18.0;
     let orb_c = pos2(r.left() + 9.0 + orb_r, r.center().y);
     paint_shazam_orb(ui, ctx, orb_c, orb_r, v.pulse);
 
-    // Close X button inside deep navy circular pill on the right.
-    let close_r = 18.0;
-    let close_c = pos2(r.right() - 9.0 - close_r, r.center().y);
-    let close_rect = Rect::from_center_size(close_c, Vec2::splat(close_r * 2.0));
-    out.close = paint_close_button(ui, ctx, close_rect, tr!("recognize-cancel"));
+    // Compact 32px close button centered cleanly inside the right semicircular cap.
+    let close_d = 32.0;
+    let close_c = pos2(r.right() - 11.0 - close_d * 0.5, r.center().y);
+    let close_rect = Rect::from_center_size(close_c, Vec2::splat(close_d));
+    out.close = paint_close_button(ui, ctx, close_rect, tr!("recognize-cancel"), true);
 
-    // 6 bright Shazam-blue vertical bars just to the left of the close button.
-    let eq_rect = Rect::from_center_size(pos2(close_rect.left() - 28.0, r.center().y), Vec2::new(34.0, 20.0));
+    // 6 bright Shazam-blue vertical bars comfortably spaced to the left of the close button.
+    let eq_w = 34.0;
+    let eq_rect = Rect::from_center_size(pos2(close_rect.left() - 14.0 - eq_w * 0.5, r.center().y), Vec2::new(eq_w, 20.0));
     paint_six_blue_bars(ui, ctx, eq_rect, &v.bars);
 
-    // Status label ("Đang nghe..." / "Đang nhận diện…").
+    // Vertically centered status label ("Đang nghe..." / "Đang nhận diện…").
     let x0 = orb_c.x + orb_r + 12.0;
     let w = (eq_rect.left() - 10.0 - x0).max(40.0);
-    widgets::text_at(ui, pos2(x0, r.center().y - 8.5), &v.title, theme::semibold(15.0), Color32::WHITE, w);
+    let g = widgets::galley(ui, &v.title, theme::semibold(14.5), Color32::WHITE, w);
+    ui.painter().galley(pos2(x0, r.center().y - g.size().y * 0.5), g, Color32::WHITE);
 }
 
-/// Expanded Dynamic Island result/error state with album art & compact Play / Add actions.
+/// Expanded Dynamic Island result/error state with balanced concentric layout & aligned close button.
 fn paint_expanded_result(ui: &mut Ui, ctx: &egui::Context, r: Rect, v: &View, out: &mut Out) {
     let pad = ISLAND_PAD;
+    let buttons = v.track.is_some() && !v.played;
     let art_size = (r.height() - 2.0 * pad).clamp(44.0, 74.0);
     let art = Rect::from_min_size(pos2(r.left() + pad, r.center().y - art_size * 0.5), Vec2::splat(art_size));
 
     match &v.track {
         Some(t) => {
-            paint_cover(ui, art, &t.thumbs, 15.0, 1.0);
-            ui.painter().rect_stroke(art, 15.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 28)), egui::StrokeKind::Inside);
+            // Concentric corner radius: inner 14px + outer pad 14px = 28px island radius.
+            paint_cover(ui, art, &t.thumbs, 14.0, 1.0);
+            ui.painter().rect_stroke(art, 14.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 28)), egui::StrokeKind::Inside);
         }
         None if v.failed => {
             let c = art.center();
-            ui.painter().circle_filled(c, art_size * 0.42, Color32::from_rgb(38, 22, 24));
-            ui.painter().circle_stroke(c, art_size * 0.42, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 92, 92, 90)));
-            shazam_icon::paint_s_mark(ui, c, art_size * 0.56, Color32::from_rgb(255, 110, 110));
+            let rad = art_size * 0.48;
+            ui.painter().circle_filled(c, rad, Color32::from_rgb(42, 22, 26));
+            ui.painter().circle_stroke(c, rad, Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 96, 96, 95)));
+            shazam_icon::paint_s_mark(ui, c, rad * 1.15, Color32::from_rgb(255, 108, 108));
         }
         None => {
-            paint_shazam_orb(ui, ctx, art.center(), art_size * 0.42, None);
+            paint_shazam_orb(ui, ctx, art.center(), art_size * 0.46, None);
         }
     }
 
-    let close_rect = Rect::from_min_size(pos2(r.right() - pad - 28.0, pad), Vec2::splat(28.0));
-    out.close = paint_close_button(ui, ctx, close_rect, tr!("recognize-dismiss"));
+    // Properly anchored inside `r` (`r.top() + pad` for tall cards with buttons, or vertically
+    // centered for compact 2-line status/error cards like "Không khớp").
+    let close_d = 28.0;
+    let close_y = if buttons || v.played {
+        r.top() + pad
+    } else {
+        r.center().y - close_d * 0.5
+    };
+    let close_rect = Rect::from_min_size(pos2(r.right() - pad - close_d, close_y), Vec2::splat(close_d));
+    out.close = paint_close_button(ui, ctx, close_rect, tr!("recognize-dismiss"), false);
 
-    let x0 = art.right() + 12.0;
-    let x1 = close_rect.left() - 10.0;
+    let x0 = art.right() + 14.0;
+    let x1 = close_rect.left() - 12.0;
     let w = (x1 - x0).max(60.0);
     let explicit = v.track.as_ref().is_some_and(|t| t.explicit);
-    widgets::title_at(ui, pos2(x0, art.top()), &v.title, explicit, theme::semibold(15.0), Color32::WHITE, w);
+    let sub_color = Color32::from_rgba_unmultiplied(255, 255, 255, 172);
 
-    let buttons = v.track.is_some() && !v.played;
-    let sub_color = Color32::from_rgba_unmultiplied(255, 255, 255, 178);
-    let line = widgets::galley_wrapped(ui, &v.line, theme::regular(12.5), sub_color, w, if buttons { 1 } else { 2 });
-    ui.painter().galley(pos2(x0, art.top() + 20.0), line, sub_color);
+    if buttons || v.played {
+        widgets::title_at(ui, pos2(x0, art.top() + 1.0), &v.title, explicit, theme::semibold(15.0), Color32::WHITE, w);
+        let line = widgets::galley_wrapped(ui, &v.line, theme::regular(12.5), sub_color, w, 1);
+        ui.painter().galley(pos2(x0, art.top() + 21.0), line, sub_color);
 
-    if buttons {
-        let row_rect = Rect::from_min_max(pos2(x0, art.bottom() - PILL_H), pos2(r.right() - pad, art.bottom()));
-        let avail_row_w = row_rect.width().max(80.0);
-        let play_w = if v.playable { action_pill_width(ctx, tr!("recognize-play")) } else { 0.0 };
-        let playlist_max = if v.playable { (avail_row_w - play_w - PILL_GAP).max(60.0) } else { avail_row_w };
-        let playlist_w = action_pill_width(ctx, tr!("recognize-playlist")).min(playlist_max);
+        if buttons {
+            let row_rect = Rect::from_min_max(pos2(x0, art.bottom() - PILL_H), pos2(r.right() - pad, art.bottom()));
+            let avail_row_w = row_rect.width().max(80.0);
+            let play_w = if v.playable { action_pill_width(ctx, tr!("recognize-play")) } else { 0.0 };
+            let playlist_max = if v.playable { (avail_row_w - play_w - PILL_GAP).max(60.0) } else { avail_row_w };
+            let playlist_w = action_pill_width(ctx, tr!("recognize-playlist")).min(playlist_max);
 
-        let mut x = row_rect.left();
-        if v.playable {
-            let play_rect = Rect::from_min_size(pos2(x, row_rect.top()), Vec2::new(play_w.min(avail_row_w), PILL_H));
-            out.play = island_pill(ui, play_rect, tr!("recognize-play"), icon::PLAY, true);
-            x += play_rect.width() + PILL_GAP;
+            let mut x = row_rect.left();
+            if v.playable {
+                let play_rect = Rect::from_min_size(pos2(x, row_rect.top()), Vec2::new(play_w.min(avail_row_w), PILL_H));
+                out.play = island_pill(ui, play_rect, tr!("recognize-play"), icon::PLAY, true);
+                x += play_rect.width() + PILL_GAP;
+            }
+            let add_rect = Rect::from_min_size(pos2(x, row_rect.top()), Vec2::new(playlist_w, PILL_H));
+            out.playlist = island_pill(ui, add_rect, tr!("recognize-playlist"), icon::LIST_PLUS, false);
+        } else {
+            widgets::text_at(ui, pos2(x0, art.bottom() - 18.0), tr!("recognize-playing"), theme::semibold(12.5), SHAZAM_CYAN, w);
         }
-        let add_rect = Rect::from_min_size(pos2(x, row_rect.top()), Vec2::new(playlist_w, PILL_H));
-        out.playlist = island_pill(ui, add_rect, tr!("recognize-playlist"), icon::LIST_PLUS, false);
-    } else if v.played {
-        widgets::text_at(ui, pos2(x0, art.bottom() - 18.0), tr!("recognize-playing"), theme::semibold(12.5), SHAZAM_CYAN, w);
+    } else {
+        // Vertically centered 2-line status / no-match layout.
+        let title_g = widgets::galley(ui, &v.title, theme::semibold(15.0), Color32::WHITE, w);
+        let line_g = widgets::galley_wrapped(ui, &v.line, theme::regular(12.5), sub_color, w, 2);
+        let block_h = title_g.size().y + 3.0 + line_g.size().y;
+        let y0 = r.center().y - block_h * 0.5;
+        ui.painter().galley(pos2(x0, y0), title_g, Color32::WHITE);
+        ui.painter().galley(pos2(x0, y0 + 21.0), line_g, sub_color);
     }
 }
 
@@ -492,17 +519,32 @@ fn paint_six_blue_bars(ui: &Ui, ctx: &egui::Context, r: Rect, bars: &[f32; BARS]
     }
 }
 
-/// Deep navy circular close button with sky-blue `X` icon matching Image 2.
-fn paint_close_button(ui: &mut Ui, ctx: &egui::Context, rect: Rect, tip: &str) -> bool {
+/// Circular close button: subtle Shazam-blue glass while listening, clean translucent neutral
+/// glass on result/error cards so it harmonizes with both album art and red error states.
+fn paint_close_button(ui: &mut Ui, ctx: &egui::Context, rect: Rect, tip: &str, blue_accent: bool) -> bool {
     let resp = named(ui.interact(rect, ui.scope_id().with(tip), Sense::click()), tip)
         .on_hover_text(tip)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ctx, resp.id.with("h"), resp.hovered(), 0.14);
-    let fill = theme::lerp_color(Color32::from_rgb(10, 34, 68), Color32::from_rgb(20, 58, 112), h);
-    let x_col = theme::lerp_color(Color32::from_rgb(24, 144, 255), Color32::from_rgb(120, 196, 255), h);
+    let press = if resp.is_pointer_button_down_on() { 0.94 } else { 1.0 };
+    let (fill, rim, x_col) = if blue_accent {
+        (
+            theme::lerp_color(Color32::from_rgb(12, 34, 64), Color32::from_rgb(20, 56, 106), h),
+            Color32::from_rgba_unmultiplied(64, 168, 255, (40.0 + 35.0 * h) as u8),
+            theme::lerp_color(Color32::from_rgb(56, 168, 255), Color32::from_rgb(150, 212, 255), h),
+        )
+    } else {
+        (
+            Color32::from_rgba_unmultiplied(255, 255, 255, (22.0 + 22.0 * h) as u8),
+            Color32::from_rgba_unmultiplied(255, 255, 255, (28.0 + 28.0 * h) as u8),
+            Color32::from_rgba_unmultiplied(255, 255, 255, (195.0 + 60.0 * h) as u8),
+        )
+    };
     let c = rect.center();
-    ui.painter().circle_filled(c, rect.width() * 0.5, fill);
-    icon_at(ui, c, icon::X, (rect.width() * 0.44).round(), x_col);
+    let rad = rect.width() * 0.5 * press;
+    ui.painter().circle_filled(c, rad, fill);
+    ui.painter().circle_stroke(c, rad, Stroke::new(1.0, rim));
+    icon_at(ui, c, icon::X, (rect.width() * 0.44 * press).round(), x_col);
     resp.clicked()
 }
 

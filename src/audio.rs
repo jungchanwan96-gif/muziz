@@ -25,6 +25,7 @@ pub mod reverb;
 pub mod spatial;
 pub mod spectrum;
 pub mod stereo;
+pub mod sync;
 pub mod tempo;
 
 pub enum AudioCmd {

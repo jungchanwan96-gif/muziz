@@ -28,7 +28,9 @@ const ARM_PIVOT_UV: (f32, f32) = (0.5105, 0.2222);
 const PLAY_PAD_UV: (f32, f32) = (0.0814, 0.8964);
 const PREV_BTN_UV: (f32, f32) = (0.7450, 0.8964);
 const NEXT_BTN_UV: (f32, f32) = (0.9285, 0.8964);
-const MINI_BADGE_UV: (f32, f32) = (0.9361, 0.4284);
+/// Normalized side track-info capsule rect inside the `751 x 615` chassis (Figma `4233:8052`:
+/// `x=682, y=254, w=44, h=240`, full pill radius `22`, circular 40px art at top, +90° vertical text below).
+const SIDE_PILL_UV: (f32, f32, f32, f32) = (682.0 / 751.0, 254.0 / 615.0, 44.0 / 751.0, 240.0 / 615.0);
 const SLEEVE_REST_ROLL_DEG: f32 = 10.0;
 const ARM_PLAY_START_DEG: f32 = 27.0;
 const ARM_PLAY_END_DEG: f32 = 35.5;
@@ -673,13 +675,19 @@ pub fn paint(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track,
     // Compute responsive turntable chassis + tilted album sleeve layout inside `col`:
     // 1. Scale proportionally by viewport % (especially in macOS System Fullscreen / wide displays)
     //    using a strictly continuous formula with zero branch jumps during lyrics panel glide.
-    // 2. Center the turntable chassis ITSELF (`chassis.center().x == col.center().x`) along with its
-    //    metadata beneath it, only nudging right if the tilted album sleeve would otherwise clip past
-    //    the left viewport edge.
+    // 2. Center the turntable chassis ITSELF (`chassis.center().x == col.center().x`, and dead-center
+    //    both horizontally & vertically on `screen` during Chill Night when metadata/header hide).
     // 3. Guarantee `min <= max` on every clamp so live window resizing / fullscreen transitions can never panic.
     let screen = ui.ctx().content_rect();
     let os_fs = app.fullscreen || ui.ctx().input(|i| i.viewport().fullscreen == Some(true));
-    let (chassis, scale_k) = compute_turntable_chassis(col, screen, os_fs);
+    let chill_t = theme::anim_spring_tier(
+        &ctx,
+        "chill-night",
+        if app.chill_night && app.np_open { 1.0 } else { 0.0 },
+        theme::SpringTier::Stage,
+    )
+    .clamp(0.0, 1.0);
+    let (chassis, scale_k) = compute_turntable_chassis(col, screen, os_fs, chill_t, center_t);
     let (chassis_w, chassis_h) = (chassis.width(), chassis.height());
     let chassis_r = chassis_w * (73.85 / 751.0);
     let platter_center = pos2(
@@ -700,9 +708,9 @@ pub fn paint(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track,
     tui.set_clip_rect(screen);
 
     // ------------------------------------------------------------------ Layer 1: Sculpted Translucent Turntable Chassis
-    // Updated from Figma 4134:3161 (opacity 0.90, shadowless outside) with dynamic inner shadow
-    // colored by the deepest dominant shade of the active poster to unify with the dynamic backdrop.
-    if let Some(chassis_tex) = cached_texture(&ctx, "np-turntable-chassis-4134-3161-v2", CHASSIS_BYTES) {
+    // Updated from Figma 4233:8054 (clean matte charcoal deck, opacity 0.90, shadowless outside)
+    // with dynamic inner shadow colored by the deepest dominant shade of the active poster.
+    if let Some(chassis_tex) = cached_texture(&ctx, "np-turntable-chassis-4233-8054-v3", CHASSIS_BYTES) {
         let body_tint = theme::lerp_color(Color32::WHITE, live_palette.primary_vibrant, 0.06).gamma_multiply(0.90);
         tui.painter().image(
             chassis_tex.id(),
@@ -718,12 +726,9 @@ pub fn paint(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track,
     let rim_col = theme::lerp_color(inner_shadow_col, live_palette.secondary_soft, 0.35).gamma_multiply(0.16);
     tui.painter().rect_stroke(chassis, chassis_r, egui::Stroke::new(0.8, rim_col), egui::StrokeKind::Inside);
 
-    // Mini circular album art badge on right side of chassis (Figma 4137:3279)
-    let badge_c = pos2(chassis.left() + chassis_w * MINI_BADGE_UV.0, chassis.top() + chassis_h * MINI_BADGE_UV.1);
-    let badge_r = (chassis_w * 0.0205).max(8.0);
-    let badge_rect = Rect::from_center_size(badge_c, Vec2::splat(badge_r * 2.0));
-    widgets::paint_cover(&tui, badge_rect, &track.thumbs, badge_r, 1.0);
-    tui.painter().circle_stroke(badge_c, badge_r, egui::Stroke::new(1.0, Color32::WHITE.gamma_multiply(0.35)));
+    // Side vertical Track Info Capsule (Figma 4232:7964 / 4233:8052): solid black pill with subtle
+    // 20% white border, inset circular 1:1 cover thumbnail at top, and +90° static Title + Artist below.
+    paint_side_track_pill(&tui, chassis, track);
 
     let mut do_toggle = false;
     let mut do_prev = false;
@@ -1019,13 +1024,6 @@ pub fn paint(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track,
     drop(anim);
     // ------------------------------------------------------------------ Track Metadata below chassis
     // In Chill Night mode, hide all text/chrome except the Vinyl Turntable + Album Sleeve.
-    let chill_t = theme::anim_spring_tier(
-        &ctx,
-        "chill-night",
-        if app.chill_night && app.np_open { 1.0 } else { 0.0 },
-        theme::SpringTier::Stage,
-    )
-    .clamp(0.0, 1.0);
     let meta_alpha = (1.0 - chill_t).clamp(0.0, 1.0);
     if meta_alpha > 0.01 {
         let mut mui = tui.new_child(egui::UiBuilder::new().max_rect(col));
@@ -1042,7 +1040,8 @@ pub fn paint(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track,
         let artist_font = theme::regular(15.0 * scale_k.clamp(0.85, 1.15));
         let dim_col = Color32::WHITE.gamma_multiply(0.55);
 
-        let _ = center_t;
+        // Smoothly left-align metadata under `chassis.left()` when Lyrics/side panel is open
+        // (`center_t == 0.0`), and center it under `chassis.center().x` in Art-only mode (`center_t == 1.0`).
         let paint_meta_line = |ui: &Ui, text: &str, explicit: bool, font: egui::FontId, color: Color32, y: f32, salt: &str| -> f32 {
             let natural = if crate::bidi::has_rtl(text) {
                 ui.fonts_mut(|f| f.layout_job(crate::bidi::job_based(text, font.clone(), color, None)))
@@ -1053,11 +1052,12 @@ pub fn paint(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track,
             let badge_side = (font.size * 0.78 * ppp).round().max(9.0) / ppp;
             let badge_gap = ((badge_side * ppp * 0.4).round() / ppp).max(3.0);
             let total_w = natural.size().x + if explicit { badge_gap + badge_side } else { 0.0 };
-            let x = if total_w <= meta_w {
+            let centered_x = if total_w <= meta_w {
                 chassis.center().x - total_w * 0.5
             } else {
                 meta_left
             };
+            let x = egui::lerp(meta_left..=centered_x, center_t);
             let (rect, _) = widgets::marquee_text(ui, pos2(x, y), text, explicit, font, color, meta_w, salt, now);
             rect.height().max(natural.size().y)
         };
@@ -1070,11 +1070,12 @@ pub fn paint(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track,
             } else {
                 mui.painter().layout_no_wrap(artist_line.clone(), artist_font.clone(), dim_col)
             };
-            let x = if natural.size().x <= meta_w {
+            let centered_x = if natural.size().x <= meta_w {
                 chassis.center().x - natural.size().x * 0.5
             } else {
                 meta_left
             };
+            let x = egui::lerp(meta_left..=centered_x, center_t);
             let _ = widgets::marquee_linked_text(
                 &mui,
                 pos2(x, meta_top + h1 + h2 + 12.0),
@@ -1091,13 +1092,40 @@ pub fn paint(app: &mut App, ui: &mut Ui, col: Rect, track: &crate::model::Track,
         }
         if let Some(tag) = app.mv_intro_skipped.as_deref() {
             let tag_y = meta_top + h1 + h2 + 40.0;
-            let tag_font = theme::semibold(11.0);
-            let g = mui.painter().layout_no_wrap(tag.to_owned(), tag_font, Color32::from_rgb(138, 232, 182));
-            let pill_w = g.size().x + 18.0;
-            let pill_r = Rect::from_center_size(pos2(chassis.center().x, tag_y + 10.0), vec2(pill_w, 22.0));
-            mui.painter().rect_filled(pill_r, 11.0, Color32::from_rgba_unmultiplied(24, 52, 38, 178));
-            mui.painter().rect_stroke(pill_r, 11.0, egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(110, 225, 165, 84)), egui::StrokeKind::Inside);
-            mui.painter().galley(pill_r.center() - g.size() * 0.5, g, Color32::from_rgb(138, 232, 182));
+            let tag_font = theme::semibold(11.5);
+            let fg = Color32::from_white_alpha(232);
+            let g = mui.painter().layout_no_wrap(tag.to_owned(), tag_font, fg);
+            let dot_pad = 14.0;
+            let pill_w = g.size().x + 24.0 + dot_pad;
+            let pill_h = 24.0;
+            let pill_rad = pill_h * 0.5;
+            let pill_cx = egui::lerp((meta_left + pill_w * 0.5)..=chassis.center().x, center_t);
+            let pill_r = Rect::from_center_size(pos2(pill_cx, tag_y + pill_rad), vec2(pill_w, pill_h));
+            let accent = theme::legible_accent(live_palette.primary_vibrant);
+            if crate::shader::glass_ready() && !theme::light() {
+                crate::shader::frost(
+                    mui.painter(),
+                    pill_r,
+                    crate::shader::Frost { look: [18.0, 1.12, 0.94], radius: pill_rad, opacity: 1.0, fade: 0.0 },
+                );
+            }
+            let fill = if theme::light() {
+                theme::tint_surface(Color32::from_rgba_unmultiplied(245, 247, 252, 200), accent, 0.08)
+            } else {
+                theme::tint_surface(Color32::from_rgba_unmultiplied(16, 18, 26, 124), accent, 0.14)
+            };
+            mui.painter().rect_filled(pill_r, pill_rad, fill);
+            mui.painter().rect_stroke(
+                pill_r,
+                pill_rad,
+                egui::Stroke::new(1.0, Color32::from_white_alpha(44)),
+                egui::StrokeKind::Inside,
+            );
+            let dot_c = pos2(pill_r.left() + 13.0, pill_r.center().y);
+            mui.painter().circle_filled(dot_c, 5.5, theme::with_alpha(accent, 0.24));
+            mui.painter().circle_filled(dot_c, 2.8, accent);
+            let text_x = dot_c.x + 8.5;
+            mui.painter().galley(pos2(text_x, pill_r.center().y - g.size().y * 0.5), g, fg);
         }
     }
 
@@ -1117,8 +1145,15 @@ fn screen_steady_art_px(ctx: &egui::Context) -> u32 {
 }
 
 /// Pure, panic-free, C0-continuous layout solver for the Now Playing vinyl turntable chassis.
-fn compute_turntable_chassis(col: Rect, screen: Rect, os_fs: bool) -> (Rect, f32) {
-    const SLEEVE_LEFT_OVERHANG: f32 = 0.43;
+/// When a right-hand panel (Lyrics / Up Next / Related) is open (`center_t -> 0.0`, outside
+/// Chill Night), allows the left ~22% of the tilted album sleeve to bleed cleanly off the left
+/// window edge so the turntable stays large, bold, and editorially framed beside the lyrics.
+fn compute_turntable_chassis(col: Rect, screen: Rect, os_fs: bool, chill_t: f32, center_t: f32) -> (Rect, f32) {
+    const SLEEVE_FULL_OVERHANG: f32 = 0.43;
+    const SLEEVE_BLEED_OVERHANG: f32 = 0.24;
+    let chill = chill_t.clamp(0.0, 1.0);
+    let panel_t = (1.0 - center_t.clamp(0.0, 1.0)) * (1.0 - chill);
+    let eff_overhang = egui::lerp(SLEEVE_FULL_OVERHANG..=SLEEVE_BLEED_OVERHANG, panel_t);
     let sw = screen.width().max(240.0);
     let screen_cap_w = if os_fs {
         (sw * 0.46).clamp(540.0, 780.0)
@@ -1126,31 +1161,135 @@ fn compute_turntable_chassis(col: Rect, screen: Rect, os_fs: bool) -> (Rect, f32
         (sw * 0.43).clamp(480.0, 660.0)
     };
     let approx_scale = (screen_cap_w / 500.0).clamp(0.65, 1.48);
-    let meta_h = (96.0 * approx_scale.clamp(0.85, 1.25)).round();
+    // Reserve metadata height only when metadata is visible; smoothly collapse to 0 in Chill Night.
+    let meta_h = (96.0 * approx_scale.clamp(0.85, 1.25) * (1.0 - chill)).round();
     let avail_w = (col.width() - 24.0).max(170.0);
     let avail_h = (col.height() - meta_h - 28.0).max(140.0);
-    // Smoothly include any horizontal room left of `col` down to `screen.left() + 18.0` so
-    // toggling Lyrics ON/OFF glides size continuously with zero threshold jump.
-    let extra_left_room = (col.left() - (screen.left() + 18.0)).max(0.0);
-    let total_avail_w = (avail_w + extra_left_room).min((sw - 36.0).max(170.0));
-    let max_w_from_col = (total_avail_w / (1.0 + SLEEVE_LEFT_OVERHANG)).min(avail_w).clamp(170.0, screen_cap_w);
+    // Smoothly include horizontal room left of `col` down to `screen.left()` so toggling Lyrics
+    // glides size continuously while allowing editorial left-bleed of the tilted sleeve.
+    let left_pad = egui::lerp(18.0..=0.0, panel_t);
+    let extra_left_room = (col.left() - (screen.left() + left_pad)).max(0.0);
+    let total_avail_w = (avail_w + extra_left_room).min((sw - left_pad * 2.0).max(170.0));
+    let max_w_from_col = (total_avail_w / (1.0 + eff_overhang)).min(avail_w).clamp(170.0, screen_cap_w);
     let max_w_from_h = (avail_h * CHASSIS_ASPECT).clamp(170.0, screen_cap_w);
     let chassis_w = max_w_from_col.min(max_w_from_h);
     let chassis_h = chassis_w / CHASSIS_ASPECT;
     let scale_k = (chassis_w / 500.0).clamp(0.50, 1.48);
-    let left_overhang = chassis_w * SLEEVE_LEFT_OVERHANG;
+    let left_overhang = chassis_w * eff_overhang;
 
-    let total_h = chassis_h + 20.0 * scale_k.clamp(0.8, 1.25) + meta_h;
+    let meta_gap = 20.0 * scale_k.clamp(0.8, 1.25) * (1.0 - chill);
+    let total_h = chassis_h + meta_gap + meta_h;
     let free_h = (col.height() - total_h).max(0.0);
-    let max_top = (col.bottom() - total_h - 6.0).max(col.top());
-    let min_top = (col.top() + (20.0 * scale_k).min(free_h)).min(max_top);
-    let top_y = (col.top() + free_h * 0.50 + 6.0 * scale_k).clamp(min_top, max_top);
+    let normal_max_top = (col.bottom() - total_h - 6.0).max(col.top());
+    let normal_min_top = (col.top() + (20.0 * scale_k).min(free_h)).min(normal_max_top);
+    let normal_top_y = (col.top() + free_h * 0.50 + 6.0 * scale_k).clamp(normal_min_top, normal_max_top);
+    // In Chill Night, header & bottom dock hide completely: center the turntable strictly on `screen.center().y`.
+    let chill_max_top = (screen.bottom() - chassis_h - 12.0).max(screen.top() + 12.0);
+    let chill_min_top = (screen.top() + 12.0).min(chill_max_top);
+    let chill_top_y = (screen.center().y - chassis_h * 0.5).clamp(chill_min_top, chill_max_top);
+    let top_y = egui::lerp(normal_top_y..=chill_top_y, chill);
 
-    let safe_left = screen.left() + 18.0 + left_overhang;
+    let safe_left = screen.left() + left_pad + left_overhang;
     let max_chassis_left = (col.right() - chassis_w - 6.0).max(safe_left);
-    let chassis_centered_left = col.center().x - chassis_w * 0.5;
+    let centered_cx = egui::lerp(col.center().x..=screen.center().x, chill);
+    let bleed_cx = safe_left + chassis_w * 0.5;
+    let desired_cx = egui::lerp(centered_cx..=bleed_cx, panel_t);
+    let chassis_centered_left = desired_cx - chassis_w * 0.5;
     let chassis_left = chassis_centered_left.clamp(safe_left, max_chassis_left);
     (Rect::from_min_size(pos2(chassis_left, top_y), vec2(chassis_w, chassis_h)), scale_k)
+}
+
+/// Normalized Figma `4233:8052` side track-info capsule rectangle inside `chassis`.
+pub(super) fn side_pill_rect(chassis: Rect) -> Rect {
+    Rect::from_min_size(
+        pos2(
+            chassis.left() + chassis.width() * SIDE_PILL_UV.0,
+            chassis.top() + chassis.height() * SIDE_PILL_UV.1,
+        ),
+        vec2(chassis.width() * SIDE_PILL_UV.2, chassis.height() * SIDE_PILL_UV.3),
+    )
+}
+
+/// Paint the vertical black Track Info Capsule along the right edge of the turntable chassis
+/// (exact Figma `4232:7964` / `4233:8052` + `4232:7975` + `4233:8035`): `44×240` solid black
+/// pill with 1px `#FFFFFF33` border, `38×38` circular 1:1 cover inset `3px` at top, and static
+/// `+90°` vertical `12px Bold` Song Title + `10px Regular 50%` Artist below (`8px` gap, `170px`
+/// slot cleanly truncated with `…`).
+fn paint_side_track_pill(ui: &Ui, chassis: Rect, track: &crate::model::Track) {
+    let pill = side_pill_rect(chassis);
+    let pill_w = pill.width();
+    let pill_h = pill.height();
+    if pill_w < 14.0 || pill_h < 50.0 {
+        return;
+    }
+    let figma_k = (chassis.width() / 751.0).clamp(0.35, 1.5);
+    let radius = pill_w * 0.5;
+
+    // 1. 80% black pill shell blending softly with the matte turntable deck + crisp 1px #FFFFFF33 border.
+    ui.painter().rect_filled(pill, radius, Color32::from_rgba_unmultiplied(0, 0, 0, 204));
+    ui.painter().rect_stroke(
+        pill,
+        radius,
+        egui::Stroke::new((1.0 * figma_k).clamp(0.75, 1.25), Color32::from_white_alpha(51)),
+        egui::StrokeKind::Inside,
+    );
+
+    // 2. Crisp `38×38` circular 1:1 cover thumbnail inset `3px` inside the `44px` capsule (Figma `4232:7975`).
+    let inset = (3.0 / 44.0) * pill_w;
+    let art_d = (pill_w - inset * 2.0).max(8.0);
+    let art_r = art_d * 0.5;
+    let art_c = pos2(pill.center().x, pill.top() + inset + art_r);
+    let art_px = (art_d * ui.ctx().pixels_per_point()).round().max(64.0) as u32;
+    widgets::paint_disc(ui, art_c, art_r, &track.thumbs, 0.0, Color32::WHITE, art_px);
+
+    // 3. Static `+90°` rotated `12px Bold` Title (right column, white) & `10px Regular` Artist
+    // (left column, 50% white), `8px` below the circle with a `170px` slot truncated cleanly with `…`.
+    let text_top = art_c.y + art_r + (8.0 * figma_k).max(3.5);
+    let text_bot = (pill.bottom() - (21.0 * figma_k).max(8.0)).max(text_top + 8.0);
+    let slot_len = (text_bot - text_top).max(8.0);
+
+    let title_str = track.title.trim();
+    let artist_str = track.artist_line();
+    let title_px = (12.0 * figma_k).clamp(7.5, 16.0);
+    let artist_px = (10.0 * figma_k).clamp(6.5, 13.5);
+
+    let title_col = Color32::from_white_alpha(204); // 80% white
+    let g_title = widgets::galley(ui, title_str, theme::bold(title_px), title_col, slot_len);
+    let g_artist = widgets::galley(ui, &artist_str, theme::regular(artist_px), Color32::from_white_alpha(128), slot_len);
+
+    let h1 = g_title.size().y;
+    let h2 = if artist_str.is_empty() { 0.0 } else { g_artist.size().y };
+    let gap = if h2 > 0.0 { (0.5 * figma_k).max(0.5) } else { 0.0 };
+    let total_h = h1 + gap + h2;
+    let right_x = pill.center().x + total_h * 0.5;
+
+    // Gentle hover tooltip showing full untruncated track title & artist.
+    let pill_resp = ui.interact(pill, ui.scope_id().with("tt-side-pill"), Sense::hover());
+    if pill_resp.hovered() {
+        let tip = if artist_str.is_empty() {
+            title_str.to_owned()
+        } else {
+            format!("{title_str} — {artist_str}")
+        };
+        pill_resp.on_hover_text(tip);
+    }
+
+    let clip = Rect::from_min_max(pos2(pill.left() + 2.0, text_top), pos2(pill.right() - 2.0, text_bot));
+    let cp = ui.painter().with_clip_rect(clip);
+    cp.add(egui::Shape::Text(
+        egui::epaint::TextShape::new(pos2(right_x, text_top), g_title, title_col)
+            .with_angle(std::f32::consts::FRAC_PI_2),
+    ));
+    if h2 > 0.0 {
+        cp.add(egui::Shape::Text(
+            egui::epaint::TextShape::new(
+                pos2(right_x - h1 - gap, text_top),
+                g_artist,
+                Color32::from_white_alpha(128),
+            )
+            .with_angle(std::f32::consts::FRAC_PI_2),
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -1160,28 +1299,49 @@ mod tests {
     #[test]
     fn chassis_layout_never_panics_and_glides_continuously_on_any_window_size() {
         for os_fs in [false, true] {
-            for w in (200..=2600).step_by(120) {
-                for h in (120..=1600).step_by(60) {
-                    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, h as f32));
-                    let col_full = screen.shrink2(vec2(24.0, 48.0));
-                    let (r1, s1) = compute_turntable_chassis(col_full, screen, os_fs);
-                    assert!(r1.width().is_finite() && r1.height().is_finite() && s1.is_finite());
+            for chill in [0.0f32, 0.5, 1.0] {
+                for w in (200..=2600).step_by(120) {
+                    for h in (120..=1600).step_by(60) {
+                        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, h as f32));
+                        let col_full = screen.shrink2(vec2(24.0, 48.0));
+                        let (r1, s1) = compute_turntable_chassis(col_full, screen, os_fs, chill, 1.0);
+                        assert!(r1.width().is_finite() && r1.height().is_finite() && s1.is_finite());
 
-                    let col_left = Rect::from_min_size(col_full.min, vec2(col_full.width() * 0.5, col_full.height()));
-                    let (r2, _) = compute_turntable_chassis(col_left, screen, os_fs);
-                    assert!(r2.width().is_finite() && r2.height().is_finite());
+                        let col_left = Rect::from_min_size(col_full.min, vec2(col_full.width() * 0.5, col_full.height()));
+                        let (r2, _) = compute_turntable_chassis(col_left, screen, os_fs, chill, 0.0);
+                        assert!(r2.width().is_finite() && r2.height().is_finite());
+                    }
                 }
             }
         }
-        // Verify C0 continuity across lyrics open/close glide (`t = 0.0 -> 1.0`, 100 steps): no jump > 12px/step.
+        // In Chill Night (`chill = 1.0`), turntable chassis is strictly dead-center vertically & horizontally on screen.
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1728.0, 1020.0));
+        let col_chill = Rect::from_min_max(pos2(36.0, 64.0), pos2(1692.0, 1000.0));
+        let (r_chill, _) = compute_turntable_chassis(col_chill, screen, true, 1.0, 1.0);
+        assert!((r_chill.center().x - screen.center().x).abs() < 1.0, "chill x off center");
+        assert!((r_chill.center().y - screen.center().y).abs() < 1.0, "chill y off center");
+
+        // In Lyrics split mode (`center_t = 0.0`), tilted sleeve intentionally bleeds partly past `screen.left()`
+        // while the turntable chassis itself stays fully inside the viewport.
+        let col_lyrics = Rect::from_min_size(pos2(36.0, 64.0), vec2(screen.width() * 0.48, screen.height() - 120.0));
+        let (r_lyrics, _) = compute_turntable_chassis(col_lyrics, screen, true, 0.0, 0.0);
+        let sleeve_left_edge = r_lyrics.left() - r_lyrics.width() * 0.43;
+        assert!(sleeve_left_edge < screen.left(), "expected left sleeve edge to bleed off screen in lyrics mode");
+        assert!(r_lyrics.left() > screen.left() + r_lyrics.width() * 0.20, "chassis itself must stay completely visible");
+
+        // Side track-info capsule stays strictly inside the chassis bounds on every window size.
+        let pill = side_pill_rect(r_chill);
+        assert!(r_chill.contains_rect(pill), "side pill {pill:?} escaped chassis {r_chill:?}");
+        assert!(pill.height() > pill.width() * 4.5, "expected tall vertical capsule");
+
+        // Verify C0 continuity across lyrics open/close glide (`t = 0.0 -> 1.0`, 100 steps): no jump > 12px/step.
         let col_art = Rect::from_center_size(screen.center(), vec2((screen.width() * 0.92).min(screen.height() * 1.48), screen.height() - 120.0));
         let col_panel = Rect::from_min_size(pos2(36.0, col_art.top()), vec2(screen.width() * 0.48, col_art.height()));
         let mut prev: Option<Rect> = None;
         for step in 0..=100 {
             let t = step as f32 / 100.0;
             let col = Rect::from_min_max(col_art.min.lerp(col_panel.min, t), col_art.max.lerp(col_panel.max, t));
-            let (cur, _) = compute_turntable_chassis(col, screen, false);
+            let (cur, _) = compute_turntable_chassis(col, screen, false, 0.0, 1.0 - t);
             if let Some(p) = prev {
                 assert!((cur.width() - p.width()).abs() < 12.0, "step {step}: width jumped {} -> {}", p.width(), cur.width());
                 assert!((cur.center().x - p.center().x).abs() < 16.0, "step {step}: x jumped");

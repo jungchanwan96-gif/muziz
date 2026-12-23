@@ -1953,12 +1953,29 @@ const DOCK_TR_H: f32 = 38.0;
 const DOCK_TR_SIDE: f32 = 38.0;
 const DOCK_TR_PLAY_W: f32 = 64.0;
 const DOCK_TR_GAP: f32 = 10.0;
+const SLEEP_CLOCK_SIZE: f32 = 38.0;
+const SLEEP_CLOCK_GAP: f32 = 12.0;
 
 /// Where the floating pill player dock sits inside its bottom panel `slot`.
-pub fn floating_rect(_look: &crate::preset::Preset, slot: Rect) -> Rect {
-    let w = slot.width().min(1160.0);
+#[allow(dead_code)]
+pub fn floating_rect(look: &crate::preset::Preset, slot: Rect) -> Rect {
+    floating_rect_with_sleep(look, slot, false)
+}
+
+/// Where the floating pill player dock sits inside `slot`, reserving clean horizontal room on
+/// the right whenever the external Sleep Timer countdown clock is active so it NEVER overlaps
+/// the Next button at any window width.
+pub fn floating_rect_with_sleep(_look: &crate::preset::Preset, slot: Rect, sleep_on: bool) -> Rect {
     let h = DOCK_HEIGHT.min(slot.height());
-    Rect::from_center_size(slot.center(), vec2(w, h))
+    if !sleep_on {
+        let w = slot.width().min(1160.0);
+        return Rect::from_center_size(slot.center(), vec2(w, h));
+    }
+    let extra = SLEEP_CLOCK_GAP + SLEEP_CLOCK_SIZE;
+    let max_dock_w = (slot.width() - extra).max(200.0).min(1160.0);
+    let total_w = max_dock_w + extra;
+    let left = (slot.center().x - total_w * 0.5).max(slot.left());
+    Rect::from_min_size(pos2(left, slot.center().y - h * 0.5), vec2(max_dock_w, h))
 }
 
 /// Compact circular sleep-timer countdown clock rendered beside the right edge of the
@@ -1999,16 +2016,12 @@ fn paint_sleep_countdown_dock(app: &mut App, ui: &mut Ui, dock: Rect, slot: Rect
         }
     };
 
-    let size = 38.0_f32;
+    let size = SLEEP_CLOCK_SIZE;
     let rad = size * 0.5;
-    let screen = ui.ctx().content_rect();
     let _ = slot;
-    // Keep right beside the dock whenever room permits; overlap gracefully only on ultra-narrow windows.
-    let cx = if dock.right() + 14.0 + size <= screen.right() - 8.0 {
-        dock.right() + 14.0 + rad
-    } else {
-        screen.right() - rad - 8.0
-    };
+    // `floating_rect_with_sleep` already reserves exact horizontal room (`SLEEP_CLOCK_GAP + size`),
+    // so the clock always sits neatly beside the dock's right cap with zero overlap at any width.
+    let cx = dock.right() + SLEEP_CLOCK_GAP + rad;
     let rect = Rect::from_center_size(pos2(cx, dock.center().y), Vec2::splat(size));
     let resp = named(ui.interact(rect, ui.scope_id().with("dock-sleep-clock"), Sense::click()), &tip)
         .on_hover_text(&tip)
@@ -2149,7 +2162,7 @@ fn paint_glass_pill_rim(painter: &egui::Painter, r: Rect, radius: f32) {
 
 /// The unified Figma floating frosted-glass player dock, rendered over every page and Now Playing.
 pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
-    let r = floating_rect(app.look(), slot);
+    let r = floating_rect_with_sleep(app.look(), slot, app.sleep.is_some());
     let radius = r.height() * 0.5;
     // Takes the pointer from the page under it, also between buttons.
     ui.interact(r, ui.scope_id().with("bar-back"), Sense::click());
@@ -4554,5 +4567,20 @@ mod tests {
         // Capsule spans 28..=1428, midpoint 728.
         assert_eq!(box_left + w * 0.5, 728.0);
         assert!(box_left + w <= row.min + 1400.0 - 16.0);
+    }
+
+    #[test]
+    fn sleep_clock_never_overlaps_floating_dock_at_any_width() {
+        use egui::{Rect, pos2, vec2};
+        let look = crate::preset::active();
+        for w in [520.0_f32, 720.0, 960.0, 1200.0, 1440.0, 1920.0] {
+            let slot = Rect::from_min_size(pos2(24.0, 800.0), vec2(w, 64.0));
+            let dock = super::floating_rect_with_sleep(look, slot, true);
+            let clock_left = dock.right() + super::SLEEP_CLOCK_GAP;
+            let clock_right = clock_left + super::SLEEP_CLOCK_SIZE;
+            assert!(dock.left() >= slot.left() - 0.5, "w={w}: dock left escaped slot");
+            assert!(clock_left >= dock.right() + super::SLEEP_CLOCK_GAP - 0.1, "w={w}: clock overlapped dock");
+            assert!(clock_right <= slot.right() + 0.5, "w={w}: clock escaped slot right ({clock_right} > {})", slot.right());
+        }
     }
 }

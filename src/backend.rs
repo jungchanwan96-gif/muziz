@@ -125,6 +125,13 @@ pub enum Req {
     VideoStream { video_id: String, max_height: u32 },
     /// A song's music video, for Now playing's Song/Video switch.
     MusicVideo(Track),
+    /// Measure exact audio offset (`mv_time - studio_time`) via cross-correlation for an MV
+    /// that lacks SponsorBlock intro data, so studio-timed lyrics lock tightly onto the vocals.
+    SyncMvOffset { video_id: String, track: Track },
+    /// Measure exact audio offset (`mv_time - studio_time`) between a Studio Audio stream
+    /// currently playing (`studio_id`) and its paired Music Video (`mv_id`) so the Video tab
+    /// stays lip-synced with the audio even without YouTube Premium `segmentMap`.
+    SyncPairOffset { mv_id: String, studio_id: String },
     /// The animated cover standing in for a song's cover, if it has one.
     Canvas(Track),
     /// Resolve and download a track ahead of time so skipping to it is instant.
@@ -198,6 +205,7 @@ impl Req {
             Req::Delete { .. } | Req::KeptListed { .. } => crate::tr!("widget-delete-download"),
             Req::Lyrics(_) => crate::tr!("settings-lyrics"),
             Req::Segments { .. } => "SponsorBlock",
+            Req::SyncMvOffset { .. } | Req::SyncPairOffset { .. } => "MV Audio Sync",
             Req::ArtistPicture { .. } => crate::tr!("discord-artist-photo"),
             Req::LyricsExtras { .. } => crate::tr!("settings-translation"),
             Req::Art { .. } => crate::tr!("discord-album-art"),
@@ -237,7 +245,7 @@ impl Req {
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::SongRating { .. } | Req::Art { .. } | Req::Radio { smart: true, .. } | Req::Prefetch { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::Segments { .. } | Req::ArtistPicture { .. } | Req::MusicVideo(_) | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::Related { .. } | Req::Reachable | Req::KeptListed { .. })
+        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::SongRating { .. } | Req::Art { .. } | Req::Radio { smart: true, .. } | Req::Prefetch { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::Segments { .. } | Req::SyncMvOffset { .. } | Req::SyncPairOffset { .. } | Req::ArtistPicture { .. } | Req::MusicVideo(_) | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::Related { .. } | Req::Reachable | Req::KeptListed { .. })
     }
 }
 
@@ -636,6 +644,11 @@ pub enum Resp {
     StagedSong { generation: u64, listed: String, song: Track },
     /// The song `song`'s music video (`None`: it has none, or none was sure).
     MusicVideo { song: String, video: Option<ytm::MusicVideo> },
+    /// Automatically measured audio offset (`mv_time - studio_time` in ms) for a YouTube video.
+    MvOffset { video_id: String, offset_ms: i64, confidence: f32 },
+    /// Automatically measured A/V sync offset (`mv_time - studio_time` in ms) between a Studio
+    /// Audio track and its paired Music Video.
+    PairOffset { mv_id: String, studio_id: String, offset_ms: i64, confidence: f32 },
     LoggedIn(bool),
     /// A past search left the account's history; the list already shows it gone.
     SearchForgotten,
@@ -1242,6 +1255,8 @@ pub struct Backend {
     taste: Arc<std::sync::Mutex<crate::recommend::TasteProfile>>,
     /// SponsorBlock segments cached per video ID so `Req::Segments` and `fetch_lyrics` share one lookup.
     segments: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<crate::sponsorblock::Segment>>>>,
+    /// Persistent audio cross-correlation MV offsets (`video_id -> offset_ms`).
+    mv_offsets: Arc<std::sync::Mutex<std::collections::HashMap<String, i64>>>,
 }
 
 impl Backend {
@@ -1271,7 +1286,8 @@ impl Backend {
             log::warn!("proxy relay: {e:#}");
         }
         let taste = Arc::new(std::sync::Mutex::new(crate::recommend::TasteProfile::load(&data_dir)));
-        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), staged: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), backup_stream: Default::default(), clean: Default::default(), visionos_hls: Default::default(), refusals: Default::default(), songs: Default::default(), batch: Default::default(), new_playlists: Default::default(), sources: Arc::new(crate::sources::SourcesHub::new()), taste, segments: Default::default() };
+        let mv_offsets = Arc::new(std::sync::Mutex::new(load_mv_offsets(&data_dir)));
+        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), staged: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), backup_stream: Default::default(), clean: Default::default(), visionos_hls: Default::default(), refusals: Default::default(), songs: Default::default(), batch: Default::default(), new_playlists: Default::default(), sources: Arc::new(crate::sources::SourcesHub::new()), taste, segments: Default::default(), mv_offsets };
         backend.keep_signed_in();
         Ok(backend)
     }
@@ -1940,6 +1956,18 @@ impl Backend {
                         self.sponsorblock_segments(&video_id).await?
                     };
                     Resp::Segments { video_id, segments }
+                }
+                Req::SyncMvOffset { video_id, track } => {
+                    let Some((offset_ms, confidence)) = self.compute_mv_offset(&video_id, &track).await else {
+                        return Ok(None);
+                    };
+                    Resp::MvOffset { video_id, offset_ms, confidence }
+                }
+                Req::SyncPairOffset { mv_id, studio_id } => {
+                    let Some((offset_ms, confidence)) = self.compute_pair_offset(&mv_id, &studio_id).await else {
+                        return Ok(None);
+                    };
+                    Resp::PairOffset { mv_id, studio_id, offset_ms, confidence }
                 }
                 Req::ArtistPicture { id, name } => {
                     let found = ytm::search_cards(api, &name, ytm::Filter::Artists, false).await?;
@@ -2706,15 +2734,39 @@ impl Backend {
             bare_song: &bare_song,
             main_artist: &main_artist,
         };
-        let mut set = if model::is_external_id(&t.id) {
-            self.lyrics.fetch(&query, async { Ok(None) }).await
-        } else {
-            self.lyrics.fetch(&query, ytm::lyrics(&self.api, &t.id)).await
+        let captions_fut = async {
+            if !t.has_video() || model::is_external_id(&t.id) {
+                return None;
+            }
+            let vd = self.api.visitor_data(false).await.ok()?;
+            tokio::time::timeout(
+                std::time::Duration::from_secs(6),
+                innertube::timedtext_captions(&self.http(), &t.id, &vd),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+        };
+        let lyrics_fut = async {
+            if model::is_external_id(&t.id) {
+                self.lyrics.fetch(&query, async { Ok(None) }).await
+            } else {
+                self.lyrics.fetch(&query, ytm::lyrics(&self.api, &t.id)).await
+            }
+            .unwrap_or_else(|e| {
+                log::warn!("lyrics failed: {e:#}");
+                LyricsSet::default()
+            })
+        };
+        let (mut set, yt_captions) = tokio::join!(lyrics_fut, captions_fut);
+        if let Some(cc) = yt_captions
+            && !set.sources.iter().any(|l| l.provider == crate::lyrics::Provider::YoutubeCaptions)
+        {
+            log::info!("lyrics: found official YouTube Video CC ({} lines) for {}", cc.lines.len(), t.id);
+            set.sources.push(cc);
+            set.sources.sort_by_key(|l| crate::lyrics::Provider::ALL.iter().position(|p| *p == l.provider));
         }
-        .unwrap_or_else(|e| {
-            log::warn!("lyrics failed: {e:#}");
-            LyricsSet::default()
-        });
         // Dev hook: YTM_LYRICS_FAIL=<source key>[,<key>…] makes those sources come back empty.
         if let Ok(fail) = std::env::var("YTM_LYRICS_FAIL") {
             set.sources.retain(|l| !fail.split(',').any(|k| k.trim() == l.provider.key()));
@@ -3143,9 +3195,176 @@ impl Backend {
 
     /// `song_version`, but a lookup that failed or didn't finish within `wait` is an error,
     /// not `None`: a download saves a music video's own sound only when it has no song.
+    /// Measure exact `mv_time - studio_time` audio offset (in ms) for a YouTube video via
+    /// 2-band onset/RMS cross-correlation against its Studio Audio counterpart, using the app's
+    /// own `stream::decoder` (handles Opus/WebM, AAC/fMP4, HLS & local downloads natively),
+    /// with leading-silence fallback and persistent on-disk caching in `mv_sync_offsets.json`.
+    async fn compute_mv_offset(&self, video_id: &str, track: &Track) -> Option<(i64, f32)> {
+        if model::is_external_id(video_id) {
+            return None;
+        }
+        if let Some(&cached) = self.mv_offsets.lock().unwrap().get(video_id) {
+            log::info!("mv-sync: cache hit for {video_id} -> {cached:+} ms");
+            return Some((cached, 1.0));
+        }
+        // Wait briefly for `self.current` to hold `video_id`'s active stream buffer.
+        let mut mv_shared: Option<Arc<Shared>> = None;
+        for _ in 0..30 {
+            if let Some(s) = self.current.lock().unwrap().as_ref().filter(|(id, _)| id == video_id).map(|(_, s)| s.clone()) {
+                mv_shared = Some(s);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let mv_shared = mv_shared?;
+
+        // Collect up to 2 Studio Audio candidates (exact `searched_song` first, then locale-aware
+        // `search_songs` with cleaned MV title tags stripped so V-Pop/K-Pop MVs always match).
+        let mut studio_ids: Vec<String> = Vec::with_capacity(2);
+        if let Ok(Some(exact)) = tokio::time::timeout(
+            std::time::Duration::from_secs(4),
+            ytm::searched_song(&self.api, track, false),
+        )
+        .await
+        .ok()
+        .transpose()
+        .map(|o| o.flatten())
+            && exact.id != video_id
+            && !exact.has_video()
+        {
+            studio_ids.push(exact.id);
+        }
+        if studio_ids.len() < 2 {
+            let clean_title = clean_mv_title(&track.title);
+            let q = format!("{clean_title} {}", track.artist_line());
+            let cands = tokio::time::timeout(
+                std::time::Duration::from_secs(4),
+                ytm::search_songs(&self.api, q.trim(), false),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+            for c in cands {
+                if c.id != video_id && !c.has_video() && !studio_ids.contains(&c.id) {
+                    studio_ids.push(c.id);
+                    if studio_ids.len() >= 2 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Open prefetch stream(s) for candidate Studio Audio tracks via `open_stream` (natively
+        // handles Opus/WebM itag 251, AAC/MP4, HLS & local files; stops downloading on drop).
+        let mut studio_streams: Vec<(String, Arc<Shared>)> = Vec::new();
+        for sid in studio_ids {
+            if let Ok(Ok(st)) = tokio::time::timeout(
+                std::time::Duration::from_secs(6),
+                self.open_stream(&sid, true),
+            )
+            .await
+            {
+                studio_streams.push((sid, st));
+            }
+        }
+
+        let vid_log = video_id.to_owned();
+        let res = tokio::task::spawn_blocking(move || -> Option<(i64, f32)> {
+            let mv_feat = decode_audio_features(mv_shared, crate::audio::sync::MV_SCAN_SECS)?;
+            for (sid, st_shared) in studio_streams {
+                if let Some(st_feat) = decode_audio_features(st_shared, crate::audio::sync::STUDIO_SCAN_SECS)
+                    && let Some(m) = crate::audio::sync::estimate_mv_offset_ms(&mv_feat, &st_feat)
+                {
+                    log::info!("mv-sync: matched {vid_log} vs studio {sid} -> {:+} ms (conf {:.2})", m.offset_ms, m.confidence);
+                    return Some((m.offset_ms, m.confidence));
+                }
+            }
+            crate::audio::sync::estimate_leading_silence_ms(&mv_feat).map(|ms| (ms, 0.35))
+        })
+        .await
+        .ok()
+        .flatten();
+
+        if let Some((offset_ms, confidence)) = res {
+            if confidence >= crate::audio::sync::VERIFIED_CONFIDENCE {
+                self.store_mv_offset(video_id, offset_ms).await;
+            } else {
+                log::info!("mv-sync: silence fallback {video_id} -> {offset_ms:+} ms (conf {confidence:.2})");
+            }
+            Some((offset_ms, confidence))
+        } else {
+            log::info!("mv-sync: no confident match for {video_id}");
+            None
+        }
+    }
+
+    /// Measure exact `mv_time - studio_time` audio offset (in ms) between a playing Studio Audio
+    /// stream (`studio_id`) and its paired Music Video (`mv_id`) so the Video tab lip-syncs with
+    /// the audio even without YouTube Premium `segmentMap`.
+    async fn compute_pair_offset(&self, mv_id: &str, studio_id: &str) -> Option<(i64, f32)> {
+        if mv_id == studio_id || model::is_external_id(mv_id) || model::is_external_id(studio_id) {
+            return None;
+        }
+        let cache_key = format!("pair:{mv_id}:{studio_id}");
+        if let Some(&cached) = self.mv_offsets.lock().unwrap().get(&cache_key) {
+            log::info!("mv-pair-sync: cache hit {mv_id} vs {studio_id} -> {cached:+} ms");
+            return Some((cached, 1.0));
+        }
+        // Studio audio is already playing in `self.current`.
+        let mut studio_shared: Option<Arc<Shared>> = None;
+        for _ in 0..25 {
+            if let Some(s) = self.current.lock().unwrap().as_ref().filter(|(id, _)| id == studio_id).map(|(_, s)| s.clone()) {
+                studio_shared = Some(s);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        }
+        let studio_shared = studio_shared?;
+        let mv_shared = tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            self.open_stream(mv_id, true),
+        )
+        .await
+        .ok()?
+        .ok()?;
+
+        let res = tokio::task::spawn_blocking(move || -> Option<(i64, f32)> {
+            let st_feat = decode_audio_features(studio_shared, crate::audio::sync::STUDIO_SCAN_SECS)?;
+            let mv_feat = decode_audio_features(mv_shared, crate::audio::sync::MV_SCAN_SECS)?;
+            let m = crate::audio::sync::estimate_mv_offset_ms(&mv_feat, &st_feat)?;
+            Some((m.offset_ms, m.confidence))
+        })
+        .await
+        .ok()
+        .flatten();
+
+        if let Some((offset_ms, confidence)) = res {
+            log::info!("mv-pair-sync: measured {mv_id} vs {studio_id} -> {offset_ms:+} ms (conf {confidence:.2})");
+            self.store_mv_offset(&cache_key, offset_ms).await;
+            Some((offset_ms, confidence))
+        } else {
+            log::info!("mv-pair-sync: no confident match for {mv_id} vs {studio_id}");
+            None
+        }
+    }
+
+    async fn store_mv_offset(&self, key: &str, offset_ms: i64) {
+        let snapshot = {
+            let mut map = self.mv_offsets.lock().unwrap();
+            if map.len() >= 1000 {
+                map.clear();
+            }
+            map.insert(key.to_owned(), offset_ms);
+            map.clone()
+        };
+        let dir = self.data_dir.clone();
+        let _ = tokio::task::spawn_blocking(move || save_mv_offsets(&dir, &snapshot)).await;
+    }
+
     async fn find_song_version(&self, listed: &str, song_of: Option<&Track>, wait: std::time::Duration) -> anyhow::Result<Option<Track>> {
         let ext = model::is_external_id(listed);
-        let Some(video) = song_of.filter(|t| t.id == listed && (t.music_video || ext)) else { return Ok(None) };
+        let Some(video) = song_of.filter(|t| t.id == listed && (is_matchable_mv_track(t) || ext)) else { return Ok(None) };
         let clean = self.clean.load(Ordering::Relaxed);
         let id = listed.to_owned();
         if !ext && let Ok(Some(file)) = tokio::task::spawn_blocking(move || crate::downloads::playback_file(&id, true, clean)).await {
@@ -4238,8 +4457,140 @@ fn unreachable(e: &anyhow::Error) -> bool {
     !proxy_said_no && e.chain().any(|c| c.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_connect))
 }
 
+/// Whether a YouTube video track should automatically resolve to its clean Studio Audio
+/// counterpart when "Play songs instead of videos" is enabled (covering both official OMV
+/// `music_video` entries and regular YouTube MV/lyric videos, while keeping Live, Cover,
+/// Acoustic, Remix, Karaoke, and Fancam videos on their original audio).
+fn is_matchable_mv_track(t: &Track) -> bool {
+    if t.music_video {
+        return true;
+    }
+    if !t.video {
+        return false;
+    }
+    if let Some(dur) = t.duration
+        && !(60..=540).contains(&dur)
+    {
+        return false;
+    }
+    let lower = t.title.to_lowercase();
+    const KEEP_VIDEO_AUDIO: &[&str] = &[
+        "live", "cover", "acoustic", "remix", "karaoke", "fancam", "stage", "mashup",
+        "slowed", "sped up", "speed up", "nightcore", "reaction", "hour", "1h", "lofi",
+        "unplugged", "session", "concert", "tour", "performance", "beat", "instrumental",
+    ];
+    !KEEP_VIDEO_AUDIO.iter().any(|k| lower.contains(k))
+}
+
+/// Decode up to `max_secs` of PCM features from any `Shared` stream buffer (Opus/WebM,
+/// AAC/fMP4, HLS ADTS, or local file) via `stream::decoder`. Dropping the decoder cancels
+/// any remaining prefetch download blocks immediately.
+fn decode_audio_features(shared: Arc<Shared>, max_secs: usize) -> Option<crate::audio::sync::FeatureTrack> {
+    let dec = stream::decoder(shared, false).ok()?;
+    let ch = rodio::Source::channels(&dec).get() as usize;
+    let sr = rodio::Source::sample_rate(&dec).get();
+    let feat = crate::audio::sync::FeatureTrack::from_pcm(dec, ch, sr, max_secs);
+    (feat.len() > 0).then_some(feat)
+}
+
+/// Strip common YouTube MV / video decorations (`[Official MV]`, `(Official Music Video)`,
+/// `| Official Video`, `M/V`, `[4K]`, etc.) so Studio Audio search hits cleanly on V-Pop/K-Pop MVs.
+fn clean_mv_title(raw: &str) -> String {
+    let head = raw.split(['|', '｜']).next().unwrap_or(raw);
+    let mut out = String::with_capacity(head.len());
+    let mut depth_paren = 0usize;
+    let mut depth_brack = 0usize;
+    let mut buf = String::new();
+    let is_video_tag = |s: &str| {
+        let l = s.to_lowercase();
+        const TAGS: &[&str] = &[
+            "official", "mv", "m/v", "music video", "lyric", "video", "audio", "visualizer",
+            "4k", "hd", "hq", "prod.", "ost", "teaser", "performance", "ver.", "version",
+        ];
+        TAGS.iter().any(|t| l.contains(t))
+    };
+    for ch in head.chars() {
+        match ch {
+            '(' => {
+                if depth_paren == 0 && depth_brack == 0 {
+                    buf.clear();
+                } else {
+                    buf.push(ch);
+                }
+                depth_paren += 1;
+            }
+            ')' if depth_paren > 0 => {
+                depth_paren -= 1;
+                if depth_paren == 0 && depth_brack == 0 && !is_video_tag(&buf) {
+                    out.push('(');
+                    out.push_str(&buf);
+                    out.push(')');
+                }
+            }
+            '[' | '【' => {
+                if depth_paren == 0 && depth_brack == 0 {
+                    buf.clear();
+                } else {
+                    buf.push(ch);
+                }
+                depth_brack += 1;
+            }
+            ']' | '】' if depth_brack > 0 => {
+                depth_brack -= 1;
+                if depth_paren == 0 && depth_brack == 0 && !is_video_tag(&buf) {
+                    out.push('[');
+                    out.push_str(&buf);
+                    out.push(']');
+                }
+            }
+            _ if depth_paren > 0 || depth_brack > 0 => buf.push(ch),
+            _ => out.push(ch),
+        }
+    }
+    let cleaned = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    if cleaned.is_empty() { raw.trim().to_owned() } else { cleaned }
+}
+
+const MV_OFFSETS_FILE: &str = "mv_sync_offsets.json";
+
+fn load_mv_offsets(dir: &std::path::Path) -> std::collections::HashMap<String, i64> {
+    std::fs::read_to_string(dir.join(MV_OFFSETS_FILE))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_mv_offsets(dir: &std::path::Path, map: &std::collections::HashMap<String, i64>) {
+    if let Ok(json) = serde_json::to_string(map) {
+        let _ = std::fs::write(dir.join(MV_OFFSETS_FILE), json);
+    }
+}
+
 pub fn art_url(t: &Track) -> Option<String> {
     model::pick(&t.thumbs, 120).map(|u| sized(u, 544))
+}
+
+#[cfg(test)]
+mod mv_match_tests {
+    use super::*;
+
+    #[test]
+    fn matches_standard_music_videos_but_preserves_live_and_cover_audio() {
+        let mv = Track { id: "v1".into(), title: "Nơi Này Có Anh (Official MV)".into(), video: true, duration: Some(260), ..Default::default() };
+        assert!(is_matchable_mv_track(&mv));
+
+        let live = Track { id: "v2".into(), title: "Nơi Này Có Anh (Live Stage)".into(), video: true, duration: Some(260), ..Default::default() };
+        assert!(!is_matchable_mv_track(&live));
+
+        let cover = Track { id: "v3".into(), title: "Tết Đong Đầy - Acoustic Cover".into(), video: true, duration: Some(210), ..Default::default() };
+        assert!(!is_matchable_mv_track(&cover));
+
+        let long_mix = Track { id: "v4".into(), title: "Tuyển Tập Nhạc Trẻ".into(), video: true, duration: Some(3600), ..Default::default() };
+        assert!(!is_matchable_mv_track(&long_mix));
+
+        assert_eq!(clean_mv_title("Một Người Vì Thế (Official MV) | TPB [4K]"), "Một Người Vì Thế");
+        assert_eq!(clean_mv_title("To Me, Today (feat. Jin) [Official Music Video]"), "To Me, Today (feat. Jin)");
+    }
 }
 
 #[cfg(test)]

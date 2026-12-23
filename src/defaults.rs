@@ -67,7 +67,7 @@ const DEFAULT_PREFS: &[(&str, &str)] = &[
     ("lyric_offset", "0.0"),
     (
         "lyric_providers",
-        "bLyrics-richsynced,unison-richsynced,binimum-richsynced,lyricsplus-richsynced,apple-richsynced,unison-wordsynced,portato-richsynced,d_netease-wordsynced,bLyrics-synced,unison-synced,binimum-synced,lyricsplus-synced,apple-synced,lrclib-synced,legato-synced,d_netease-synced,original-retimed,unison-plain,lrclib-plain,lyricsovh-plain,d_netease-plain,yt-lyrics",
+        "bLyrics-richsynced,unison-richsynced,binimum-richsynced,lyricsplus-richsynced,apple-richsynced,unison-wordsynced,portato-richsynced,d_netease-wordsynced,bLyrics-synced,unison-synced,binimum-synced,lyricsplus-synced,apple-synced,lrclib-synced,legato-synced,d_netease-synced,yt-captions,original-retimed,unison-plain,lrclib-plain,lyricsovh-plain,d_netease-plain,yt-lyrics",
     ),
     ("lyric_scale", "1.00"),
     ("lyric_trim_line", "0.0"),
@@ -126,7 +126,7 @@ const DEFAULT_PREFS: &[(&str, &str)] = &[
     ("time_left", "0"),
     ("tray_click_plays", "0"),
     ("video_fill", "0"),
-    ("video_quality", "1080"),
+    ("video_quality", "0"),
     ("visualizer", "0"),
     ("volume_step", "5"),
     ("youtube_links", "0"),

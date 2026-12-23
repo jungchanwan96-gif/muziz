@@ -269,21 +269,23 @@ unsafe extern "C" fn vt_output_callback(
         if !base.is_null() && w > 0 && h > 0 && stride >= w * 4 {
             let step = state.max_width.map_or(1, |mw| (w / mw.max(1)).max(1));
             let (ow, oh) = (w / step, h / step);
-            let mut pixels = Vec::with_capacity(ow * oh);
+            let mut pixels = vec![egui::Color32::BLACK; ow * oh];
             if step == 1 {
                 for y in 0..h {
-                    let row = std::slice::from_raw_parts(base.add(y * stride), w * 4);
-                    for px in row.chunks_exact(4) {
-                        // BGRA -> RGBA opaque Color32.
-                        pixels.push(egui::Color32::from_rgb(px[2], px[1], px[0]));
+                    let src_row = std::slice::from_raw_parts(base.add(y * stride), w * 4);
+                    let dst_row = &mut pixels[y * w..(y + 1) * w];
+                    // Tight slice-to-slice BGRA -> opaque RGBA swizzle auto-vectorizes to ARM64 NEON.
+                    for (dst, px) in dst_row.iter_mut().zip(src_row.chunks_exact(4)) {
+                        *dst = egui::Color32::from_rgb(px[2], px[1], px[0]);
                     }
                 }
             } else {
                 for oy in 0..oh {
-                    let row = std::slice::from_raw_parts(base.add(oy * step * stride), w * 4);
-                    for ox in 0..ow {
+                    let src_row = std::slice::from_raw_parts(base.add(oy * step * stride), w * 4);
+                    let dst_row = &mut pixels[oy * ow..(oy + 1) * ow];
+                    for (ox, dst) in dst_row.iter_mut().enumerate() {
                         let off = ox * step * 4;
-                        pixels.push(egui::Color32::from_rgb(row[off + 2], row[off + 1], row[off]));
+                        *dst = egui::Color32::from_rgb(src_row[off + 2], src_row[off + 1], src_row[off]);
                     }
                 }
             }

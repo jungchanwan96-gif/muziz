@@ -63,6 +63,8 @@ pub enum Provider {
     LrclibSynced,
     LegatoSynced,
     NeteaseSynced,
+    /// Official manual YouTube video closed captions (TimedText CC), natively synced to the video.
+    YoutubeCaptions,
     OriginalRetimed,
     UnisonPlain,
     LrclibPlain,
@@ -85,7 +87,7 @@ pub enum SyncKind {
 }
 
 impl Provider {
-    pub const ALL: [Provider; 22] = [
+    pub const ALL: [Provider; 23] = [
         Provider::BLyricsRich,
         Provider::UnisonRich,
         Provider::BinimumRich,
@@ -102,6 +104,7 @@ impl Provider {
         Provider::LrclibSynced,
         Provider::LegatoSynced,
         Provider::NeteaseSynced,
+        Provider::YoutubeCaptions,
         Provider::OriginalRetimed,
         Provider::UnisonPlain,
         Provider::LrclibPlain,
@@ -129,6 +132,7 @@ impl Provider {
             Provider::LrclibSynced => "lrclib-synced",
             Provider::LegatoSynced => "legato-synced",
             Provider::NeteaseSynced => "netease-synced",
+            Provider::YoutubeCaptions => "yt-captions",
             Provider::OriginalRetimed => "original-retimed",
             Provider::UnisonPlain => "unison-plain",
             Provider::LrclibPlain => "lrclib-plain",
@@ -169,6 +173,7 @@ impl Provider {
             Provider::LegatoSynced => "KuGou (Legato)",
             Provider::NeteaseWord | Provider::NeteaseSynced | Provider::NeteasePlain => "NetEase Cloud Music",
             Provider::OriginalRetimed => crate::tr!("player-lyrics-original-retimed"),
+            Provider::YoutubeCaptions => "YouTube Video (CC)",
             Provider::YoutubePlain => "YouTube Music",
             Provider::MusixmatchSaved => "Musixmatch",
         }
@@ -183,6 +188,12 @@ impl Provider {
         matches!(self, Provider::NeteaseWord | Provider::NeteaseSynced | Provider::NeteasePlain)
     }
 
+    /// True when timestamps are already native to the exact YouTube video timeline (e.g. CC),
+    /// so studio-to-MV intro/skit offsets must never be applied.
+    pub fn is_video_native(self) -> bool {
+        matches!(self, Provider::YoutubeCaptions)
+    }
+
     pub fn sync(self) -> SyncKind {
         match self {
             Provider::BLyricsRich | Provider::UnisonRich | Provider::BinimumRich | Provider::LyricsPlusRich | Provider::AppleMusicRich => SyncKind::Syllable,
@@ -195,6 +206,7 @@ impl Provider {
             | Provider::LrclibSynced
             | Provider::LegatoSynced
             | Provider::NeteaseSynced
+            | Provider::YoutubeCaptions
             | Provider::OriginalRetimed
             | Provider::MusixmatchSaved => SyncKind::Line,
             Provider::UnisonPlain | Provider::LrclibPlain | Provider::LyricsOvhPlain | Provider::NeteasePlain | Provider::YoutubePlain => SyncKind::Unsynced,
@@ -276,7 +288,7 @@ impl UnisonCredit {
 }
 
 impl Lyrics {
-    fn new(provider: Provider, lines: Vec<Line>, language: Option<String>, songwriters: Vec<String>) -> Option<Self> {
+    pub(crate) fn new(provider: Provider, lines: Vec<Line>, language: Option<String>, songwriters: Vec<String>) -> Option<Self> {
         if lines.is_empty() {
             return None;
         }

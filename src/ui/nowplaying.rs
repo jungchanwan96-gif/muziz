@@ -2371,8 +2371,12 @@ fn set_video_fill(app: &mut App, on: bool) {
 
 /// The video's quality, a menu of the others above it.
 fn quality_button(app: &mut App, ui: &mut Ui, playing_at: Option<u32>) {
-    let label = format!("{}p", playing_at.unwrap_or(app.video_quality));
-    let g = widgets::galley(ui, &label, theme::semibold(13.0), Color32::WHITE, 80.0);
+    let label = if app.video_quality == 0 {
+        super::video_quality_label(0, playing_at)
+    } else {
+        format!("{}p", playing_at.unwrap_or(app.video_quality))
+    };
+    let g = widgets::galley(ui, &label, theme::semibold(13.0), Color32::WHITE, 140.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 44.0, 32.0), Sense::click());
     let resp = named(resp, crate::tr!("settings-video-quality")).on_hover_text(crate::tr!("settings-video-quality")).on_hover_cursor(egui::CursorIcon::PointingHand);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
@@ -2391,7 +2395,7 @@ fn quality_button(app: &mut App, ui: &mut Ui, playing_at: Option<u32>) {
 fn quality_rows(app: &mut App, ui: &mut Ui) {
     menu_caption(ui, crate::tr!("settings-video-quality"));
     for q in super::VIDEO_QUALITIES {
-        if super::pages::option_row(ui, &format!("{q}p"), q == app.video_quality).clicked() {
+        if super::pages::option_row(ui, &super::video_quality_label(q, None), q == app.video_quality).clicked() {
             set_video_quality(app, q);
             ui.close();
         }
@@ -2676,6 +2680,9 @@ pub(super) fn video_frame(app: &mut App, ctx: &egui::Context, track: &crate::mod
         app.glow = None;
         app.backend.request(crate::backend::Req::VideoStream { video_id: track.id.clone(), max_height: app.video_quality });
     }
+    // When showing a paired MV video over a Studio Audio track without a known YouTube offset,
+    // compute exact acoustic A/V sync in the background so lips & beats lock tightly.
+    app.ensure_pair_sync(&track.id);
     // On its way at another quality: the last picture stays up meanwhile.
     let offset_ms = app.video_clock_offset_ms();
     let Some(player) = app.video.as_ref()?.1.as_ref() else { return app.video_frame.clone() };
@@ -2685,9 +2692,10 @@ pub(super) fn video_frame(app: &mut App, ctx: &egui::Context, track: &crate::mod
         return None;
     }
     if let Some(frame) = player.take_due() {
+        let now = ctx.input(|i| i.time);
         // The background following the picture, a few times a second.
-        if app.look().background.video_backdrop && ctx.input(|i| i.time) - app.video_art_at > 0.25 {
-            app.video_art_at = ctx.input(|i| i.time);
+        if app.look().background.video_backdrop && now - app.video_art_at > 0.25 {
+            app.video_art_at = now;
             if let (Some(bg), Some(mut art)) = (&app.bg, crate::art::from_frame(&frame.image)) {
                 let v = crate::preset::active().background.video;
                 // `from_frame` is about as soft as the art's usual six.
@@ -2698,7 +2706,10 @@ pub(super) fn video_frame(app: &mut App, ctx: &egui::Context, track: &crate::mod
                 bg.set_live(art);
             }
         }
-        if app.ambient_light {
+        // Ambient glow is exponentially smoothed (~0.3s), so sampling at ~15 Hz looks identical
+        // while saving 75% of per-frame CPU pixel scans during 60 fps playback.
+        if app.ambient_light && (app.glow.is_none() || now - app.video_glow_at >= 0.066) {
+            app.video_glow_at = now;
             let colors = crate::video::glow_colors(&frame.image);
             match &mut app.glow {
                 Some(glow) => glow.target = colors,
@@ -2712,7 +2723,6 @@ pub(super) fn video_frame(app: &mut App, ctx: &egui::Context, track: &crate::mod
         }
         // Where its own black bars are, for filling/cropping the container: a few times a second,
         // the picture widening as brighter frames show more of it.
-        let now = ctx.input(|i| i.time);
         if app.video_fill && now - app.video_content_at > 0.5 {
             app.video_content_at = now;
             if let Some(seen) = crate::video::content_uv(&frame.image) {
@@ -2724,8 +2734,16 @@ pub(super) fn video_frame(app: &mut App, ctx: &egui::Context, track: &crate::mod
             None => app.video_frame = Some(ctx.load_texture("music-video", frame.image, egui::TextureOptions::LINEAR)),
         }
     }
+    let next_in = player.next_frame_in();
     if app.playing() {
-        super::pace::repaint_smooth(ctx);
+        // Bypass `frame_pace`'s 12 ms sleep and unfocused PiP 24 fps throttle while playing video,
+        // waking right on time for the next PTS boundary for native YouTube-smooth 30/60 fps motion.
+        app.full_rate_frame = true;
+        match next_in {
+            Some(wait) if wait <= std::time::Duration::from_millis(8) => ctx.request_repaint(),
+            Some(wait) => super::pace::repaint_after(ctx, wait.min(std::time::Duration::from_millis(16))),
+            None => super::pace::repaint_after(ctx, std::time::Duration::from_millis(16)),
+        }
     } else if app.video_frame.is_none() || player.wants_preview() {
         // Paused or still loading / post-seek: the frame shows as soon as it lands.
         ctx.request_repaint_after(std::time::Duration::from_millis(80));
@@ -2859,9 +2877,19 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
     let frame = karaoke::Frame { lyrics, key, roman, trans, t, playing, now, rect: lyrics_rect, style, accent, centered, own, fullscreen, glass_chip, quick_scroll, soft: false, copy_menu: true };
     // The view lives in `app`; the frame borrows `app` for decorations, so swap it out.
     let mut view = std::mem::take(&mut app.lyric_view);
-    let out = if karaoke::dev_off("view") { karaoke::Out { seek: None, animating: true, user_scrolling: false, active_h: 0.0, copied: None } } else { view.show(ui, frame) };
+    let out = if karaoke::dev_off("view") { karaoke::Out { seek: None, animating: true, user_scrolling: false, active_h: 0.0, copied: None, sync_here_ms: None } } else { view.show(ui, frame) };
     app.lyric_view = view;
     copied_toast(app, out.copied);
+    if let Some(line_start_ms) = out.sync_here_ms {
+        let base_off = app.lyric_prefs.offset(id, lyrics.provider, lyrics.sync == Sync::Word)
+            - app.lyric_prefs.song_offset(id, lyrics.provider) as f64;
+        let new_song_off = (pos - line_start_ms as f64 / 1000.0 - base_off) as f32;
+        let clamped = new_song_off.clamp(-120.0, 120.0);
+        app.lyric_prefs.set_song_offset(id, lyrics.provider, clamped);
+        app.lyric_view.reset();
+        app.video_lyric_view.reset();
+        app.toast(format!("Đã khớp lời bài hát ({clamped:+.1}s)"));
+    }
     if let Some(s) = out.seek {
         // The line's time on the player's clock: `t` above, the other way round.
         let at = app.lyric_seek_target(id, lyrics, s);
@@ -3251,6 +3279,21 @@ fn lyric_options(app: &mut App, ui: &mut Ui) {
     }
     if mini_icon(&mut sub, icon::CHEVRON_LEFT, crate::tr!("player-lyrics-earlier"), true).clicked() {
         app.lyric_prefs.set_song_offset(&id, shown, off - 0.1);
+    }
+    if let Some(auto_s) = app
+        .mv_auto_offset
+        .as_ref()
+        .filter(|(vid, s, _)| vid == &id && s.abs() > 0.05 && !shown.is_video_native())
+        .map(|(_, s, _)| *s)
+    {
+        let (arow, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+        ui.painter().text(
+            pos2(arow.left() + 12.0, arow.center().y),
+            egui::Align2::LEFT_CENTER,
+            format!("Tự động khớp MV: {auto_s:+.1}s"),
+            theme::regular(11.5),
+            Color32::from_rgb(138, 232, 182),
+        );
     }
     if let Some(p) = pick.filter(|p| *p != shown) {
         app.lyric_prefs.pick(&id, set, p);

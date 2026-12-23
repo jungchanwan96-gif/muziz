@@ -1945,18 +1945,23 @@ impl MascotState {
             self.spatial_boost_until = now + 8.5;
         }
         self.prev_spatial_or_ai = sig.spatial_or_ai;
-        let combo_now = sig.playing && sig.lyrics_open && sig.spatial_or_ai;
-        if combo_now {
+        // Whenever Lyrics are open while playing, periodically alternate between Karaoke (`Mood::Lyrics`)
+        // and live music-reactive moods (Disco / EDM / DJ / Sad / Chill / Spatial) so Mochi never gets
+        // stuck indefinitely in Karaoke animation!
+        let lyrics_cycle_now = sig.playing && sig.lyrics_open;
+        if lyrics_cycle_now {
             if !self.combo_active || now >= self.combo_switch_at {
                 self.combo_pick_lyrics = if self.combo_active {
-                    if self.next_rand() < 0.72 { !self.combo_pick_lyrics } else { self.combo_pick_lyrics }
+                    // Alternate smoothly (~80% flip rate) so Mochi regularly mixes singing with dancing/vibing.
+                    if self.next_rand() < 0.80 { !self.combo_pick_lyrics } else { self.combo_pick_lyrics }
                 } else {
-                    self.next_rand() >= 0.5
+                    // Start briefly with Karaoke when freshly opening Lyrics, then flow into song moods.
+                    true
                 };
-                self.combo_switch_at = now + 10.0 + self.next_rand() as f64 * 8.0;
+                self.combo_switch_at = now + 8.0 + self.next_rand() as f64 * 6.0;
             }
         }
-        self.combo_active = combo_now;
+        self.combo_active = lyrics_cycle_now;
 
         // 3. Detect play/pause transitions & wake immediately from sleep on any user interaction.
         if sig.user_interacted || sig.searching || sig.shazam_listening {
@@ -2352,18 +2357,11 @@ pub fn resolve_mood(
         if sig.sleep_timer_on {
             return Mood::Sleep;
         }
-        // When BOTH Lyrics + Spatial/AI are open simultaneously, randomly alternate between them.
-        if sig.lyrics_open && sig.spatial_or_ai {
-            return if combo_pick_lyrics { Mood::Lyrics } else { Mood::Spatial };
-        }
-        if sig.lyrics_open {
-            return Mood::Lyrics;
-        }
         // Spatial/AI Sound celebration pulse when toggled ON (never permanently overshadows song moods!).
         if sig.spatial_or_ai && spatial_boost_active {
             return Mood::Spatial;
         }
-        return match song_vibe {
+        let music_mood = match song_vibe {
             SongVibe::SadBallad => {
                 // Sad ballad stays emotionally true even when the vocal chorus gets loud!
                 if music_phase == MusicPhase::Soft || vibe_score <= -2.2 || danceability < 0.36 {
@@ -2384,21 +2382,38 @@ pub fn resolve_mood(
             }
             SongVibe::ChillGroove => {
                 if disco_affinity {
-                    return Mood::Disco;
-                }
-                match music_phase {
-                    MusicPhase::Soft => if danceability < 0.34 { Mood::Sad } else { Mood::Chill },
-                    MusicPhase::Normal => Mood::Chill,
-                    MusicPhase::Climax => {
-                        if danceability >= 0.46 {
-                            party_style.to_mood()
-                        } else {
-                            Mood::Chill
+                    Mood::Disco
+                } else {
+                    match music_phase {
+                        MusicPhase::Soft => if danceability < 0.34 { Mood::Sad } else { Mood::Chill },
+                        MusicPhase::Normal => Mood::Chill,
+                        MusicPhase::Climax => {
+                            if danceability >= 0.46 {
+                                party_style.to_mood()
+                            } else {
+                                Mood::Chill
+                            }
                         }
                     }
                 }
             }
         };
+        if sig.lyrics_open {
+            // During high-energy drops/climax, immediately follow the music (Disco/EDM/DJ/Sad)
+            // instead of staying stuck in Karaoke; otherwise alternate smoothly between Karaoke
+            // and the song's live mood (or Spatial when both Lyrics + Spatial are on).
+            if music_phase == MusicPhase::Climax && matches!(music_mood, Mood::Disco | Mood::Edm | Mood::Dj) {
+                return music_mood;
+            }
+            if combo_pick_lyrics {
+                return Mood::Lyrics;
+            }
+            if sig.spatial_or_ai && matches!(music_mood, Mood::Chill) {
+                return Mood::Spatial;
+            }
+            return music_mood;
+        }
+        return music_mood;
     }
     // Not playing: Idle -> Sleep -> DeepSleep
     if idle_secs >= 360.0 || (sig.is_late_night && idle_secs >= 120.0) {
@@ -4064,11 +4079,15 @@ mod tests {
         assert_eq!(resolve_mood(s, 0.0, 0.5, false, SongVibe::ChillGroove, 0.0, false, MusicPhase::Normal, 0.3, PartyStyle::Edm, true, true, false, false), Mood::Love);
         assert_eq!(resolve_mood(s, 0.0, 0.5, false, SongVibe::ChillGroove, 0.0, false, MusicPhase::Normal, 0.3, PartyStyle::Edm, true, false, true, false), Mood::Dj);
 
-        // Lyrics + Spatial random combo
+        // Lyrics open dynamically mixes Karaoke (`Mood::Lyrics`) with live music moods & Spatial!
         s.spatial_or_ai = true;
         s.lyrics_open = true;
         assert_eq!(resolve_mood(s, 0.0, 0.5, false, SongVibe::ChillGroove, 0.0, false, MusicPhase::Normal, 0.3, PartyStyle::Edm, true, false, false, false), Mood::Lyrics);
         assert_eq!(resolve_mood(s, 0.0, 0.5, false, SongVibe::ChillGroove, 0.0, false, MusicPhase::Normal, 0.3, PartyStyle::Edm, false, false, false, false), Mood::Spatial);
+        // Even with Lyrics open, a song climax reacts immediately to the music (EDM/Disco) instead of freezing in Karaoke!
+        s.spatial_or_ai = false;
+        assert_eq!(resolve_mood(s, 0.0, 0.5, false, SongVibe::UpbeatParty, 3.0, true, MusicPhase::Climax, 0.7, PartyStyle::Disco, true, false, false, false), Mood::Disco);
+        assert_eq!(resolve_mood(s, 0.0, 0.5, false, SongVibe::SadBallad, -3.0, false, MusicPhase::Soft, 0.2, PartyStyle::Edm, false, false, false, false), Mood::Sad);
 
         // Search typing & Shazam both map to Searching (`Mood::Shazam`)
         s.buffering = true;

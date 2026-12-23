@@ -593,6 +593,8 @@ pub struct App {
     page_insets: [f32; 2],
     /// When a video's picture last went to the background, and the cover to go back to.
     video_art_at: f64,
+    /// When the video ambient glow last sampled frame pixels (throttled to ~15 Hz).
+    video_glow_at: f64,
     track_art: Option<crate::art::Art>,
     /// How far the page is scrolled.
     page_scrolled: f32,
@@ -1021,6 +1023,16 @@ pub struct App {
     /// Non-empty when the currently playing track automatically bypassed an MV intro
     /// (clean Audio/Topic fallback or SponsorBlock intro skip), displayed as a compact badge.
     mv_intro_skipped: Option<String>,
+    /// Automatically measured audio cross-correlation offset (`video_id`, `mv_time - studio_time` in secs, `confidence`)
+    /// for a playing YouTube video so studio-timed lyrics lock onto the MV vocals.
+    mv_auto_offset: Option<(String, f64, f32)>,
+    /// Whether `Req::SyncMvOffset` was already requested for this `video_id`.
+    mv_sync_asked: Option<String>,
+    /// Measured A/V sync offset (`(mv_id, studio_id) -> offset_ms`) so the Video tab lip-syncs
+    /// with Studio Audio even without YouTube Premium `segmentMap`.
+    pair_offsets: std::collections::HashMap<(String, String), i64>,
+    /// `(mv_id, studio_id)` pairs for which `Req::SyncPairOffset` has already been dispatched.
+    pair_sync_asked: std::collections::HashSet<(String, String)>,
     /// The mini player: the window shrunk to a strip.
     mini: mini::Mini,
     /// Every source's lyrics for the current song (by video ID).
@@ -1317,6 +1329,7 @@ impl App {
             page_insets: [0.0, 0.0],
             page_scrolled: 0.0,
             video_art_at: 0.0,
+            video_glow_at: 0.0,
             track_art: None,
             loading: false,
             load_failed: false,
@@ -1438,7 +1451,7 @@ impl App {
             backup_setting_highlight_until: 0.0,
             play_songs: get("play_songs").is_none_or(|v| v == "1"),
             show_video: dev_var("YTM_VIDEO").is_some() || get("show_video").is_some_and(|v| v == "1"),
-            video_quality: get("video_quality").and_then(|v| v.parse().ok()).filter(|h| VIDEO_QUALITIES.contains(h)).unwrap_or(720),
+            video_quality: get("video_quality").and_then(|v| v.parse().ok()).filter(|h| VIDEO_QUALITIES.contains(h)).unwrap_or(0),
             video: None,
             video_frame: None,
             video_fill: get("video_fill").is_some_and(|v| v == "1"),
@@ -1627,6 +1640,10 @@ impl App {
             pending_mini_after_fs: None,
             chill_night: false,
             mv_intro_skipped: None,
+            mv_auto_offset: None,
+            mv_sync_asked: None,
+            pair_offsets: std::collections::HashMap::new(),
+            pair_sync_asked: std::collections::HashSet::new(),
             mini: mini::Mini::load(get),
             lyrics: None,
             lyrics_extras: None,
@@ -2975,8 +2992,13 @@ impl eframe::App for App {
             ctx.request_repaint();
         } else if playing {
             if self.np_open {
-                // Now Playing (turntable, waveform, synced lyrics): adaptive monitor cadence.
-                pace::repaint_smooth(ctx);
+                let video_drives_cadence = self.shown_video().is_some()
+                    && (self.fullscreen || self.np_tab != NpTab::Lyrics)
+                    && self.video.as_ref().is_some_and(|(_, p)| p.as_ref().is_some_and(|p| !p.failed()));
+                if !video_drives_cadence {
+                    // Now Playing (turntable, waveform, synced lyrics): adaptive monitor cadence.
+                    pace::repaint_smooth(ctx);
+                }
             } else {
                 // Browsing pages while playing: 30 FPS focused (fluid with SmoothedRig & monotonic
                 // beat phase while keeping CPU/GPU cool), throttling gracefully when unfocused/low-power.
@@ -3350,7 +3372,7 @@ impl eframe::App for App {
             let mut builder = egui::UiBuilder::new().max_rect(shifted);
             if let Some(layer) = over_np {
                 builder = builder.layer_id(layer);
-                bar_layer_state(&ctx, layer, shell::floating_rect(self.look(), shifted));
+                bar_layer_state(&ctx, layer, shell::floating_rect_with_sleep(self.look(), shifted, self.sleep.is_some()));
             }
             let mut bar = ui.new_child(builder);
             bar.set_clip_rect(screen);
@@ -3695,9 +3717,20 @@ impl eframe::App for App {
 
 const SESSION_KEY: &str = "session";
 
-/// The heights offered for music videos. Decoding is on the CPU: 720p is easy, 1080p takes
-/// about three times as much.
-const VIDEO_QUALITIES: [u32; 4] = [1080, 720, 480, 360];
+/// The heights offered for music videos (`0` = Auto adaptive bitrate matching network speed).
+const VIDEO_QUALITIES: [u32; 5] = [0, 1080, 720, 480, 360];
+
+/// Human-readable label for a video quality setting (`0` = `"Auto"`, optionally showing active ABR height).
+pub(super) fn video_quality_label(q: u32, playing_at: Option<u32>) -> String {
+    if q == 0 {
+        match playing_at.filter(|&h| h > 0) {
+            Some(h) => format!("Auto ({h}p)"),
+            None => "Auto".to_owned(),
+        }
+    } else {
+        format!("{q}p")
+    }
+}
 
 /// The pointer moving wakes a frame per event, up to the monitor's rate, and each of those
 /// asks for more: frames wait for 60 fps unless the listener is doing something that wants

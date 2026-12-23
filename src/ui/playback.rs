@@ -579,9 +579,41 @@ impl App {
             return 0;
         }
         let Some(current) = self.current() else { return 0 };
-        self.cached_music_video(current)
+        let from_yt = self
+            .cached_music_video(current)
             .filter(|m| m.video.id == video.id)
-            .map_or(0, |m| m.offset_ms)
+            .map_or(0, |m| m.offset_ms);
+        if from_yt != 0 {
+            return from_yt;
+        }
+        if let Some(&pair_ms) = self.pair_offsets.get(&(video.id.clone(), audio.id.clone())) {
+            return pair_ms;
+        }
+        self.mv_auto_offset
+            .as_ref()
+            .filter(|(id, _, _)| id == &video.id)
+            .map_or(0, |(_, s, _)| (s * 1000.0).round() as i64)
+    }
+
+    /// Trigger background audio cross-correlation when the Video tab shows an MV (`mv_id`)
+    /// paired with a different Studio Audio track (`playing_track().id`) that has no known offset yet.
+    pub(super) fn ensure_pair_sync(&mut self, mv_id: &str) {
+        let Some(audio_id) = self.playing_id().map(str::to_owned) else { return };
+        if audio_id == mv_id || crate::model::is_external_id(mv_id) || crate::model::is_external_id(&audio_id) {
+            return;
+        }
+        if self.video_clock_offset_ms() != 0 {
+            return;
+        }
+        let key = (mv_id.to_owned(), audio_id.clone());
+        if self.pair_sync_asked.contains(&key) {
+            return;
+        }
+        if self.pair_sync_asked.len() >= 256 {
+            self.pair_sync_asked.clear();
+        }
+        self.pair_sync_asked.insert(key);
+        self.backend.request(Req::SyncPairOffset { mv_id: mv_id.to_owned(), studio_id: audio_id });
     }
 
     /// What the Song/Video switch shows picked: always defaults to Song (`false`) on every
@@ -817,6 +849,8 @@ impl App {
 
     /// Lyrics and SponsorBlock segments for `playing`, which timing is its own.
     pub(super) fn refresh_lyrics(&mut self, playing: Track) {
+        let is_video = playing.has_video();
+        let sync_track = playing.clone();
         self.lyrics = None;
         self.lyrics_extras = None;
         self.extras_asked = None;
@@ -825,7 +859,15 @@ impl App {
         self.backend.request(Req::Lyrics(playing));
         self.segments = None;
         self.mv_intro_skipped = None;
+        self.mv_auto_offset = None;
+        self.mv_sync_asked = None;
         self.request_segments();
+        // Start acoustic MV-to-Studio cross-correlation immediately in parallel when playing a
+        // YouTube video directly, without waiting on SponsorBlock.
+        if is_video && !crate::model::is_external_id(&sync_track.id) {
+            self.mv_sync_asked = Some(sync_track.id.clone());
+            self.backend.request(Req::SyncMvOffset { video_id: sync_track.id.clone(), track: sync_track });
+        }
     }
 
     /// Keep the queue topped up so autoplay never stalls at the end; a playlist still
@@ -1126,6 +1168,9 @@ impl App {
     /// Non-music MV intro/intermission breaks that should be subtracted from the playback
     /// clock when displaying studio-timed `lyrics` over a music video.
     pub(super) fn mv_lyric_breaks(&self, id: &str, lyrics: &crate::lyrics::Lyrics) -> Vec<(f64, f64)> {
+        if lyrics.provider.is_video_native() {
+            return Vec::new();
+        }
         let Some((seg_id, segs)) = &self.segments else { return Vec::new() };
         if seg_id != id || segs.is_empty() {
             return Vec::new();
@@ -1146,15 +1191,44 @@ impl App {
         }
     }
 
+    /// Automatic audio cross-correlation MV offset (`(mv_time - studio_time_secs, confidence)`)
+    /// applied when the active lyrics are studio-timed on a YouTube video.
+    pub(super) fn mv_auto_offset_for(&self, id: &str, lyrics: &crate::lyrics::Lyrics) -> Option<(f64, f32)> {
+        if lyrics.provider.is_video_native() || lyrics.sync == crate::lyrics::Sync::None {
+            return None;
+        }
+        self.mv_auto_offset
+            .as_ref()
+            .filter(|(vid, _, _)| vid == id)
+            .map(|(_, s, conf)| (*s, *conf))
+    }
+
     /// Audible playback position mapped onto the studio lyrics timeline (removing output
-    /// buffer latency and any non-music MV intro/skit segments when lyrics are studio-timed).
+    /// buffer latency and any cross-correlated MV intro offset or SponsorBlock non-music breaks).
     pub(super) fn lyric_pos_raw(&self, id: &str, lyrics: &crate::lyrics::Lyrics) -> f64 {
         let audible = (self.audio.status.position_smooth().as_secs_f64() - self.audio.status.lyric_latency().as_secs_f64()).max(0.0);
+        if lyrics.provider.is_video_native() {
+            return audible;
+        }
         let breaks = self.mv_lyric_breaks(id, lyrics);
-        if breaks.is_empty() {
-            audible
+        if let Some((auto_off, conf)) = self.mv_auto_offset_for(id, lyrics)
+            && conf >= crate::audio::sync::VERIFIED_CONFIDENCE
+        {
+            // Verified acoustic cross-correlation is exact to ~10 ms for the intro; layer any
+            // mid-song SponsorBlock skits (`start > 15s`) on top when present.
+            let mid_breaks: Vec<(f64, f64)> = breaks.into_iter().filter(|(s, _)| *s > 15.0).collect();
+            let after_mid = if mid_breaks.is_empty() { audible } else { crate::sponsorblock::video_to_studio_time(audible, &mid_breaks) };
+            return (after_mid - auto_off).max(0.0);
+        }
+        if !breaks.is_empty() {
+            return crate::sponsorblock::video_to_studio_time(audible, &breaks);
+        }
+        if let Some((auto_off, _)) = self.mv_auto_offset_for(id, lyrics)
+            && auto_off.abs() > 0.05
+        {
+            (audible - auto_off).max(0.0)
         } else {
-            crate::sponsorblock::video_to_studio_time(audible, &breaks)
+            audible
         }
     }
 
@@ -1162,11 +1236,22 @@ impl App {
     /// the audio player's clock so seeking lands on the exact vocal line even in MVs with intros.
     pub(super) fn lyric_seek_target(&self, id: &str, lyrics: &crate::lyrics::Lyrics, studio_s: f64) -> f64 {
         let with_offset = studio_s + self.lyric_prefs.offset(id, lyrics.provider, lyrics.sync == crate::lyrics::Sync::Word);
-        let breaks = self.mv_lyric_breaks(id, lyrics);
-        let on_video = if breaks.is_empty() {
+        let on_video = if lyrics.provider.is_video_native() {
             with_offset
         } else {
-            crate::sponsorblock::studio_to_video_time(with_offset, &breaks)
+            let breaks = self.mv_lyric_breaks(id, lyrics);
+            if let Some((auto_off, conf)) = self.mv_auto_offset_for(id, lyrics)
+                && conf >= crate::audio::sync::VERIFIED_CONFIDENCE
+            {
+                let mid_breaks: Vec<(f64, f64)> = breaks.into_iter().filter(|(s, _)| *s > 15.0).collect();
+                let shifted = (with_offset + auto_off).max(0.0);
+                if mid_breaks.is_empty() { shifted } else { crate::sponsorblock::studio_to_video_time(shifted, &mid_breaks) }
+            } else if !breaks.is_empty() {
+                crate::sponsorblock::studio_to_video_time(with_offset, &breaks)
+            } else {
+                let off = self.mv_auto_offset_for(id, lyrics).map_or(0.0, |(s, _)| s);
+                (with_offset + off).max(0.0)
+            }
         };
         (on_video + self.audio.status.lyric_latency().as_secs_f64()).max(0.0)
     }
