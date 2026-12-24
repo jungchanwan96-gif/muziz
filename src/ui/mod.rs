@@ -641,6 +641,10 @@ pub struct App {
     explore: Option<Explore>,
     explore_fetched_at: Option<std::time::Instant>,
     explore_prefetched: bool,
+    /// User-selected region code for Explore's Charts (`"VN"`, `"ZZ"`, `"US"`, …).
+    chart_country: Option<String>,
+    /// True while switching Explore's Charts region in place.
+    charts_loading: bool,
     /// The Moods & genres category last opened.
     mood: Option<crate::ytm::MoodPage>,
     mood_fetched_at: Option<std::time::Instant>,
@@ -1357,6 +1361,8 @@ impl App {
             explore: None,
             explore_fetched_at: None,
             explore_prefetched: false,
+            chart_country: None,
+            charts_loading: false,
             mood: None,
             mood_fetched_at: None,
             mood_cache: Vec::new(),
@@ -2038,7 +2044,10 @@ impl App {
                 if self.explore.is_some() && is_fresh(self.explore_fetched_at, EXPLORE_TTL) {
                     None
                 } else {
-                    Some(Req::Explore(self.preferred_artist_ids()))
+                    Some(Req::Explore {
+                        preferred: self.preferred_artist_ids(),
+                        chart_country: self.chart_country.clone(),
+                    })
                 }
             }
             Page::Mood(p) => {

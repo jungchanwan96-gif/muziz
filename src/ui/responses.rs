@@ -231,10 +231,26 @@ impl App {
                 }
             }
             Resp::Explore(e) => {
+                self.chart_country = Some(e.chart_country.clone());
+                self.charts_loading = false;
                 self.explore = Some(e);
                 self.explore_fetched_at = Some(std::time::Instant::now());
                 if self.page == Page::Explore {
                     self.loading = false;
+                }
+            }
+            Resp::Charts { country, charts } => {
+                if self.chart_country.as_deref() == Some(country.as_str()) {
+                    self.charts_loading = false;
+                    if let Some(e) = &mut self.explore {
+                        e.charts = charts.playlists;
+                        e.top = charts.top;
+                        e.top_artists = charts.top_artists;
+                        e.chart_country = charts.selected_country;
+                        if !charts.countries.is_empty() {
+                            e.chart_countries = charts.countries;
+                        }
+                    }
                 }
             }
             Resp::Mood(m) => {
@@ -1115,7 +1131,10 @@ impl App {
         // Explore in the background so the very first visit to Explore opens at 0ms.
         if !self.explore_prefetched && self.explore.is_none() && std::env::var_os("YTM_SMOKE").is_none() {
             self.explore_prefetched = true;
-            self.backend.request(Req::Explore(self.preferred_artist_ids()));
+            self.backend.request(Req::Explore {
+                preferred: self.preferred_artist_ids(),
+                chart_country: self.chart_country.clone(),
+            });
         }
     }
 
@@ -1391,6 +1410,7 @@ impl App {
         self.artist_cache.clear();
         self.explore_fetched_at = None;
         self.explore_prefetched = false;
+        self.charts_loading = false;
         self.mood_cache.clear();
         self.mood_fetched_at = None;
         self.subscriptions = Default::default();
@@ -1464,6 +1484,7 @@ impl App {
         if page {
             self.loading = false;
         }
+        self.charts_loading = false;
         if home {
             self.home_loading = false;
         }

@@ -197,6 +197,11 @@ impl App {
         let tracks = super::lists::Lists::load_local_likes_disk(self.backend.data_dir(), &scope);
         for t in &tracks {
             self.liked.insert(t.id.clone());
+            self.ratings.sync_from_liked_list(&t.id);
+            if let Some(s) = t.stands_for.as_deref() {
+                self.liked.insert(s.to_owned());
+                self.ratings.sync_from_liked_list(s);
+            }
         }
         self.lists.set_local_likes(tracks);
     }
@@ -420,7 +425,19 @@ impl App {
         if id == LIKED_MUSIC
             && let Some(o) = self.lists.get(LIKED_MUSIC)
         {
-            self.liked = o.c.tracks.iter().map(|t| t.id.clone()).collect();
+            self.liked.clear();
+            for t in &o.c.tracks {
+                self.liked.insert(t.id.clone());
+                if !self.unliking_soon(&t.id) && !self.lists.edits.has_pending_unlike(&t.id) {
+                    self.ratings.sync_from_liked_list(&t.id);
+                }
+                if let Some(s) = t.stands_for.as_deref() {
+                    self.liked.insert(s.to_owned());
+                    if !self.unliking_soon(s) && !self.lists.edits.has_pending_unlike(s) {
+                        self.ratings.sync_from_liked_list(s);
+                    }
+                }
+            }
             log::debug!("hearts: {} liked (from Liked Music's first page or whole copy)", self.liked.len());
         }
         if let Arrival::Done(done) = arrival {
@@ -448,7 +465,18 @@ impl App {
         let Some(page) = self.lists.page(&id, load, tracks, set_ids, more, &keep) else { return };
         if id == LIKED_MUSIC {
             if page.kept {
-                self.liked.extend(page.tracks.iter().map(|t| t.id.clone()));
+                for t in &page.tracks {
+                    self.liked.insert(t.id.clone());
+                    if !self.unliking_soon(&t.id) && !self.lists.edits.has_pending_unlike(&t.id) {
+                        self.ratings.sync_from_liked_list(&t.id);
+                    }
+                    if let Some(s) = t.stands_for.as_deref() {
+                        self.liked.insert(s.to_owned());
+                        if !self.unliking_soon(s) && !self.lists.edits.has_pending_unlike(s) {
+                            self.ratings.sync_from_liked_list(s);
+                        }
+                    }
+                }
             }
             log::debug!("hearts: {} liked", self.liked.len());
         }

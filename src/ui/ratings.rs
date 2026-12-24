@@ -311,6 +311,20 @@ impl Ratings {
         self.entries.insert(id.to_owned(), Entry::Confirmed(rating));
     }
 
+    /// Promotes any stale cached read (`Indifferent` / `None` / `RetryAt` / in-flight) to `Like`
+    /// when `LIKED_MUSIC` (`VLLM` or local likes) confirms the track is liked, without ever
+    /// overriding an explicit user `Confirmed(Indifferent | Dislike)` action.
+    pub fn sync_from_liked_list(&mut self, id: &str) {
+        if !self.is_confirmed_not_liked(id) {
+            self.entries.insert(id.to_owned(), Entry::Ready(Some(SongRating::Like)));
+        }
+    }
+
+    /// True when the user explicitly unliked or disliked `id` in this session.
+    pub fn is_confirmed_not_liked(&self, id: &str) -> bool {
+        matches!(self.entries.get(id), Some(Entry::Confirmed(SongRating::Indifferent | SongRating::Dislike)))
+    }
+
     pub fn refresh(&mut self) {
         self.entries.clear();
     }
@@ -491,7 +505,22 @@ impl App {
             .map(|(_, id)| id.clone())
             .collect();
         self.ratings.sync(&self.backend, ctx, now, &fetch);
-        let mut ratings: HashMap<_, _> = wanted.iter().filter_map(|id| Some((id.clone(), self.ratings.get(id)?))).collect();
+        let mut ratings: HashMap<_, _> = wanted
+            .iter()
+            .filter_map(|id| {
+                // Any track present in `self.liked` (Synced VLLM or local likes) that wasn't
+                // explicitly unliked/disliked by the user must show an active red heart, even if
+                // an earlier YouTube `next` read cached stale `Indifferent` for one half of it.
+                if self.liked.contains(id)
+                    && !self.unliking_soon(id)
+                    && !self.lists.edits.has_pending_unlike(id)
+                    && !self.ratings.is_confirmed_not_liked(id)
+                {
+                    return Some((id.clone(), SongRating::Like));
+                }
+                Some((id.clone(), self.ratings.get(id)?))
+            })
+            .collect();
         ratings.extend(self.pending_unlikes().iter().map(|id| (id.clone(), SongRating::Indifferent)));
         ctx.data_mut(|d| d.insert_temp(rows_id(), Rows {
             enabled,
@@ -646,6 +675,23 @@ mod tests {
     }
 
     #[test]
+    fn liked_list_sync_promotes_stale_indifferent_without_overriding_confirmed_unlike() {
+        let mut ratings = Ratings::default();
+        // Stale `Indifferent` read cached earlier (e.g. before VLLM synced) -> promoted to Like!
+        ratings.entries.insert("a".into(), Entry::Ready(Some(SongRating::Indifferent)));
+        ratings.sync_from_liked_list("a");
+        assert_eq!(ratings.get("a"), Some(SongRating::Like));
+
+        // Explicit user unlike (`Confirmed(Indifferent)`) or dislike must NOT be overridden!
+        ratings.confirm("b", SongRating::Indifferent);
+        ratings.sync_from_liked_list("b");
+        assert_eq!(ratings.get("b"), Some(SongRating::Indifferent));
+        ratings.confirm("c", SongRating::Dislike);
+        ratings.sync_from_liked_list("c");
+        assert_eq!(ratings.get("c"), Some(SongRating::Dislike));
+    }
+
+    #[test]
     fn coming_back_to_the_window_asks_again_only_after_a_while() {
         let mut ratings = Ratings::default();
         let mut focused = false;
@@ -701,7 +747,7 @@ mod tests {
                 let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), time: Some(time), events, ..Default::default() };
                 let mut output = ctx.run_ui(input, |ui| {
                     row_middle = ui.cursor().min + vec2(100.0, look.height / 2.0);
-                    slot = ui.cursor().min + vec2(ui.available_width() - 41.0 - look.pad - 52.0 - 14.0, look.height / 2.0);
+                    slot = ui.cursor().min + vec2(ui.available_width() - 50.0, look.height / 2.0);
                     played = widgets::track_row(ui, &track, &opts, &mut acts).clicked();
                 });
                 output.textures_delta.clear();

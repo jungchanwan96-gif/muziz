@@ -123,7 +123,7 @@ impl Rows {
             playing: self.playing,
             accent: self.accent,
             time: self.now,
-            liked: liked.contains(&t.id),
+            liked: liked.contains(&t.id) || t.stands_for.as_deref().is_some_and(|s| liked.contains(s)),
             added: None,
             pick: false,
             selected: None,
@@ -316,6 +316,39 @@ fn song_grid(ui: &mut Ui, rows_ctx: &Rows, liked: &HashSet<String>, acts: &mut V
         acts.push(Action::Open(Target::Song(Track::clone(tracks[i]))));
     }
     reached_end
+}
+
+/// Top Artists chart laid out in horizontal columns of `rows` (same Liquid Glass grid rhythm
+/// as `song_grid`), matching Muziz's Explore aesthetic with rank trend indicators.
+fn chart_artist_grid(ui: &mut Ui, acts: &mut Vec<Action>, id: &str, title: &str, artists: &[crate::ytm::ChartArtist], rows: usize) {
+    let g = arrive::group(ui, id);
+    let ((l, r), _) = arrive::item(ui, g, 0, 10.0, |ui| {
+        shelf_header_action(ui, title, None, None, Some(shelf_arrows(ui, id, false)), None)
+    });
+    let nudge = r as i32 - l as i32;
+    let avail = ui.available_width();
+    let cols = ((avail + 16.0) / (360.0 + 16.0)).round().max(1.0);
+    let col_w = ((avail + 16.0) / cols - 16.0).max(1.0);
+    let row_h = crate::preset::active().app.row_look.height + ui.spacing().item_spacing.y;
+    let mut opened: Option<String> = None;
+    h_scroll(ui, id, nudge, artists.len().div_ceil(rows.max(1)), col_w, 16.0, |ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
+        for (c, col) in artists.chunks(rows.max(1)).enumerate() {
+            ui.allocate_ui(vec2(col_w, rows as f32 * row_h), |ui| {
+                ui.set_width(col_w);
+                ui.vertical(|ui| {
+                    for (i, a) in col.iter().enumerate() {
+                        if arrive::item(ui, g, 1 + c + i, 10.0, |ui| widgets::chart_artist_row(ui, a)).clicked() {
+                            opened = Some(a.id.clone());
+                        }
+                    }
+                });
+            });
+        }
+    });
+    if let Some(artist_id) = opened {
+        acts.push(Action::Open(Target::Artist(artist_id)));
+    }
 }
 
 /// Where a song list lives: the page its selection belongs to, and whether it's your own
@@ -654,6 +687,32 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         .into_iter()
         .chain((0..h.shelves.len()).filter(|&i| Some(i) != picks))
         .collect();
+    // Inject "Nghệ sĩ hàng đầu" squarely in the middle of the Home feed (between other blocks).
+    let home_top_artists: Option<Vec<crate::ytm::ChartArtist>> = chip
+        .is_none()
+        .then(|| app.explore.as_ref().map(|e| e.top_artists.clone()))
+        .flatten()
+        .filter(|a| !a.is_empty());
+    let visible_count = render_order
+        .iter()
+        .filter(|&&i| {
+            let s = &h.shelves[i];
+            if picks != Some(i) && app.hidden_home.contains(&s.title) {
+                return false;
+            }
+            match &s.kind {
+                ShelfKind::Cards(cards) => cards.iter().any(|c| !matches!(&c.target, Target::Song(t) if !rows.shows(t))),
+                ShelfKind::Songs { tracks, .. } => !tracks.is_empty(),
+            }
+        })
+        .count();
+    let artists_insert_after = if visible_count <= 1 {
+        visible_count
+    } else {
+        (visible_count / 2).clamp(1, 3)
+    };
+    let mut rendered_blocks = 0usize;
+    let mut artists_shown = false;
     for i in render_order {
         let s = &h.shelves[i];
         if picks != Some(i) && app.hidden_home.contains(&s.title) {
@@ -704,6 +763,19 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                 }
             }
         }
+        rendered_blocks += 1;
+        if !artists_shown
+            && rendered_blocks == artists_insert_after
+            && let Some(artists) = &home_top_artists
+        {
+            chart_artist_grid(ui, &mut app.actions, "home-top-artists", "Nghệ sĩ hàng đầu", artists, 4);
+            artists_shown = true;
+        }
+    }
+    if !artists_shown
+        && let Some(artists) = &home_top_artists
+    {
+        chart_artist_grid(ui, &mut app.actions, "home-top-artists", "Nghệ sĩ hàng đầu", artists, 4);
     }
     let loading_more = h.loading_more.is_some();
     if let Some(seed) = more_picks
@@ -817,15 +889,118 @@ fn explore(app: &mut App, ui: &mut Ui, now: f64) {
         return;
     }
     let rows = Rows::new(app, now);
-    let Some(e) = &app.explore else { return };
-    card_row(ui, "ex-new", if app.logged_in { crate::tr!("nav-new-releases-for-you") } else { crate::tr!("nav-new-releases") }, &e.new_albums, &mut app.actions);
-    if !e.top.is_empty() {
-        song_grid(ui, &rows, &app.liked, &mut app.actions, "ex-top", crate::tr!("nav-top-songs"), None, &e.top, 4, false, None);
+    let charts_loading = app.charts_loading;
+    let mut picked_country: Option<String> = None;
+    {
+        let Some(e) = &app.explore else { return };
+        card_row(
+            ui,
+            "ex-new",
+            if app.logged_in { crate::tr!("nav-new-releases-for-you") } else { crate::tr!("nav-new-releases") },
+            &e.new_albums,
+            &mut app.actions,
+        );
+
+        // Charts section header with right-aligned Liquid Glass region selector pill on the same row.
+        if !e.top.is_empty() || !e.top_artists.is_empty() || !e.charts.is_empty() || !e.chart_countries.is_empty() {
+            ui.add_space(theme::SPACE_BLOCK);
+            let look = &crate::preset::active().app;
+            let title_px = (look.heading_px * 0.84).clamp(18.0, 20.0);
+            ui.horizontal(|ui| {
+                ui.set_min_height(34.0);
+                ui.label(
+                    RichText::new(crate::tr!("nav-charts").to_uppercase())
+                        .font(theme::display(title_px))
+                        .extra_letter_spacing(0.045 * title_px)
+                        .line_height(Some(title_px * 1.42))
+                        .color(theme::text()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    picked_country = chart_country_pill(ui, &e.chart_country, &e.chart_countries, charts_loading);
+                });
+            });
+            ui.add_space(6.0);
+
+            if !e.top.is_empty() {
+                song_grid(ui, &rows, &app.liked, &mut app.actions, "ex-top", crate::tr!("nav-top-songs"), None, &e.top, 4, false, None);
+            }
+            if !e.top_artists.is_empty() {
+                chart_artist_grid(ui, &mut app.actions, "ex-top-artists", "Nghệ sĩ hàng đầu", &e.top_artists, 4);
+            }
+            if !e.charts.is_empty() {
+                card_row(ui, "ex-charts", "Bảng xếp hạng video", &e.charts, &mut app.actions);
+            }
+        }
+
+        for (gi, g) in e.moods.iter().enumerate() {
+            mood_grid(ui, g, gi, &mut app.actions);
+        }
     }
-    card_row(ui, "ex-charts", crate::tr!("nav-charts"), &e.charts, &mut app.actions);
-    for (gi, g) in e.moods.iter().enumerate() {
-        mood_grid(ui, g, gi, &mut app.actions);
+    if let Some(code) = picked_country {
+        app.chart_country = Some(code.clone());
+        app.charts_loading = true;
+        app.backend.request(crate::backend::Req::Charts(code));
     }
+}
+
+/// Liquid Glass pill dropdown for selecting the YouTube Music Charts region (Global / VN / US / …).
+fn chart_country_pill(ui: &mut Ui, selected_code: &str, countries: &[crate::ytm::ChartCountry], loading: bool) -> Option<String> {
+    let active_name = countries
+        .iter()
+        .find(|c| c.code.eq_ignore_ascii_case(selected_code))
+        .map(|c| c.name.as_str())
+        .unwrap_or_else(|| if selected_code.eq_ignore_ascii_case("ZZ") { "Toàn cầu" } else { selected_code });
+    let label = if loading {
+        format!("{active_name} • Đang tải...")
+    } else {
+        active_name.to_owned()
+    };
+
+    let font = theme::semibold(13.5);
+    let text = widgets::galley(ui, &label, font, Color32::PLACEHOLDER, f32::INFINITY);
+    let pad_x = 16.0;
+    let chev_gap = 8.0;
+    let chev_w = 13.0;
+    let width = (text.size().x + pad_x * 2.0 + chev_gap + chev_w).max(116.0);
+    let height = 34.0;
+    let radius = height * 0.5;
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let resp = widgets::named(resp, "Chọn khu vực bảng xếp hạng").on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.14);
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    let active = if open { 1.0 } else { h };
+    let r = rect.shrink(if resp.is_pointer_button_down_on() { 0.8 } else { 0.0 });
+    let fill = theme::over(theme::glass(0.08 + 0.08 * active), theme::surface_fill());
+    let stroke = theme::glass(0.18 + 0.18 * active);
+    let fg = theme::lerp_color(theme::with_alpha(theme::text(), 0.90), theme::text(), active);
+    ui.painter().rect_filled(r, radius, fill);
+    ui.painter().rect_stroke(r, radius, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    widgets::focus_ring(ui, &resp, r, radius);
+
+    let text_pos = pos2(r.left() + pad_x, r.center().y - text.size().y * 0.5);
+    ui.painter().galley(text_pos, text, fg);
+    widgets::icon_at(ui, pos2(r.right() - pad_x - chev_w * 0.5 + 1.0, r.center().y), icon::CHEVRON_DOWN, 13.0, fg);
+
+    let mut chosen = None;
+    widgets::menu_popup(&resp).show(|ui| {
+        widgets::menu_body(ui, 230.0);
+        dropdown_list(ui, 340.0, |ui| {
+            for country in countries {
+                let is_sel = country.code.eq_ignore_ascii_case(selected_code);
+                let row = option_row(ui, &country.name, is_sel);
+                if is_sel && resp.clicked() {
+                    row.scroll_to_me(Some(egui::Align::Center));
+                }
+                if row.clicked() {
+                    if !is_sel {
+                        chosen = Some(country.code.clone());
+                    }
+                    ui.close();
+                }
+            }
+        });
+    });
+    chosen
 }
 
 /// Translate standard browse labels while keeping YouTube's titles and filter params intact.
@@ -2327,74 +2502,115 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
         }
         // Liked Music, and the songs saved to the library: kept like any playlist.
         LibTab::Songs | LibTab::Saved => {
-            let id = if tab == LibTab::Songs { super::LIKED_MUSIC } else { super::LIBRARY_SONGS };
+            let is_liked_tab = tab == LibTab::Songs;
+            let id = if is_liked_tab { super::LIKED_MUSIC } else { super::LIBRARY_SONGS };
+            let syncing_liked = is_liked_tab && app.lists.loading(super::LIKED_MUSIC);
             if app.opened(id).is_none() {
+                if is_liked_tab && !syncing_liked {
+                    ui.horizontal(|ui| {
+                        if pill(ui, "Đồng bộ YouTube Music", Some(icon::REPEAT), false).clicked() {
+                            if app.logged_in {
+                                app.settle();
+                                app.ratings.refresh();
+                                app.request_liked(true);
+                                app.toast("Đang đồng bộ Bài hát đã thích từ YouTube Music...");
+                            } else {
+                                app.toast("Hãy đăng nhập YouTube Music trong Cài đặt để đồng bộ");
+                            }
+                        }
+                    });
+                    ui.add_space(10.0);
+                }
                 placeholder(app, ui, now, 1, 48.0);
                 return;
             }
             let more = app.receiving(id);
-            let show_yt_liked_hint = tab == LibTab::Songs && app.lists.server_liked_empty;
-            let Some(o) = app.lists.get(id) else { return };
-            let complete = o.complete;
-            app.find.hold(&app.page, !complete);
-            let liked = &o.c.tracks;
-            if liked.is_empty() && complete {
-                ui.add_space(20.0);
-                ui.label(RichText::new(crate::tr!("nav-empty")).color(theme::text_dim()));
-            }
-            if !liked.is_empty() {
-                ui.horizontal(|ui| {
-                    if pill(ui, crate::tr!("ui-play"), Some(icon::PLAY), true).clicked() {
-                        app.actions.push(play_all(&app.find, &app.page, liked));
-                    }
-                    if pill(ui, crate::tr!("ui-shuffle"), Some(icon::SHUFFLE), false).clicked() {
-                        app.actions.push(Action::Shuffle(liked.clone()));
-                    }
-                    select_pill(ui, &mut app.selection, &app.page);
-                    find_box_right(ui, &mut app.find, &mut app.selection, &app.page, liked);
-                });
-                ui.add_space(10.0);
-            }
-            list(ui, &rows, &app.liked, liked, true, plain, ListCtx { sel: &mut app.selection, find: &app.find, drag: &mut app.row_drag, movable: false, page: &app.page, own: false, album_artists: &[] }, &mut app.actions);
-            if show_yt_liked_hint && complete {
-                ui.add_space(16.0);
-                let mut reload_liked = false;
-                let mut open_ytm = false;
-                let frame = egui::Frame::new()
-                    .fill(theme::surface_fill())
-                    .stroke(egui::Stroke::new(1.0, theme::glass(0.10)))
-                    .corner_radius(theme::corner(14.0))
-                    .inner_margin(egui::Margin::symmetric(16, 12));
-                frame.show(ui, |ui| {
-                    ui.set_max_width(ui.available_width().min(680.0));
-                    ui.label(
-                        RichText::new("Đồng bộ bài hát đã thích từ YouTube")
-                            .font(theme::semibold(13.5))
-                            .color(theme::text()),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(
-                            "YouTube Music hiện chưa trả về các bài/MV bạn từng thích trên YouTube (có thể mục \"Hiển thị nhạc bạn đã thích trên YouTube\" trong Cài đặt YouTube Music đang tắt). Các bài bạn bấm tim trong Muziz vẫn sẽ được lưu tự động tại đây.",
-                        )
-                        .font(theme::regular(12.0))
-                        .color(theme::text_dim()),
-                    );
-                    ui.add_space(10.0);
+            let server_liked_empty = app.lists.server_liked_empty;
+            let mut sync_ytm = false;
+            let mut open_ytm = false;
+            {
+                let Some(o) = app.lists.get(id) else { return };
+                let complete = o.complete;
+                app.find.hold(&app.page, !complete);
+                let liked = &o.c.tracks;
+                if !liked.is_empty() || is_liked_tab {
                     ui.horizontal(|ui| {
-                        if pill(ui, "Mở Cài đặt YouTube Music", Some(icon::LINK), false).clicked() {
-                            open_ytm = true;
+                        if !liked.is_empty() {
+                            if pill(ui, crate::tr!("ui-play"), Some(icon::PLAY), true).clicked() {
+                                app.actions.push(play_all(&app.find, &app.page, liked));
+                            }
+                            if pill(ui, crate::tr!("ui-shuffle"), Some(icon::SHUFFLE), false).clicked() {
+                                app.actions.push(Action::Shuffle(liked.clone()));
+                            }
+                            select_pill(ui, &mut app.selection, &app.page);
                         }
-                        if pill(ui, "Tải lại", Some(icon::REPEAT), false).clicked() {
-                            reload_liked = true;
+                        if is_liked_tab {
+                            let label = if syncing_liked { "Đang đồng bộ..." } else { "Đồng bộ YouTube Music" };
+                            if pill(ui, label, Some(icon::REPEAT), false).clicked() && !syncing_liked {
+                                sync_ytm = true;
+                            }
+                        }
+                        if !liked.is_empty() {
+                            find_box_right(ui, &mut app.find, &mut app.selection, &app.page, liked);
                         }
                     });
-                });
-                if open_ytm {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://music.youtube.com/"));
+                    ui.add_space(10.0);
                 }
-                if reload_liked {
+                if liked.is_empty() && complete {
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(crate::tr!("nav-empty")).color(theme::text_dim()));
+                }
+                list(ui, &rows, &app.liked, liked, true, plain, ListCtx { sel: &mut app.selection, find: &app.find, drag: &mut app.row_drag, movable: false, page: &app.page, own: false, album_artists: &[] }, &mut app.actions);
+                let show_yt_liked_card = is_liked_tab && complete && (server_liked_empty || liked.is_empty());
+                if show_yt_liked_card {
+                    ui.add_space(16.0);
+                    let frame = egui::Frame::new()
+                        .fill(theme::surface_fill())
+                        .stroke(egui::Stroke::new(1.0, theme::glass(0.10)))
+                        .corner_radius(theme::corner(14.0))
+                        .inner_margin(egui::Margin::symmetric(16, 12));
+                    frame.show(ui, |ui| {
+                        ui.set_max_width(ui.available_width().min(680.0));
+                        ui.label(
+                            RichText::new("Đồng bộ bài hát đã thích từ YouTube Music")
+                                .font(theme::semibold(13.5))
+                                .color(theme::text()),
+                        );
+                        ui.add_space(4.0);
+                        let desc = if server_liked_empty {
+                            "YouTube Music hiện chưa trả về các bài/MV bạn từng thích trên YouTube (có thể mục \"Hiển thị nhạc bạn đã thích trên YouTube\" trong Cài đặt YouTube Music đang tắt). Nếu bạn vừa bấm thích bài hát mới trên YouTube Music, hãy bấm Đồng bộ ngay."
+                        } else {
+                            "Nếu bạn vừa bấm thích bài hát mới trên YouTube hoặc YouTube Music nhưng chưa thấy xuất hiện tại đây, hãy bấm Đồng bộ ngay để cập nhật lại danh sách."
+                        };
+                        ui.label(
+                            RichText::new(desc)
+                                .font(theme::regular(12.0))
+                                .color(theme::text_dim()),
+                        );
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            let sync_label = if syncing_liked { "Đang đồng bộ..." } else { "Đồng bộ ngay" };
+                            if pill(ui, sync_label, Some(icon::REPEAT), true).clicked() && !syncing_liked {
+                                sync_ytm = true;
+                            }
+                            if pill(ui, "Mở Cài đặt YouTube Music", Some(icon::LINK), false).clicked() {
+                                open_ytm = true;
+                            }
+                        });
+                    });
+                }
+            }
+            if open_ytm {
+                ui.ctx().open_url(egui::OpenUrl::new_tab("https://music.youtube.com/"));
+            }
+            if sync_ytm {
+                if app.logged_in {
+                    app.settle();
+                    app.ratings.refresh();
                     app.request_liked(true);
+                    app.toast("Đang đồng bộ Bài hát đã thích từ YouTube Music...");
+                } else {
+                    app.toast("Hãy đăng nhập YouTube Music trong Cài đặt để đồng bộ");
                 }
             }
             if more {

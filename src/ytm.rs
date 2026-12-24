@@ -1508,25 +1508,99 @@ fn panel_page(panel: &Value) -> (Vec<(Track, bool)>, Option<String>) {
     (tracks, token)
 }
 
+/// Chart rank movement indicator from YouTube Music's `customIndexColumn`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RankTrend {
+    Up,
+    Down,
+    #[default]
+    Neutral,
+}
+
+/// An artist entry in YouTube Music's Top Artists chart (`FEmusic_charts`).
+#[derive(Clone, Debug)]
+pub struct ChartArtist {
+    pub id: String,
+    pub name: String,
+    pub subtitle: String,
+    pub thumbs: Vec<Thumb>,
+    pub rank: u32,
+    pub trend: RankTrend,
+}
+
+/// A country / region option available in YouTube Music's Charts selector (`FEmusic_charts`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChartCountry {
+    /// Two-letter ISO region code (`"VN"`, `"US"`, `"KR"`, `"JP"`, …) or `"ZZ"` for Global.
+    pub code: String,
+    /// Localized display name from YouTube Music (e.g. `"Việt Nam"`, `"Toàn cầu"`).
+    pub name: String,
+}
+
 pub struct Charts {
     /// Most played songs, when the chart page has a songs shelf.
     pub top: Vec<Track>,
     pub playlists: Vec<Card>,
     /// Channel IDs of the chart's top artists.
     pub artists: Vec<String>,
+    /// Ranked top artists with avatar, subscriber count, rank, and trend movement.
+    pub top_artists: Vec<ChartArtist>,
+    /// Currently active region code (e.g. `"VN"` or `"ZZ"` for Global).
+    pub selected_country: String,
+    /// Available chart regions in YouTube Music's own display order.
+    pub countries: Vec<ChartCountry>,
 }
 
-/// Charts for the country in Settings › Song info, or the global ones where YouTube Music
-/// has none for it.
-pub async fn charts(api: &Api) -> anyhow::Result<Charts> {
-    let body = json!({ "browseId": "FEmusic_charts", "params": "sgYPRkVtdXNpY19leHBsb3Jl", "formData": { "selectedValues": [api.locale().gl] } });
-    Ok(parse_charts(&api.call("browse", body, false).await?))
+/// Charts for a specific YouTube Music country code (`"VN"`, `"ZZ"` for Global, `"US"`, …),
+/// falling back to the locale's country when `country` is `None`.
+pub async fn charts_for(api: &Api, country: Option<&str>) -> anyhow::Result<Charts> {
+    let code = country.filter(|s| !s.is_empty()).unwrap_or(api.locale().gl);
+    let body = json!({ "browseId": "FEmusic_charts", "params": "sgYPRkVtdXNpY19leHBsb3Jl", "formData": { "selectedValues": [code] } });
+    Ok(parse_charts(&api.call("browse", body, false).await?, code))
 }
 
-fn parse_charts(v: &Value) -> Charts {
-    let mut c = Charts { top: Vec::new(), playlists: Vec::new(), artists: Vec::new() };
+fn parse_charts(v: &Value, requested_country: &str) -> Charts {
+    let mut c = Charts {
+        top: Vec::new(),
+        playlists: Vec::new(),
+        artists: Vec::new(),
+        top_artists: Vec::new(),
+        selected_country: String::new(),
+        countries: Vec::new(),
+    };
+    let mut seen_artists = HashSet::new();
+
+    // Map each formItemEntityKey -> (country_code, is_selected) from frameworkUpdates mutations.
+    let mut choice_by_key: std::collections::HashMap<&str, (&str, bool)> = std::collections::HashMap::new();
+    for m in arr(&v["frameworkUpdates"]["entityBatchUpdate"]["mutations"]) {
+        let choice = &m["payload"]["musicFormBooleanChoice"];
+        if let (Some(id), Some(token)) = (choice["id"].as_str(), choice["opaqueToken"].as_str()) {
+            let selected = choice["selected"].as_bool().unwrap_or(false);
+            choice_by_key.insert(id, (token, selected));
+        }
+    }
+
     let sections = &v["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"];
+    let mut seen_countries = HashSet::new();
     for s in arr(sections) {
+        // Section 0 carries the official country selector dropdown in `musicShelfRenderer.subheaders`.
+        for sub in arr(&s["musicShelfRenderer"]["subheaders"]) {
+            for start in arr(&sub["musicSideAlignedItemRenderer"]["startItems"]) {
+                let btn = &start["musicSortFilterButtonRenderer"];
+                for opt in arr(&btn["menu"]["musicMultiSelectMenuRenderer"]["options"]) {
+                    let item = &opt["musicMultiSelectMenuItemRenderer"];
+                    let Some(name) = text(&item["title"]) else { continue };
+                    let Some(key) = item["formItemEntityKey"].as_str() else { continue };
+                    let Some(&(code, selected)) = choice_by_key.get(key) else { continue };
+                    if selected && c.selected_country.is_empty() {
+                        c.selected_country = code.to_owned();
+                    }
+                    if seen_countries.insert(code.to_owned()) {
+                        c.countries.push(ChartCountry { code: code.to_owned(), name });
+                    }
+                }
+            }
+        }
         for i in arr(&s["musicCarouselShelfRenderer"]["contents"]).iter().filter(|i| !is_video(i)) {
             if let Some(card) = two_row(&i["musicTwoRowItemRenderer"]) {
                 if matches!(card.target, Target::Playlist(_)) {
@@ -1535,14 +1609,38 @@ fn parse_charts(v: &Value) -> Charts {
                 continue;
             }
             let r = &i["musicResponsiveListItemRenderer"];
-            if let Some(Card { target: Target::Artist(id), .. }) = list_card(r) {
-                c.artists.push(id);
+            if let Some(card) = list_card(r)
+                && let Target::Artist(id) = card.target
+            {
+                c.artists.push(id.clone());
+                if seen_artists.insert(id.clone()) {
+                    let idx = &r["customIndexColumn"]["musicCustomIndexColumnRenderer"];
+                    let rank = text(&idx["text"])
+                        .and_then(|s| s.trim().parse::<u32>().ok())
+                        .unwrap_or(c.top_artists.len() as u32 + 1);
+                    let trend = match idx["icon"]["iconType"].as_str() {
+                        Some("ARROW_DROP_UP") => RankTrend::Up,
+                        Some("ARROW_DROP_DOWN") => RankTrend::Down,
+                        _ => RankTrend::Neutral,
+                    };
+                    c.top_artists.push(ChartArtist {
+                        id,
+                        name: card.title,
+                        subtitle: card.subtitle,
+                        thumbs: card.thumbs,
+                        rank,
+                        trend,
+                    });
+                }
             } else if c.top.len() < 100
                 && let Some(t) = list_item(r)
             {
                 c.top.push(t);
             }
         }
+    }
+    if c.selected_country.is_empty() {
+        c.selected_country = requested_country.to_owned();
     }
     c
 }
@@ -5391,5 +5489,98 @@ mod podcast_tests {
         assert_eq!(s2.more.as_ref().map(|m| m.label.as_str()), Some("Phát tất cả"));
         assert!(matches!(s2.more.as_ref().map(|m| &m.action), Some(crate::model::ShelfAction::PlaySongs)));
         assert!(matches!(&s2.kind, ShelfKind::Songs { tracks, rows: 4 } if tracks.len() == 1 && tracks[0].id == "ugc1"));
+    }
+
+    #[test]
+    fn parse_charts_extracts_top_artists_with_rank_and_trend() {
+        let artist_item = |id: &str, name: &str, subs: &str, rank: &str, icon_type: &str| {
+            json!({
+                "musicResponsiveListItemRenderer": {
+                    "navigationEndpoint": {
+                        "browseEndpoint": {
+                            "browseId": id,
+                            "browseEndpointContextSupportedConfigs": {
+                                "browseEndpointContextMusicConfig": { "pageType": "MUSIC_PAGE_TYPE_ARTIST" }
+                            }
+                        }
+                    },
+                    "customIndexColumn": {
+                        "musicCustomIndexColumnRenderer": {
+                            "text": { "runs": [{ "text": rank }] },
+                            "icon": { "iconType": icon_type }
+                        }
+                    },
+                    "flexColumns": [
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": name }] } } },
+                        { "musicResponsiveListItemFlexColumnRenderer": { "text": { "runs": [{ "text": subs }] } } }
+                    ]
+                }
+            })
+        };
+        let payload = json!({
+            "frameworkUpdates": {
+                "entityBatchUpdate": {
+                    "mutations": [
+                        { "payload": { "musicFormBooleanChoice": { "id": "k_vn", "opaqueToken": "VN", "selected": false } } },
+                        { "payload": { "musicFormBooleanChoice": { "id": "k_zz", "opaqueToken": "ZZ", "selected": true } } }
+                    ]
+                }
+            },
+            "contents": {
+                "singleColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "sectionListRenderer": {
+                                    "contents": [
+                                        {
+                                            "musicShelfRenderer": {
+                                                "subheaders": [{
+                                                    "musicSideAlignedItemRenderer": {
+                                                        "startItems": [{
+                                                            "musicSortFilterButtonRenderer": {
+                                                                "menu": {
+                                                                    "musicMultiSelectMenuRenderer": {
+                                                                        "options": [
+                                                                            { "musicMultiSelectMenuItemRenderer": { "title": { "runs": [{ "text": "Việt Nam" }] }, "formItemEntityKey": "k_vn" } },
+                                                                            { "musicMultiSelectMenuItemRenderer": { "title": { "runs": [{ "text": "Toàn cầu" }] }, "formItemEntityKey": "k_zz" } }
+                                                                        ]
+                                                                    }
+                                                                }
+                                                            }
+                                                        }]
+                                                    }
+                                                }]
+                                            }
+                                        },
+                                        {
+                                            "musicCarouselShelfRenderer": {
+                                                "contents": [
+                                                    artist_item("UC1", "Dangrangto", "280 N người đăng ký", "1", "ARROW_DROP_UP"),
+                                                    artist_item("UC2", "TINH HÀ \"SAY HI\"", "8,64 N người đăng ký", "2", "ARROW_CHART_NEUTRAL"),
+                                                    artist_item("UC5", "Sơn Tùng M-TP", "11,9 Tr người đăng ký", "5", "ARROW_DROP_DOWN")
+                                                ]
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let charts = parse_charts(&payload, "VN");
+        assert_eq!(charts.selected_country, "ZZ");
+        assert_eq!(charts.countries.len(), 2);
+        assert_eq!(charts.countries[0], ChartCountry { code: "VN".into(), name: "Việt Nam".into() });
+        assert_eq!(charts.countries[1], ChartCountry { code: "ZZ".into(), name: "Toàn cầu".into() });
+        assert_eq!(charts.artists, vec!["UC1", "UC2", "UC5"]);
+        assert_eq!(charts.top_artists.len(), 3);
+        assert_eq!((charts.top_artists[0].rank, charts.top_artists[0].trend), (1, RankTrend::Up));
+        assert_eq!(charts.top_artists[0].name, "Dangrangto");
+        assert_eq!(charts.top_artists[0].subtitle, "280 N người đăng ký");
+        assert_eq!((charts.top_artists[1].rank, charts.top_artists[1].trend), (2, RankTrend::Neutral));
+        assert_eq!((charts.top_artists[2].rank, charts.top_artists[2].trend), (5, RankTrend::Down));
     }
 }

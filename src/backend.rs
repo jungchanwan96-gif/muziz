@@ -34,7 +34,9 @@ pub enum Req {
     Home(Option<String>),
     HomeMore(String),
     MoreQuickPicks(String),
-    Explore(Vec<String>),
+    Explore { preferred: Vec<String>, chart_country: Option<String> },
+    /// Fetch Charts (Top songs, Top artists, Chart playlists) for a specific region code (`"ZZ"`, `"VN"`, `"US"`, …).
+    Charts(String),
     /// A Moods & genres category, by its browse params.
     Mood(String),
     Search(String),
@@ -184,7 +186,8 @@ impl Req {
         match self {
             Req::Home(_) | Req::HomeMore(_) => crate::tr!("settings-home"),
             Req::MoreQuickPicks(_) => crate::tr!("nav-quick-picks"),
-            Req::Explore(_) => crate::tr!("nav-explore"),
+            Req::Explore { .. } => crate::tr!("nav-explore"),
+            Req::Charts(_) => crate::tr!("nav-charts"),
             Req::Mood(_) => crate::tr!("nav-mood-genres"),
             Req::Search(_) | Req::SearchSignedOut(_) | Req::SearchIn { .. } | Req::SearchMore { .. } => crate::tr!("settings-search"),
             Req::Suggest { .. } => crate::tr!("settings-search"),
@@ -271,6 +274,12 @@ pub struct Explore {
     pub new_albums: Vec<Card>,
     pub charts: Vec<Card>,
     pub top: Vec<Track>,
+    /// Ranked top artists from YouTube Music Charts (`FEmusic_charts`).
+    pub top_artists: Vec<ytm::ChartArtist>,
+    /// Active chart region code (`"VN"`, `"ZZ"`, …).
+    pub chart_country: String,
+    /// Available chart regions returned by YouTube Music.
+    pub chart_countries: Vec<ytm::ChartCountry>,
     /// Moods & genres: the categories it opens.
     pub moods: Vec<ytm::MoodGroup>,
 }
@@ -535,6 +544,7 @@ pub enum Resp {
     HomeMore(ytm::HomePage),
     QuickPicksMore { seed: String, tracks: Vec<Track> },
     Explore(Explore),
+    Charts { country: String, charts: ytm::Charts },
     Mood(ytm::MoodPage),
     Search(SearchResults),
     /// A search of your library or your uploads (`SearchResults::scope`).
@@ -1791,7 +1801,11 @@ impl Backend {
                     let tracks = ytm::radio(api, &seed, None, me, 0).await?;
                     Resp::QuickPicksMore { seed, tracks }
                 }
-                Req::Explore(preferred_artists) => self.explore(&preferred_artists, me).await?,
+                Req::Explore { preferred, chart_country } => self.explore(&preferred, chart_country.as_deref(), me).await?,
+                Req::Charts(country) => {
+                    let charts = ytm::charts_for(api, Some(&country)).await?;
+                    Resp::Charts { country, charts }
+                }
                 Req::Mood(params) => Resp::Mood(ytm::mood(api, &params, me).await?),
                 Req::Search(query) => self.search(query, me).await?,
                 Req::SearchSignedOut(query) => self.search(query, false).await?,
@@ -2362,14 +2376,17 @@ impl Backend {
 
     /// Explore: the charts, new albums by charting artists or the listener's own, and
     /// Moods & genres.
-    async fn explore(&self, preferred_artists: &[String], me: bool) -> anyhow::Result<Resp> {
+    async fn explore(&self, preferred_artists: &[String], chart_country: Option<&str>, me: bool) -> anyhow::Result<Resp> {
         let api = &*self.api;
-        let (charts, new, moods) = tokio::join!(ytm::charts(api), ytm::new_albums(api, me), ytm::moods(api, me));
+        let (charts, new, moods) = tokio::join!(ytm::charts_for(api, chart_country), ytm::new_albums(api, me), ytm::moods(api, me));
         let charts = charts?;
         Ok(Resp::Explore(Explore {
             new_albums: popular_new_albums(&new.unwrap_or_default(), &charts.artists, preferred_artists),
             charts: charts.playlists,
             top: charts.top,
+            top_artists: charts.top_artists,
+            chart_country: charts.selected_country,
+            chart_countries: charts.countries,
             moods: moods.unwrap_or_default(),
         }))
     }

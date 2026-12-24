@@ -3703,11 +3703,11 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     let (rating, show_rating, dimmed) = super::ratings::row(ui, t, o.liked, hovered && like_on_hover);
     let rating = rating.filter(|r| show_rating && (*r != SongRating::Indifferent || like_on_hover));
     let opacity = if dimmed { 0.58 } else { 1.0 };
-    let dur_w = 52.0;
-    let rating_w = if show_rating { 28.0 } else { 0.0 };
+    let has_dur_slot = t.duration.is_some() || o.queue_remove.is_some();
+    let dur_w = if has_dur_slot { 52.0 } else { 0.0 };
     // Picking: the cover (left 54 px) plays, the rest of the row picks.
     let hit_left = if o.pick && o.number.is_none() { rect.left() + 54.0 } else { rect.left() };
-    let hit_rect = Rect::from_min_max(pos2(hit_left, rect.top()), pos2(rect.right() - 42.0, rect.bottom()));
+    let hit_rect = Rect::from_min_max(pos2(hit_left, rect.top()), pos2(rect.right() - 36.0, rect.bottom()));
     let resp = named(ui.interact(hit_rect, base.id.with("play"), Sense::click()), &song_name(&t.title, t.explicit)).on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), base.id.with("h"), hovered, 0.15);
     // Grows or shrinks on the row's own place, the list around it staying put.
@@ -3807,10 +3807,13 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         o.queue_remove,
         page_row,
     );
-    let right = rect.right() - 41.0 - rl.pad;
+    // Right cluster order: [duration / queue-remove]  [heart] [⋮]
+    // Heart always sits directly adjacent to ⋮ with no empty duration gap when duration is absent.
+    let heart_cx = rect.right() - 50.0;
+    let right = if show_rating { rect.right() - 68.0 } else { rect.right() - 41.0 - rl.pad };
     let dim = theme::with_alpha(theme::text_subtitle(), opacity);
     let meta = theme::with_alpha(theme::text_meta(), opacity);
-    let text_right = right - dur_w - rating_w;
+    let text_right = right - dur_w;
     let avail = text_right - x;
     let wide = avail > 520.0;
     let (title_w, plays_x, album_x) = match (wide, o.show_album, o.plays_col) {
@@ -3883,7 +3886,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
             SongRating::Dislike => crate::tr!("ui-remove-dislike"),
             SongRating::Indifferent => crate::tr!("ui-like-song"),
         };
-        let slot = Rect::from_center_size(pos2(text_right + rating_w / 2.0, cy), Vec2::splat(26.0));
+        let slot = Rect::from_center_size(pos2(heart_cx, cy), Vec2::splat(26.0));
         let button = named(ui.interact(slot, base.id.with(("rating", label)), Sense::click()), label)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let gesture = super::ratings::like_gesture(ui, &button, super::ratings::rating_id(t), rating == SongRating::Like, None);
@@ -3964,6 +3967,103 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     {
         super::fly_player::launch(ui.ctx(), fly_src.0, fly_src.1, &t.thumbs);
     }
+    resp
+}
+
+/// Ranked Top Artist row for Explore's "Nghệ sĩ hàng đầu" shelf, styled in Muziz's
+/// Liquid Glass `row_look` with circular avatar, trend indicator, rank, and subscriber count.
+pub fn chart_artist_row(ui: &mut Ui, a: &crate::ytm::ChartArtist) -> Response {
+    let rl = &crate::preset::active().app.row_look;
+    let (rect, base) = ui.allocate_exact_size(vec2(ui.available_width(), rl.height), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return base;
+    }
+    let resp = named(base, &a.name).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hovered = pointer_on(&resp);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), hovered, 0.15);
+    let press = if resp.is_pointer_button_down_on() { crate::preset::active().app.controls.press_rows } else { 1.0 };
+    let rect = if rl.hover_scale != 1.0 || press != 1.0 {
+        Rect::from_center_size(rect.center(), rect.size() * (1.0 + (rl.hover_scale - 1.0) * h) * press)
+    } else {
+        rect
+    };
+    let rect = rect.translate(vec2(0.0, -rl.hover_lift * h));
+    if h > 0.0 {
+        let fill = theme::glass(rl.hover * h);
+        fill_rounded(ui, rect, rl.radius, fill);
+        let outline = crate::preset::active().app.controls.ghost_outline.max(rl.hover_border);
+        if outline > 0.0 {
+            ui.painter().rect_stroke(rect, rl.radius, egui::Stroke::new(1.0, theme::glass(outline * h)), egui::StrokeKind::Inside);
+        }
+    }
+    if rl.separator > 0.0 {
+        ui.painter().hline(rect.x_range(), rect.bottom(), egui::Stroke::new(1.0, theme::glass(rl.separator)));
+    }
+
+    let cy = rect.center().y;
+    let mut x = rect.left() + rl.pad;
+
+    // 1. Circular artist avatar with subtle glass rim & hover zoom.
+    let img = Rect::from_min_size(pos2(x, cy - rl.thumb_px / 2.0), Vec2::splat(rl.thumb_px));
+    let cr = rl.thumb_px / 2.0;
+    cover_shown(ui, img, &a.thumbs, cr, 1.0 + rl.image_zoom * h);
+    ui.painter().circle_stroke(img.center(), cr, egui::Stroke::new(1.0, theme::glass(0.14 + 0.14 * h)));
+    x += rl.thumb_px + 12.0;
+
+    // 2. Trend glyph (▲ / ▼ / •) + rank number in a fixed-width column so names align vertically.
+    let indicator_cx = x + 6.0;
+    match a.trend {
+        crate::ytm::RankTrend::Up => {
+            let col = if theme::light() { Color32::from_rgb(16, 155, 92) } else { Color32::from_rgb(52, 211, 153) };
+            let pts = vec![
+                pos2(indicator_cx, cy - 3.6),
+                pos2(indicator_cx + 4.4, cy + 3.2),
+                pos2(indicator_cx - 4.4, cy + 3.2),
+            ];
+            ui.painter().add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
+        }
+        crate::ytm::RankTrend::Down => {
+            let col = if theme::light() { Color32::from_rgb(210, 56, 66) } else { Color32::from_rgb(248, 113, 113) };
+            let pts = vec![
+                pos2(indicator_cx, cy + 3.6),
+                pos2(indicator_cx + 4.4, cy - 3.2),
+                pos2(indicator_cx - 4.4, cy - 3.2),
+            ];
+            ui.painter().add(egui::Shape::convex_polygon(pts, col, egui::Stroke::NONE));
+        }
+        crate::ytm::RankTrend::Neutral => {
+            ui.painter().circle_filled(pos2(indicator_cx, cy), 2.3, theme::text_meta());
+        }
+    }
+    let rank_col = if a.rank <= 3 { theme::text() } else { theme::text_dim() };
+    let rank_font = if a.rank <= 3 { theme::semibold(13.0) } else { theme::regular(12.5) };
+    ui.painter().text(pos2(x + 16.0, cy), Align2::LEFT_CENTER, a.rank.to_string(), rank_font, rank_col);
+    x += 40.0;
+
+    // 3. Artist name + subscriber count.
+    let chev_reserve = 26.0;
+    let text_w = (rect.right() - rl.pad - chev_reserve - x).max(40.0);
+    let has_sub = !a.subtitle.is_empty();
+    let name_y = if has_sub { cy - 18.0 } else { cy - 9.0 };
+    let g_name = galley(ui, &a.name, theme::type_item_title(), theme::text(), text_w);
+    let name_rect = Rect::from_min_size(pos2(x, name_y), g_name.size());
+    ui.painter().galley(name_rect.min, g_name.clone(), theme::text());
+    tip_if_elided(ui, name_rect, &g_name, &a.name);
+
+    if has_sub {
+        let sub_col = theme::text_subtitle();
+        let g_sub = galley(ui, &a.subtitle, theme::type_subtitle(), sub_col, text_w);
+        let sub_rect = Rect::from_min_size(pos2(x, cy + 2.0), g_sub.size());
+        ui.painter().galley(sub_rect.min, g_sub.clone(), sub_col);
+        tip_if_elided(ui, sub_rect, &g_sub, &a.subtitle);
+    }
+
+    // 4. Subtle trailing chevron fading in on hover.
+    if h > 0.02 {
+        icon_at(ui, pos2(rect.right() - rl.pad - 10.0, cy), icon::CHEVRON_RIGHT, 14.0, theme::with_alpha(theme::text_dim(), 0.72 * h));
+    }
+
+    focus_ring(ui, &resp, rect, rl.radius);
     resp
 }
 
