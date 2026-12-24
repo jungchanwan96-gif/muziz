@@ -2333,10 +2333,12 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                 return;
             }
             let more = app.receiving(id);
+            let show_yt_liked_hint = tab == LibTab::Songs && app.lists.server_liked_empty;
             let Some(o) = app.lists.get(id) else { return };
-            app.find.hold(&app.page, !o.complete);
+            let complete = o.complete;
+            app.find.hold(&app.page, !complete);
             let liked = &o.c.tracks;
-            if liked.is_empty() && o.complete {
+            if liked.is_empty() && complete {
                 ui.add_space(20.0);
                 ui.label(RichText::new(crate::tr!("nav-empty")).color(theme::text_dim()));
             }
@@ -2354,6 +2356,47 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                 ui.add_space(10.0);
             }
             list(ui, &rows, &app.liked, liked, true, plain, ListCtx { sel: &mut app.selection, find: &app.find, drag: &mut app.row_drag, movable: false, page: &app.page, own: false, album_artists: &[] }, &mut app.actions);
+            if show_yt_liked_hint && complete {
+                ui.add_space(16.0);
+                let mut reload_liked = false;
+                let mut open_ytm = false;
+                let frame = egui::Frame::new()
+                    .fill(theme::surface_fill())
+                    .stroke(egui::Stroke::new(1.0, theme::glass(0.10)))
+                    .corner_radius(theme::corner(14.0))
+                    .inner_margin(egui::Margin::symmetric(16, 12));
+                frame.show(ui, |ui| {
+                    ui.set_max_width(ui.available_width().min(680.0));
+                    ui.label(
+                        RichText::new("Đồng bộ bài hát đã thích từ YouTube")
+                            .font(theme::semibold(13.5))
+                            .color(theme::text()),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "YouTube Music hiện chưa trả về các bài/MV bạn từng thích trên YouTube (có thể mục \"Hiển thị nhạc bạn đã thích trên YouTube\" trong Cài đặt YouTube Music đang tắt). Các bài bạn bấm tim trong Muziz vẫn sẽ được lưu tự động tại đây.",
+                        )
+                        .font(theme::regular(12.0))
+                        .color(theme::text_dim()),
+                    );
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if pill(ui, "Mở Cài đặt YouTube Music", Some(icon::LINK), false).clicked() {
+                            open_ytm = true;
+                        }
+                        if pill(ui, "Tải lại", Some(icon::REPEAT), false).clicked() {
+                            reload_liked = true;
+                        }
+                    });
+                });
+                if open_ytm {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab("https://music.youtube.com/"));
+                }
+                if reload_liked {
+                    app.request_liked(true);
+                }
+            }
             if more {
                 widgets::skeleton_rows(ui, now, 3);
             }

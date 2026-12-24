@@ -191,21 +191,165 @@ impl App {
         }
     }
 
-    /// Likes made here show at once, in the hearts and in Liked Music as kept. (A whole
-    /// reload asked for just before can still come back without them.)
+    /// Loads per-account locally liked songs from disk and seeds `self.liked` immediately.
+    pub(super) fn load_local_likes(&mut self) {
+        let Some(scope) = self.backend.playlist_cache_scope() else { return };
+        let tracks = super::lists::Lists::load_local_likes_disk(self.backend.data_dir(), &scope);
+        for t in &tracks {
+            self.liked.insert(t.id.clone());
+        }
+        self.lists.set_local_likes(tracks);
+    }
+
+    /// Persists `self.lists.local_likes` for the active signed-in account.
+    pub(super) fn save_local_likes(&self) {
+        let Some(scope) = self.backend.playlist_cache_scope() else { return };
+        super::lists::Lists::save_local_likes_disk(self.backend.data_dir(), &scope, &self.lists.local_likes);
+    }
+
+    /// Looks up full metadata for `video_id` from currently loaded UI surfaces so a track
+    /// confirmed `SongRating::Like` by YouTube can be synced into "Bài hát đã thích".
+    pub(super) fn find_known_track(&self, video_id: &str) -> Option<Track> {
+        let matches_id = |t: &Track| t.id == video_id || t.stands_for.as_deref() == Some(video_id);
+        let normalize = |mut t: Track| {
+            if t.id != video_id && t.stands_for.as_deref() == Some(video_id) {
+                t.id = video_id.to_owned();
+                t.stands_for = None;
+                t.video = true;
+            }
+            t
+        };
+        if let Some(t) = self.playing_track().filter(|t| matches_id(t)) {
+            return Some(normalize(t.clone()));
+        }
+        if let Some(t) = self.current().filter(|t| matches_id(t)) {
+            return Some(normalize(t.clone()));
+        }
+        if let Some(e) = self.queue.entries.iter().find(|e| matches_id(&e.track)) {
+            return Some(normalize(e.track.clone()));
+        }
+        for list in [self.history.as_deref(), self.uploads.as_deref(), self.downloads.as_deref()].into_iter().flatten() {
+            if let Some(t) = list.iter().find(|t| matches_id(t)) {
+                return Some(normalize(t.clone()));
+            }
+        }
+        if let Some(s) = &self.search {
+            if let Some(t) = s.tracks.iter().chain(&s.videos).find(|t| matches_id(t)) {
+                return Some(normalize(t.clone()));
+            }
+        }
+        for s in &self.scoped {
+            if let Some(t) = s.tracks.iter().chain(&s.videos).find(|t| matches_id(t)) {
+                return Some(normalize(t.clone()));
+            }
+        }
+        if let Some(h) = &self.home {
+            for shelf in &h.shelves {
+                match &shelf.kind {
+                    ShelfKind::Songs { tracks, .. } => {
+                        if let Some(t) = tracks.iter().find(|t| matches_id(t)) {
+                            return Some(normalize(t.clone()));
+                        }
+                    }
+                    ShelfKind::Cards(cards) => {
+                        for c in cards {
+                            if let Target::Song(t) = &c.target && matches_id(t) {
+                                return Some(normalize(t.clone()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(a) = &self.artist {
+            if let Some(t) = a.top.iter().find(|t| matches_id(t)) {
+                return Some(normalize(t.clone()));
+            }
+            for c in &a.videos {
+                if let Target::Song(t) = &c.target && matches_id(t) {
+                    return Some(normalize(t.clone()));
+                }
+            }
+        }
+        if let Some(id) = self.page_list()
+            && let Some(o) = self.lists.get(id)
+            && let Some(t) = o.c.tracks.iter().find(|t| matches_id(t))
+        {
+            return Some(normalize(t.clone()));
+        }
+        None
+    }
+
+    /// Finds a paired counterpart (Audio Song <-> Music Video) currently known in memory for `id`,
+    /// so unliking a row unlikes BOTH halves on the very first click instead of requiring 2 clicks.
+    pub(super) fn find_paired_counterpart(&self, id: &str) -> Option<Track> {
+        // Check playing_as <-> current pair first (e.g. Studio audio standing in for MV).
+        if let (Some(as_t), Some(cur)) = (self.playing_as(), self.current()) {
+            if as_t.id == id && cur.id != id {
+                return Some(cur.clone());
+            }
+            if cur.id == id && as_t.id != id {
+                return Some(as_t.clone());
+            }
+        }
+        // Check opened Liked Music & local_likes for a track with `stands_for == Some(id)` or vice versa.
+        let check_list = |tracks: &[Track]| -> Option<Track> {
+            for t in tracks {
+                if t.stands_for.as_deref() == Some(id) && t.id != id {
+                    return Some(t.clone());
+                }
+                if t.id == id
+                    && let Some(other_id) = t.stands_for.as_deref().filter(|o| *o != id)
+                {
+                    return Some(Track { id: other_id.to_owned(), video: true, stands_for: None, ..t.clone() });
+                }
+            }
+            None
+        };
+        if let Some(o) = self.lists.get(LIKED_MUSIC)
+            && let Some(pair) = check_list(&o.c.tracks)
+        {
+            return Some(pair);
+        }
+        if let Some(pair) = check_list(&self.lists.local_likes) {
+            return Some(pair);
+        }
+        if let Some(pid) = self.page_list()
+            && let Some(o) = self.lists.get(pid)
+            && let Some(pair) = check_list(&o.c.tracks)
+        {
+            return Some(pair);
+        }
+        None
+    }
+
+    /// Likes made here show at once, in the hearts, ratings cache, and Liked Music as kept.
     pub(super) fn set_liked(&mut self, tracks: &[Track], like: bool) {
         log::debug!("like={like}: {} songs, e.g. {:?}", tracks.len(), tracks.iter().take(3).map(|t| &t.id).collect::<Vec<_>>());
         if like {
             self.download_kept(LIKED_MUSIC, tracks);
         }
+        let rating = if like { crate::ytm::SongRating::Like } else { crate::ytm::SongRating::Indifferent };
         for t in tracks {
             if like {
                 self.liked.insert(t.id.clone());
             } else {
                 self.liked.remove(&t.id);
             }
+            // Keep `self.ratings` in lockstep immediately so row hearts never flicker or
+            // re-fetch stale YouTube eventual-consistency ratings right after a click.
+            self.ratings.confirm(&t.id, rating);
+            if let Some(stand_in) = t.stands_for.as_deref() {
+                if like {
+                    self.liked.insert(stand_in.to_owned());
+                } else {
+                    self.liked.remove(stand_in);
+                }
+                self.ratings.confirm(stand_in, rating);
+            }
         }
         self.lists.set_liked(tracks, like);
+        self.save_local_likes();
         // The rows moved: picks are by row number.
         if self.page_list() == Some(LIKED_MUSIC) {
             self.selection.clear();

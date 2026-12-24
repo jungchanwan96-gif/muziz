@@ -76,7 +76,9 @@ fn pick_abr_variant(
         return None;
     }
     let cur_bw = variants[cur_idx].bandwidth.max(400_000);
-    let low_buffer = ready_frames <= 3;
+    // Only treat a low decoded frame buffer as starvation after at least one segment has decoded;
+    // right at startup (`stable_segs == 0`, `ready_frames == 0`), avoid falsely downgrading on fast links.
+    let low_buffer = stable_segs >= 1 && ready_frames <= 3;
     if cur_idx > 0 && (low_buffer || ewma_bps < cur_bw.saturating_mul(11) / 10) {
         let fitting = variants[..cur_idx]
             .iter()
@@ -2165,7 +2167,9 @@ mod tests {
         assert_eq!(pick_abr_variant(&variants, 1, 9_000_000, 12, 20, 2), Some(2));
         // Only 1 stable segment so far -> waits before upgrading (no flapping).
         assert_eq!(pick_abr_variant(&variants, 1, 9_000_000, 12, 20, 1), None);
-        // Low buffer at 1080p -> downgrades immediately even with high EWMA.
+        // Startup segment (`stable_segs == 0`, `ready_frames == 0`) on fast network must NOT falsely downgrade!
+        assert_eq!(pick_abr_variant(&variants, 2, 19_000_000, 0, 14, 0), None);
+        // Low buffer at 1080p after playback started -> downgrades immediately.
         assert_eq!(pick_abr_variant(&variants, 2, 4_000_000, 2, 14, 5), Some(1));
         // Slow network at 1080p -> steps down to 360p directly.
         assert_eq!(pick_abr_variant(&variants, 2, 900_000, 8, 14, 3), Some(0));

@@ -35,6 +35,10 @@ impl App {
             Unlike::Versions(song, video) => self.unlike_versions(song, video),
             Unlike::Selection(tracks) => self.set_many_likes(tracks, false),
             Unlike::Rating(track) => {
+                if let Some(other) = self.find_paired_counterpart(&track.id) {
+                    self.unlike_versions(track, other);
+                    return;
+                }
                 let send = Req::RemoveRating { video_id: track.id.clone(), was_disliked: false };
                 self.unlike_soon(vec![track], send);
             }

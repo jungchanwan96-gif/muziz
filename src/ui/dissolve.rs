@@ -739,14 +739,14 @@ pub fn on_action(ctx: &egui::Context, app: &App, action: &Action) {
                 }
             }
             Action::Like(t, false) | Action::RemoveLike(t) => {
-                if matches!(&app.page, Page::Playlist(id) if id == "LM")
+                if (matches!(&app.page, Page::Playlist(id) if id == "LM") || app.page == Page::Library(super::LibTab::Songs))
                     && let Some(s) = lookup_track(&st, &t.id)
                 {
                     specs.push(s);
                 }
             }
             Action::LikeMany(tracks, false) => {
-                if matches!(&app.page, Page::Playlist(id) if id == "LM") {
+                if matches!(&app.page, Page::Playlist(id) if id == "LM") || app.page == Page::Library(super::LibTab::Songs) {
                     for (k, t) in tracks.iter().take(12).enumerate() {
                         if let Some(mut s) = lookup_track(&st, &t.id) {
                             s.delay = k as f32 * BULK_STAGGER_SECS;

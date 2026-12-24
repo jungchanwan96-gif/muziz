@@ -3,6 +3,7 @@
 //! sends the requests these ask for and shows the pages.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::backend::{Collection, PlaylistSort};
@@ -50,11 +51,12 @@ pub fn taken(c: &Collection, rows: &[usize]) -> Vec<Taken> {
         .collect()
 }
 
-/// Likes taken away here, to put back with an Undo: their rows in Liked Music, and
-/// their edits from before.
+/// Likes taken away here, to put back with an Undo: their rows in Liked Music,
+/// their edits from before, and any locally persisted liked entries.
 pub struct Unliked {
     rows: Vec<Taken>,
     was: Vec<(String, Option<LikeEdit>)>,
+    was_local: Vec<Track>,
 }
 
 /// An album or playlist page kept for going back to.
@@ -145,6 +147,12 @@ pub struct Lists {
     /// Likes and playlist additions and removals made here lately. YouTube Music goes on listing the
     /// old state for a while after it takes an edit, so lists that arrive are corrected with these.
     pub edits: RecentEdits,
+    /// Persistent locally liked songs (tracks liked in Muziz or confirmed `SongRating::Like` on
+    /// YouTube that YouTube Music's `VLLM` playlist omits — e.g. MVs when "Show liked music from
+    /// YouTube" is off, or external tracks). Most recently liked first, deduplicated by `id`.
+    pub local_likes: Vec<Track>,
+    /// True when the latest completed `VLLM` response from YouTube Music returned 0 tracks.
+    pub server_liked_empty: bool,
 }
 
 impl Lists {
@@ -252,7 +260,13 @@ impl Lists {
             return None;
         }
         let sent = c.tracks.len();
+        if c.id == LIKED_MUSIC && !more {
+            self.server_liked_empty = sent == 0;
+        }
         self.edits.correct_collection(&mut c);
+        if c.id == LIKED_MUSIC {
+            self.merge_local_likes(&mut c);
+        }
         if !more {
             self.edits.complete_load(&mut c);
         }
@@ -285,6 +299,9 @@ impl Lists {
             Some(o) => {
                 // Liked Music has each song once; one liked here meanwhile is at its top already.
                 if id == LIKED_MUSIC {
+                    if sent > 0 {
+                        self.server_liked_empty = false;
+                    }
                     let have: HashSet<&str> = o.c.tracks.iter().map(|x| x.id.as_str()).collect();
                     (tracks, set_ids) = tracks.into_iter().zip(set_ids).filter(|(t, _)| !have.contains(t.id.as_str())).unzip();
                 }
@@ -339,11 +356,16 @@ impl Lists {
         }
     }
 
-    /// Likes made here show at once in Liked Music as kept. (A whole reload asked for just
-    /// before can still come back without them.)
+    /// Likes made here show at once in Liked Music as kept and stay persisted locally so
+    /// YouTube MVs omitted by `VLLM` never vanish after `EDIT_LAG` or across restarts.
     pub fn set_liked(&mut self, tracks: &[Track], like: bool) {
         for t in tracks {
             self.edits.like(&t.id, like, Some(t.clone()));
+            if like {
+                self.add_local_like(t.clone());
+            } else {
+                self.remove_local_like(&t.id);
+            }
         }
         let Some(c) = self.collection_mut(LIKED_MUSIC) else { return };
         for t in tracks.iter().rev() {
@@ -355,6 +377,92 @@ impl Lists {
                 }
                 (false, Some(i)) => c.remove_rows(&[i]),
                 _ => {}
+            }
+        }
+    }
+
+    /// Records a track in `local_likes` (most recent first, deduplicated by `id`).
+    /// Returns `true` if the list changed.
+    pub fn add_local_like(&mut self, track: Track) -> bool {
+        if track.id.is_empty() {
+            return false;
+        }
+        if let Some(pos) = self.local_likes.iter().position(|t| t.id == track.id) {
+            if pos == 0 {
+                // Keep richer metadata if newly discovered.
+                if self.local_likes[0].title.is_empty() && !track.title.is_empty() {
+                    self.local_likes[0] = track;
+                    return true;
+                }
+                return false;
+            }
+            self.local_likes.remove(pos);
+        }
+        self.local_likes.insert(0, track);
+        self.local_likes.truncate(2000);
+        true
+    }
+
+    /// Removes a track id from `local_likes`. Returns `true` if it was present.
+    pub fn remove_local_like(&mut self, id: &str) -> bool {
+        let before = self.local_likes.len();
+        self.local_likes.retain(|t| t.id != id);
+        self.local_likes.len() != before
+    }
+
+    /// Replaces `local_likes` (e.g. loaded from disk for the active account) and merges
+    /// them into `LIKED_MUSIC` if already opened.
+    pub fn set_local_likes(&mut self, tracks: Vec<Track>) {
+        let mut seen = HashSet::new();
+        self.local_likes = tracks.into_iter().filter(|t| !t.id.is_empty() && seen.insert(t.id.clone())).take(2000).collect();
+        if let Some(o) = self.opened.iter_mut().find(|o| o.c.id == LIKED_MUSIC) {
+            let local = self.local_likes.clone();
+            let edits = &self.edits;
+            Self::merge_local_likes_into(&mut o.c, &local, edits);
+        }
+    }
+
+    fn merge_local_likes(&self, c: &mut Collection) {
+        Self::merge_local_likes_into(c, &self.local_likes, &self.edits);
+    }
+
+    fn merge_local_likes_into(c: &mut Collection, local_likes: &[Track], edits: &RecentEdits) {
+        for t in local_likes.iter().rev() {
+            let unliked = edits.likes.get(&t.id).is_some_and(|(like, _, _)| !*like);
+            if !unliked && !c.tracks.iter().any(|x| x.id == t.id) {
+                c.tracks.insert(0, t.clone());
+                c.set_ids.insert(0, None);
+                c.count = c.count.map(|n| n.max(c.tracks.len() as u64));
+            }
+        }
+    }
+
+    /// Loads per-account locally liked songs from `<data_dir>/liked_songs_local.json`.
+    pub fn load_local_likes_disk(data_dir: &Path, scope: &(String, String)) -> Vec<Track> {
+        let path = data_dir.join("liked_songs_local.json");
+        let Ok(bytes) = std::fs::read(path) else { return Vec::new() };
+        let Ok(map) = serde_json::from_slice::<HashMap<String, Vec<Track>>>(&bytes) else { return Vec::new() };
+        let key = format!("{}:{}", scope.0, scope.1);
+        map.get(&key).cloned().unwrap_or_default()
+    }
+
+    /// Saves per-account locally liked songs atomically to `<data_dir>/liked_songs_local.json`.
+    pub fn save_local_likes_disk(data_dir: &Path, scope: &(String, String), tracks: &[Track]) {
+        let path = data_dir.join("liked_songs_local.json");
+        let mut map: HashMap<String, Vec<Track>> = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let key = format!("{}:{}", scope.0, scope.1);
+        if tracks.is_empty() {
+            map.remove(&key);
+        } else {
+            map.insert(key, tracks.iter().take(2000).cloned().collect());
+        }
+        if let Ok(json) = serde_json::to_vec(&map) {
+            let tmp = path.with_extension("tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
             }
         }
     }
@@ -393,7 +501,9 @@ impl Lists {
             at.sort_unstable();
             taken(&o.c, &at)
         });
-        Unliked { rows, was: tracks.iter().map(|t| (t.id.clone(), self.edits.likes.get(&t.id).cloned())).collect() }
+        let ids: HashSet<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+        let was_local = self.local_likes.iter().filter(|t| ids.contains(t.id.as_str())).cloned().collect();
+        Unliked { rows, was: tracks.iter().map(|t| (t.id.clone(), self.edits.likes.get(&t.id).cloned())).collect(), was_local }
     }
 
     /// Likes taken away here that stay after all (an Undo, before YouTube Music was told):
@@ -405,6 +515,9 @@ impl Lists {
                 Some(e) => self.edits.likes.insert(id, e),
                 None => self.edits.likes.remove(&id),
             };
+        }
+        for t in u.was_local.into_iter().rev() {
+            self.add_local_like(t);
         }
         self.put_back(LIKED_MUSIC, u.rows);
     }
@@ -450,6 +563,8 @@ impl Lists {
         self.opened.clear();
         self.running.clear();
         self.moves.clear();
+        self.local_likes.clear();
+        self.server_liked_empty = false;
     }
 }
 
@@ -493,7 +608,7 @@ impl EditAge {
 }
 
 impl RecentEdits {
-    fn like(&mut self, id: &str, like: bool, track: Option<Track>) {
+    pub fn like(&mut self, id: &str, like: bool, track: Option<Track>) {
         self.likes.insert(id.to_owned(), (like, track, EditAge::new()));
     }
 
@@ -592,6 +707,17 @@ impl RecentEdits {
     /// Songs were liked or unliked here lately, so what Liked Music says may not show that yet.
     pub fn likes_pending(&self) -> bool {
         self.likes.values().any(|(_, _, age)| age.live(LIKE_UNANSWERED))
+    }
+
+    /// Whether `id` has a live pending like edit made here recently.
+    pub fn has_pending_like(&self, id: &str) -> bool {
+        self.likes.get(id).is_some_and(|(like, _, age)| *like && age.live(LIKE_UNANSWERED))
+    }
+
+    /// Whether `id` has a live pending unlike edit made here recently (within `EDIT_LAG` / `LIKE_UNANSWERED`).
+    /// Prevents stale YouTube `SongRating` / `VLLM` reads from resurrecting a song that was just unliked.
+    pub fn has_pending_unlike(&self, id: &str) -> bool {
+        self.likes.get(id).is_some_and(|(like, _, age)| !*like && age.live(LIKE_UNANSWERED))
     }
 
     fn prune(&mut self) {
@@ -1416,5 +1542,48 @@ mod tests {
         assert!(!wait.arrived(&sorts(3), 0.0));
         assert!(wait.take_due(wait.due().unwrap()));
         assert!(wait.arrived(&sorts(0), 5.0));
+    }
+
+    #[test]
+    fn local_likes_survive_empty_vllm_reload_and_support_unlike_undo() {
+        let mut lists = Lists::default();
+        let mv = track("mv-1");
+        lists.set_liked(&[mv.clone()], true);
+        // Simulate edits expiring (e.g. after app restart or >3 min) while local_likes persists.
+        lists.edits = RecentEdits::default();
+        let load = start(&mut lists, LIKED_MUSIC);
+        lists.arrived(load, collection(LIKED_MUSIC, &[]), false, &[]).unwrap();
+        assert!(lists.server_liked_empty);
+        assert_eq!(ids(&lists, LIKED_MUSIC), ["mv-1"]);
+
+        // Unliking removes it from both local_likes and LIKED_MUSIC; Undo restores both.
+        let unliked = lists.unliking(&[mv.clone()]);
+        lists.set_liked(&[mv.clone()], false);
+        assert!(lists.local_likes.is_empty());
+        assert!(ids(&lists, LIKED_MUSIC).is_empty());
+
+        lists.unlike_undone(unliked);
+        assert_eq!(lists.local_likes.len(), 1);
+        assert_eq!(ids(&lists, LIKED_MUSIC), ["mv-1"]);
+
+        // Confirmed unlike keeps the `EDIT_LAG` guard alive so a stale VLLM reload right after
+        // `like/removelike` cannot resurrect the track and force a 2nd unlike click.
+        lists.set_liked(&[mv.clone()], false);
+        lists.edits.confirm_likes(&["mv-1".to_owned()], &[]);
+        assert!(lists.edits.has_pending_unlike("mv-1"));
+        let load2 = start(&mut lists, LIKED_MUSIC);
+        lists.arrived(load2, collection(LIKED_MUSIC, &["mv-1"]), false, &[]).unwrap();
+        assert!(ids(&lists, LIKED_MUSIC).is_empty());
+
+        // Disk round-trip scoped per (account, channel).
+        let dir = std::env::temp_dir().join(format!("muziz-local-likes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let scope_a = ("accA".to_owned(), "ch1".to_owned());
+        let scope_b = ("accB".to_owned(), "".to_owned());
+        Lists::save_local_likes_disk(&dir, &scope_a, &[mv.clone()]);
+        assert_eq!(Lists::load_local_likes_disk(&dir, &scope_a).len(), 1);
+        assert!(Lists::load_local_likes_disk(&dir, &scope_b).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1687,6 +1687,7 @@ impl App {
         app.queue.hide_explicit = hide_explicit;
         app.find.hide_explicit = hide_explicit;
         app.find.sorts = get("list_sorts").and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default();
+        app.load_local_likes();
         app.request_liked(false);
         app.load_kept_downloaded();
         // Settings › Open on: in place, not a visit (nothing to go back to), and without

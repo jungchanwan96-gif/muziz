@@ -95,6 +95,7 @@ impl App {
         let liked = tracks.iter().filter(|t| self.liked.contains(&t.id)).map(|t| t.id.clone()).collect();
         let was = self.lists.unliking(&tracks);
         self.set_liked(&tracks, false);
+        self.confirm_unliked(&targets);
         let msg = match send {
             Req::LikeMany { .. } => tr!("likes-removed", count = tracks.len()),
             _ => crate::tr!("status-removed-liked").to_owned(),
@@ -216,10 +217,14 @@ impl App {
                     self.prefetch_next();
                 }
             }
-            Undo::Unlike { liked, was, .. } => {
+            Undo::Unlike { targets, liked, was, .. } => {
                 self.toast = None;
+                for id in &targets {
+                    self.ratings.confirm(id, crate::ytm::SongRating::Like);
+                }
                 self.liked.extend(liked);
                 self.lists.unlike_undone(was);
+                self.save_local_likes();
                 self.after_put_back(LIKED_MUSIC);
             }
             Undo::Removal { id, rows } => {

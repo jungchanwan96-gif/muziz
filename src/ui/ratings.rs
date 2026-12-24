@@ -323,6 +323,10 @@ impl Ratings {
         }
     }
 
+    pub fn discard_round(&mut self, round: u64) {
+        self.in_flight.remove(&round);
+    }
+
     pub fn finish(&mut self, video_id: String, round: u64, rating: Option<SongRating>, now: f64) {
         self.in_flight.remove(&round);
         if let Some(&Entry::Reading { round: current, retry_on_failure }) = self.entries.get(&video_id)

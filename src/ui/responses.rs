@@ -676,11 +676,16 @@ impl App {
                 }
             }
             Resp::Liked { video_id, like, other } => {
-                self.ratings.invalidate(&video_id);
                 if !self.unliking_soon(&video_id) {
+                    self.ratings.confirm(
+                        &video_id,
+                        if like { crate::ytm::SongRating::Like } else { crate::ytm::SongRating::Indifferent },
+                    );
                     self.lists.edits.confirm_likes(std::slice::from_ref(&video_id), &[]);
                     if like {
                         self.liked.insert(video_id);
+                    } else {
+                        self.liked.remove(&video_id);
                     }
                 }
                 self.other_half_unliked(other);
@@ -706,7 +711,7 @@ impl App {
                     self.toast(crate::tr!("status-dislike-failed"));
                 }
             }
-            Resp::RatingRemoved { video_id, was_disliked, ok } => {
+            Resp::RatingRemoved { video_id, was_disliked, ok, other } => {
                 if ok {
                     self.ratings.confirm(&video_id, crate::ytm::SongRating::Indifferent);
                     if was_disliked {
@@ -715,9 +720,19 @@ impl App {
                         }
                     } else {
                         self.liked.remove(&video_id);
-                        self.lists.edits.forget_like_edit(&video_id);
-                        // YouTube Music may list a video like under its matched audio track.
-                        self.request_liked(true);
+                        // Keep the `EDIT_LAG` unlike guard active (NEVER `forget_like_edit` +
+                        // immediate stale `VLLM` reload!) so YouTube's eventual consistency
+                        // cannot resurrect the unliked track and force a 2nd unlike click.
+                        self.lists.edits.confirm_likes(std::slice::from_ref(&video_id), &[]);
+                        if self.lists.remove_local_like(&video_id) {
+                            self.save_local_likes();
+                        }
+                        if let Some(c) = self.lists.collection_mut(super::LIKED_MUSIC)
+                            && let Some(pos) = c.tracks.iter().position(|t| t.id == video_id)
+                        {
+                            c.remove_rows(&[pos]);
+                        }
+                        self.other_half_unliked(other);
                     }
                 } else {
                     if !was_disliked {
@@ -728,7 +743,54 @@ impl App {
                     self.toast(if was_disliked { crate::tr!("status-undislike-failed") } else { crate::tr!("status-unlike-failed") });
                 }
             }
-            Resp::SongRating { video_id, round, rating } => self.ratings.finish(video_id, round, rating, now),
+            Resp::SongRating { video_id, round, rating } => {
+                // Never let a stale YouTube `next` read overwrite a recent local like or unlike!
+                let stale_like = rating == Some(crate::ytm::SongRating::Like)
+                    && (self.unliking_soon(&video_id) || self.lists.edits.has_pending_unlike(&video_id));
+                let stale_unlike = matches!(rating, Some(crate::ytm::SongRating::Indifferent | crate::ytm::SongRating::Dislike))
+                    && self.lists.edits.has_pending_like(&video_id);
+                if stale_like || stale_unlike {
+                    self.ratings.discard_round(round);
+                    return;
+                }
+                self.ratings.finish(video_id.clone(), round, rating, now);
+                match rating {
+                    // Sync confirmed YouTube likes (e.g. MVs liked on YouTube that VLLM omits)
+                    // directly into local Liked Music so hearts and "Bài hát đã thích" stay 100% consistent.
+                    Some(crate::ytm::SongRating::Like)
+                        if self.logged_in && !self.liked.contains(&video_id) =>
+                    {
+                        if let Some(track) = self.find_known_track(&video_id).filter(|t| !t.title.is_empty()) {
+                            self.liked.insert(video_id.clone());
+                            if self.lists.add_local_like(track.clone()) {
+                                self.save_local_likes();
+                            }
+                            if let Some(c) = self.lists.collection_mut(super::LIKED_MUSIC)
+                                && !c.tracks.iter().any(|x| x.id == track.id)
+                            {
+                                c.tracks.insert(0, track);
+                                c.set_ids.insert(0, None);
+                                c.count = c.count.map(|n| n.max(c.tracks.len() as u64));
+                            }
+                        }
+                    }
+                    // If a song was unliked/disliked outside Muziz on YouTube, cleanly drop any
+                    // locally merged copy so unlikes never linger as stale ghosts.
+                    Some(crate::ytm::SongRating::Indifferent | crate::ytm::SongRating::Dislike) => {
+                        if self.lists.remove_local_like(&video_id) {
+                            self.save_local_likes();
+                            if let Some(c) = self.lists.collection_mut(super::LIKED_MUSIC)
+                                && let Some(pos) = c.tracks.iter().position(|t| t.id == video_id)
+                                && c.set_ids.get(pos).is_none_or(Option::is_none)
+                            {
+                                c.remove_rows(&[pos]);
+                                self.liked.remove(&video_id);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
             Resp::QuickPicksMore { seed, tracks } => {
                 if let Some(h) = &mut self.home {
                     h.picks_loading = false;
@@ -743,8 +805,9 @@ impl App {
                 }
             }
             Resp::LikeProgress { taken, done, total, like } => {
+                let confirmed = if like { crate::ytm::SongRating::Like } else { crate::ytm::SongRating::Indifferent };
                 for id in &taken {
-                    self.ratings.invalidate(id);
+                    self.ratings.confirm(id, confirmed);
                 }
                 if done == 0 {
                     // A Spotify transfer is adding to Liked Music (maybe paused): this waits for it.
@@ -763,8 +826,11 @@ impl App {
                 }
             }
             Resp::LikedMany { video_ids, failed, like, others } => {
+                let confirmed = if like { crate::ytm::SongRating::Like } else { crate::ytm::SongRating::Indifferent };
                 for id in &video_ids {
-                    self.ratings.invalidate(id);
+                    if !self.unliking_soon(id) {
+                        self.ratings.confirm(id, confirmed);
+                    }
                 }
                 self.on_liked_many(video_ids, failed, like);
                 self.other_half_unliked(others);
@@ -1056,12 +1122,20 @@ impl App {
     /// Songs whose likes went along with their other versions': not liked here either.
     fn other_half_unliked(&mut self, ids: impl IntoIterator<Item = String>) {
         for id in ids {
-            self.ratings.invalidate(&id);
+            self.ratings.confirm(&id, crate::ytm::SongRating::Indifferent);
             self.liked.remove(&id);
+            let removed_local = self.lists.remove_local_like(&id);
             let listed = self.opened(super::LIKED_MUSIC).and_then(|o| o.c.tracks.iter().find(|t| t.id == id).cloned());
             if let Some(t) = listed {
                 self.set_liked(&[t], false);
                 self.lists.edits.confirm_likes(std::slice::from_ref(&id), &[]);
+            } else {
+                // Still record a confirmed unlike edit so stale VLLM / SongRating cannot resurrect it.
+                self.lists.edits.like(&id, false, None);
+                self.lists.edits.confirm_likes(std::slice::from_ref(&id), &[]);
+                if removed_local {
+                    self.save_local_likes();
+                }
             }
         }
     }
@@ -1167,6 +1241,15 @@ impl App {
         self.lists.edits.confirm_likes(&video_ids, &failed);
         // The refused ones come back as they were with a reload.
         if !failed.is_empty() {
+            if like {
+                let mut changed = false;
+                for id in &failed {
+                    changed |= self.lists.remove_local_like(id);
+                }
+                if changed {
+                    self.save_local_likes();
+                }
+            }
             self.request_liked(true);
         }
         if !like && (!self.rating_settings.unlike_notices || video_ids.len() <= 1) && failed.is_empty() {
@@ -1348,6 +1431,7 @@ impl App {
         super::HomeCache::store(self.backend.data_dir(), None);
         self.request_home(None);
         if v {
+            self.load_local_likes();
             self.request_library();
             self.request_liked(false);
             self.backend.request(Req::Account);

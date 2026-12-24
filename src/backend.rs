@@ -607,7 +607,7 @@ pub enum Resp {
     /// `other`: its other version, whose like went with this one.
     Liked { video_id: String, like: bool, other: Option<String> },
     Disliked { video_id: String, skip_generation: Option<u64>, ok: bool },
-    RatingRemoved { video_id: String, was_disliked: bool, ok: bool },
+    RatingRemoved { video_id: String, was_disliked: bool, ok: bool, other: Option<String> },
     SongRating { video_id: String, round: u64, rating: Option<ytm::SongRating> },
     /// A run of likes or unlikes: `taken` just went through, `done` of `total` tried.
     LikeProgress { taken: Vec<String>, done: usize, total: usize, like: bool },
@@ -2178,11 +2178,17 @@ impl Backend {
                     Resp::Disliked { video_id, skip_generation, ok: result.is_ok() }
                 }
                 Req::RemoveRating { video_id, was_disliked } => {
+                    let epoch = api.epoch();
                     let result = ytm::set_like(api, &video_id, false).await;
                     if let Err(e) = &result {
                         log::warn!("removing rating of {video_id}: {e:#}");
                     }
-                    Resp::RatingRemoved { video_id, was_disliked, ok: result.is_ok() }
+                    let other = if result.is_ok() && !was_disliked {
+                        ytm::remove_other_half_like(api, &video_id, epoch, &HashSet::new()).await.ok().flatten()
+                    } else {
+                        None
+                    };
+                    Resp::RatingRemoved { video_id, was_disliked, ok: result.is_ok(), other }
                 }
                 Req::CreatePlaylist { title, video_ids } => {
                     let id = match video_ids.as_slice() {
