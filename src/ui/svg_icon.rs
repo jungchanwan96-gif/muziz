@@ -106,6 +106,7 @@ pub mod solar {
     const CHECK: &str = include_str!("../../assets/icons/solar/check.svg");
     const EXPAND: &str = include_str!("../../assets/icons/solar/expand.svg");
     const SHRINK: &str = include_str!("../../assets/icons/solar/shrink.svg");
+    const VIDEO_FILL: &str = include_str!("../../assets/icons/solar/video_fill.svg");
     const UPLOAD: &str = include_str!("../../assets/icons/solar/upload.svg");
     const COPY: &str = include_str!("../../assets/icons/solar/copy.svg");
     const LINK: &str = include_str!("../../assets/icons/solar/link.svg");
@@ -260,6 +261,7 @@ pub mod solar {
             icon::CHECK => ("solar-check", CHECK),
             icon::EXPAND | icon::MAXIMIZE_2 => ("solar-expand", EXPAND),
             icon::SHRINK => ("solar-shrink", SHRINK),
+            icon::VIDEO_FILL => ("solar-video-fill", VIDEO_FILL),
             icon::UPLOAD => ("solar-upload", UPLOAD),
             icon::COPY => ("solar-copy", COPY),
             icon::LINK => ("solar-link", LINK),
@@ -292,7 +294,7 @@ pub mod solar {
         ("cast", CAST), ("history", HISTORY), ("menu_dots_v", MENU_DOTS_V), ("radio", RADIO),
         ("vinyl", VINYL), ("user", USER), ("circle_user", CIRCLE_USER), ("settings", SETTINGS),
         ("logout", LOGOUT), ("music", MUSIC), ("sparkles", SPARKLES), ("check", CHECK),
-        ("expand", EXPAND), ("shrink", SHRINK), ("upload", UPLOAD), ("copy", COPY),
+        ("expand", EXPAND), ("shrink", SHRINK), ("video_fill", VIDEO_FILL), ("upload", UPLOAD), ("copy", COPY),
         ("link", LINK), ("crown", CROWN), ("headphones", HEADPHONES), ("download", DOWNLOAD),
         ("folder_open", FOLDER_OPEN), ("pin", PIN), ("pin_off", PIN_OFF), ("pip", PIP), ("appearance", APPEARANCE),
         ("widget", WIDGET), ("equalizer", EQUALIZER), ("sliders_h", SLIDERS_H),
@@ -725,7 +727,7 @@ mod tests {
 
     #[test]
     fn all_figma_solar_icons_parse_and_rasterize_cleanly() {
-        assert_eq!(solar::ALL_TEST_SVGS.len(), 62);
+        assert_eq!(solar::ALL_TEST_SVGS.len(), 63);
         for &(name, svg) in solar::ALL_TEST_SVGS {
             let els = parse_svg_elements(svg);
             assert!(!els.is_empty(), "Solar icon {name} produced no SVG elements");

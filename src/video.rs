@@ -645,13 +645,23 @@ impl Player {
 
     /// How long until the next decoded frame becomes due for display, or `None` if the queue is empty.
     pub fn next_frame_in(&self) -> Option<Duration> {
+        if !self.status.playing.load(Ordering::Relaxed) && !self.shared.need_preview.load(Ordering::Relaxed) {
+            return None;
+        }
         let now = clock_secs(&self.status, &self.shared);
         let frames = self.shared.frames.lock().unwrap();
         frames.front().map(|f| Duration::from_secs_f64((f.pts - now - VSYNC_LEAD).max(0.0)))
     }
 
     /// The frame to show now, if a newer one than the last is due.
+    /// When paused, never advance through subsequent frames — only surface a single
+    /// preview frame when `need_preview` was armed (initial load, tab unpark, or seek).
     pub fn take_due(&self) -> Option<Frame> {
+        let playing = self.status.playing.load(Ordering::Relaxed);
+        let preview = self.shared.need_preview.load(Ordering::Relaxed);
+        if !playing && !preview {
+            return None;
+        }
         let now = clock_secs(&self.status, &self.shared);
         let mut frames = self.shared.frames.lock().unwrap();
         let mut due = None;
@@ -660,10 +670,7 @@ impl Player {
         }
         if due.is_some() {
             self.shared.need_preview.store(false, Ordering::Relaxed);
-        } else if self.shared.need_preview.load(Ordering::Relaxed)
-            && !self.status.playing.load(Ordering::Relaxed)
-            && frames.front().is_some_and(|f| f.pts <= now + 5.0)
-        {
+        } else if preview && !playing && frames.front().is_some_and(|f| f.pts <= now + 5.0) {
             due = frames.pop_front();
             self.shared.need_preview.store(false, Ordering::Relaxed);
         }
@@ -1814,6 +1821,38 @@ mod tests {
 
     fn track() -> Track {
         Track { params: vec![], param_sets: vec![], nal_len: 4, timescale: 1000, default_duration: 40, start: 80, colors: Colors::default() }
+    }
+
+    #[test]
+    fn paused_player_freezes_immediately_and_still_previews_seeks() {
+        let status = Arc::new(AudioStatus::default());
+        let shared = Arc::new(Shared::default());
+        let mk = |pts: f64| Frame {
+            pts,
+            image: egui::ColorImage { size: [1, 1], source_size: egui::vec2(1.0, 1.0), pixels: vec![egui::Color32::BLACK] },
+        };
+        {
+            let mut q = shared.frames.lock().unwrap();
+            q.push_back(mk(1.0));
+            q.push_back(mk(1.4));
+            q.push_back(mk(1.5));
+            q.push_back(mk(2.5));
+        }
+        let player = Player { shared: shared.clone(), status: status.clone() };
+        // Playing at 1.0s pops frame 1.0 (even with up to 250ms smooth extrapolation).
+        status.playing.store(true, Ordering::Relaxed);
+        status.position_ms.store(1000, Ordering::Relaxed);
+        assert_eq!(player.take_due().map(|f| f.pts), Some(1.0));
+        // Pause immediately freezes video even if position_ms moves ahead past frame 1.4/1.5.
+        status.playing.store(false, Ordering::Relaxed);
+        status.position_ms.store(1600, Ordering::Relaxed);
+        assert!(player.take_due().is_none());
+        assert!(player.next_frame_in().is_none());
+        // Seeking while paused arms a single preview frame at the new timestamp, then freezes again.
+        status.position_ms.store(2500, Ordering::Relaxed);
+        player.note_seek();
+        assert_eq!(player.take_due().map(|f| f.pts), Some(2.5));
+        assert!(player.take_due().is_none());
     }
 
     #[test]

@@ -549,6 +549,7 @@ pub struct ExternalSearch {
     pub soundcloud_tracks: Vec<Track>,
     pub zing_tracks: Vec<Track>,
     pub yt_videos: Vec<Track>,
+    pub yt_videos_more: Option<String>,
     pub karaoke_videos: Vec<Track>,
 }
 
@@ -613,7 +614,7 @@ pub async fn search_external(hub: &SourcesHub, http: &reqwest::Client, data_dir:
         }
         res
     };
-    let yt_fut = tokio::time::timeout(SEARCH_TIMEOUT, youtube_search(http, query, locale));
+    let yt_fut = tokio::time::timeout(SEARCH_TIMEOUT, youtube_search_page(http, query, locale));
     let kara_fut = async {
         if want_karaoke {
             Ok(Vec::new())
@@ -632,7 +633,9 @@ pub async fn search_external(hub: &SourcesHub, http: &reqwest::Client, data_dir:
     let deezer_playlists = dz_pl_res.ok().and_then(Result::ok).unwrap_or_default();
     let soundcloud_tracks = sc_res.ok().and_then(Result::ok).unwrap_or_default();
     let zing_tracks = zg_res.ok().and_then(Result::ok).unwrap_or_default();
-    let yt_videos = yt_res.ok().and_then(Result::ok).unwrap_or_default();
+    let yt_page = yt_res.ok().and_then(Result::ok).unwrap_or_default();
+    let yt_videos = yt_page.tracks;
+    let yt_videos_more = yt_page.continuation;
     let karaoke_videos = if want_karaoke {
         let mut seen = HashSet::new();
         yt_videos.iter().filter(|t| seen.insert(t.id.clone())).cloned().collect()
@@ -655,6 +658,7 @@ pub async fn search_external(hub: &SourcesHub, http: &reqwest::Client, data_dir:
         soundcloud_tracks,
         zing_tracks,
         yt_videos,
+        yt_videos_more,
         karaoke_videos,
     }
 }
@@ -826,8 +830,116 @@ fn parse_yt_lockup(lm: &Value, cid: &str, ctype: &str) -> Option<Card> {
     }
 }
 
-/// Search `www.youtube.com/youtubei/v1/search` for music videos & playlists not returned by YTM songs.
-pub async fn youtube_search(http: &reqwest::Client, query: &str, locale: Locale) -> Result<Vec<Track>> {
+/// Parse a YouTube Web `videoRenderer` JSON object into a playable [`Track`].
+fn parse_yt_video_renderer(v: &Value) -> Option<Track> {
+    let id = v["videoId"].as_str().filter(|s| !s.is_empty())?;
+    let title = yt_runs_text(&v["title"])?;
+    let channel = yt_runs_text(&v["ownerText"]).or_else(|| yt_runs_text(&v["longBylineText"]));
+    let channel_id = v["ownerText"]["runs"][0]["navigationEndpoint"]["browseEndpoint"]["browseId"]
+        .as_str()
+        .or_else(|| v["longBylineText"]["runs"][0]["navigationEndpoint"]["browseEndpoint"]["browseId"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let artists = channel.map(|name| vec![Link { name, id: channel_id }]).unwrap_or_default();
+    let duration = v["lengthText"]["simpleText"].as_str().and_then(parse_mmss);
+    let thumbs: Vec<Thumb> = v["thumbnail"]["thumbnails"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|t| {
+            Some(Thumb {
+                url: t["url"].as_str()?.to_owned(),
+                width: t["width"].as_u64().unwrap_or(0) as u32,
+                height: t["height"].as_u64().unwrap_or(0) as u32,
+            })
+        })
+        .collect();
+    Some(Track {
+        id: id.to_owned(),
+        title,
+        artists,
+        album: None,
+        duration,
+        thumbs,
+        track_nr: None,
+        plays: None,
+        music_video: false,
+        video: true,
+        explicit: false,
+        stands_for: None,
+    })
+}
+
+fn collect_yt_search_items(items: &[Value], out: &mut Vec<Track>, seen: &mut HashSet<String>, limit: usize) {
+    for item in items {
+        if out.len() >= limit {
+            return;
+        }
+        if let Some(t) = parse_yt_video_renderer(&item["videoRenderer"]) {
+            if seen.insert(t.id.clone()) {
+                out.push(t);
+            }
+            continue;
+        }
+        for nested in [
+            item["shelfRenderer"]["content"]["verticalListRenderer"]["items"].as_array(),
+            item["shelfRenderer"]["content"]["horizontalListRenderer"]["items"].as_array(),
+            item["gridRenderer"]["items"].as_array(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            for sub in nested {
+                if out.len() >= limit {
+                    return;
+                }
+                if let Some(t) = parse_yt_video_renderer(&sub["videoRenderer"])
+                    && seen.insert(t.id.clone())
+                {
+                    out.push(t);
+                }
+            }
+        }
+    }
+}
+
+fn parse_youtube_search_page(resp: &Value, limit: usize) -> crate::ytm::SearchPage {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut continuation = None;
+
+    let mut visit_sections = |sections: &[Value]| {
+        for sec in sections {
+            if let Some(items) = sec["itemSectionRenderer"]["contents"].as_array() {
+                collect_yt_search_items(items, &mut out, &mut seen, limit);
+            }
+            if continuation.is_none() {
+                continuation = sec["continuationItemRenderer"]["continuationEndpoint"]["continuationCommand"]["token"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+        }
+    };
+
+    if let Some(sections) = resp["contents"]["twoColumnSearchResultsRenderer"]["primaryContents"]["sectionListRenderer"]["contents"].as_array() {
+        visit_sections(sections);
+    }
+    if let Some(cmds) = resp["onResponseReceivedCommands"].as_array() {
+        for cmd in cmds {
+            if let Some(items) = cmd["appendContinuationItemsAction"]["continuationItems"].as_array() {
+                visit_sections(items);
+            }
+        }
+    }
+
+    crate::ytm::SearchPage { tracks: out, continuation }
+}
+
+/// Search ALL videos on `www.youtube.com/youtubei/v1/search` (music and non-music alike:
+/// vlogs, podcasts, tutorials, gaming, reviews, live shows, documentaries, etc.) with pagination.
+pub async fn youtube_search_page(http: &reqwest::Client, query: &str, locale: Locale) -> Result<crate::ytm::SearchPage> {
     let body = json!({
         "context": {
             "client": {
@@ -850,54 +962,38 @@ pub async fn youtube_search(http: &reqwest::Client, query: &str, locale: Locale)
         .error_for_status()?
         .json()
         .await?;
+    Ok(parse_youtube_search_page(&resp, 40))
+}
 
-    let mut out = Vec::new();
-    let sections = resp["contents"]["twoColumnSearchResultsRenderer"]["primaryContents"]["sectionListRenderer"]["contents"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    for sec in sections {
-        let items = sec["itemSectionRenderer"]["contents"].as_array().map(Vec::as_slice).unwrap_or_default();
-        for item in items {
-            let v = &item["videoRenderer"];
-            let Some(id) = v["videoId"].as_str().filter(|s| !s.is_empty()) else { continue };
-            let Some(title) = yt_runs_text(&v["title"]) else { continue };
-            let channel = yt_runs_text(&v["ownerText"]).or_else(|| yt_runs_text(&v["longBylineText"]));
-            let artists = channel.map(|name| vec![Link { name, id: None }]).unwrap_or_default();
-            let duration = v["lengthText"]["simpleText"].as_str().and_then(parse_mmss);
-            let thumbs: Vec<Thumb> = v["thumbnail"]["thumbnails"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|t| {
-                    Some(Thumb {
-                        url: t["url"].as_str()?.to_owned(),
-                        width: t["width"].as_u64().unwrap_or(0) as u32,
-                        height: t["height"].as_u64().unwrap_or(0) as u32,
-                    })
-                })
-                .collect();
-            out.push(Track {
-                id: id.to_owned(),
-                title,
-                artists,
-                album: None,
-                duration,
-                thumbs,
-                track_nr: None,
-                plays: None,
-                music_video: false,
-                video: true,
-                explicit: false,
-                stands_for: None,
-            });
-            if out.len() >= 20 {
-                return Ok(out);
+/// Load the next page of ALL YouTube videos using a continuation token from [`youtube_search_page`].
+pub async fn youtube_search_more(http: &reqwest::Client, token: &str, locale: Locale) -> Result<crate::ytm::SearchPage> {
+    let body = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": YT_WEB_VERSION,
+                "hl": locale.hl,
+                "gl": locale.gl,
             }
-        }
-    }
-    Ok(out)
+        },
+        "continuation": token,
+    });
+    let resp: Value = http
+        .post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+        .header("User-Agent", YT_UA)
+        .header("Cookie", "SOCS=CAISAiAD")
+        .json(&body)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    Ok(parse_youtube_search_page(&resp, 40))
+}
+
+/// Search `www.youtube.com/youtubei/v1/search` for all YouTube videos matching `query`.
+pub async fn youtube_search(http: &reqwest::Client, query: &str, locale: Locale) -> Result<Vec<Track>> {
+    Ok(youtube_search_page(http, query, locale).await?.tracks)
 }
 
 fn yt_runs_text(v: &Value) -> Option<String> {
@@ -2741,7 +2837,7 @@ pub fn merge_search_tracks_ranked(
     ingest(&mut unique, zing, 5);
 
     let relevant_so_far = unique.iter().filter(|(_, _, cm)| *cm > 0).count();
-    if remix_intent || relevant_so_far < 6 {
+    if remix_intent || relevant_so_far < 8 {
         let music_vids: Vec<Track> = yt_videos
             .into_iter()
             .filter(|t| want_karaoke || !is_karaoke_track(t))
@@ -2832,29 +2928,36 @@ pub fn merge_search_tracks(ytm: Vec<Track>, spotify: Vec<Track>, zing: Vec<Track
     out
 }
 
-/// Merge YouTube Music videos and YouTube Web videos, eliminating duplicate IDs and titles.
-/// When the query asks for Karaoke/beat/tone, prioritize YouTube Web uploads first.
+/// Merge YouTube Web (ALL YouTube videos) and YouTube Music videos, ranked by relevance
+/// to `query`. Keeps all distinct YouTube videos (music and non-music alike) while deduplicating
+/// exact video IDs and cross-source duplicates, and demotes irrelevant YTM music-only filler
+/// when YouTube Web already returned direct matches for a non-music query.
 pub fn merge_search_videos(ytm: Vec<Track>, yt_web: Vec<Track>, query: &str) -> Vec<Track> {
-    let mut out = Vec::with_capacity(ytm.len() + yt_web.len());
-    let mut push_unique = |t: Track| {
-        if !out.iter().any(|existing| is_same_track(existing, &t)) {
-            out.push(t);
-        }
-    };
     if is_karaoke_query(query) {
+        let mut out = Vec::with_capacity(ytm.len() + yt_web.len());
+        let mut seen_ids = HashSet::new();
+        let mut push_unique = |t: Track, cross_check: bool| {
+            if !seen_ids.insert(t.id.clone()) {
+                return;
+            }
+            if cross_check && out.iter().any(|existing| is_same_track(existing, &t)) {
+                return;
+            }
+            out.push(t);
+        };
         let mut yt_iter = yt_web.into_iter();
         let mut ytm_iter = ytm.into_iter();
         for t in yt_iter.by_ref().take(6) {
-            push_unique(t);
+            push_unique(t, false);
         }
         loop {
             let mut any = false;
             if let Some(t) = yt_iter.next() {
-                push_unique(t);
+                push_unique(t, false);
                 any = true;
             }
             if let Some(t) = ytm_iter.next() {
-                push_unique(t);
+                push_unique(t, true);
                 any = true;
             }
             if !any {
@@ -2863,23 +2966,65 @@ pub fn merge_search_videos(ytm: Vec<Track>, yt_web: Vec<Track>, query: &str) -> 
         }
         return out;
     }
-    let mut ytm_iter = ytm.into_iter();
-    let mut yt_iter = yt_web.into_iter();
-    loop {
-        let mut any = false;
-        if let Some(t) = ytm_iter.next() {
-            push_unique(t);
-            any = true;
+
+    let q_folded = crate::recommend::fold_vi_ascii(query);
+    let tokens: Vec<String> = q_folded
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| s.len() >= 2 && !is_generic_query_token(s))
+        .map(str::to_owned)
+        .collect();
+
+    let relevance = |t: &Track, idx: usize, is_yt_web: bool| -> (f32, usize) {
+        let title_f = crate::recommend::fold_vi_ascii(&t.title);
+        let artist_f = crate::recommend::fold_vi_ascii(&t.artist_line());
+        let hay = format!("{title_f} {artist_f}");
+        let hits = if tokens.is_empty() {
+            usize::from(!q_folded.is_empty() && hay.contains(&q_folded))
+        } else {
+            tokens.iter().filter(|tok| hay.contains(tok.as_str())).count()
+        };
+        let denom = tokens.len().max(1) as f32;
+        let mut score = (hits as f32 / denom) * 70.0;
+        if !q_folded.is_empty() && title_f.contains(&q_folded) {
+            score += 30.0;
+        } else if !q_folded.is_empty() && artist_f.contains(&q_folded) {
+            score += 20.0;
         }
-        if let Some(t) = yt_iter.next() {
-            push_unique(t);
-            any = true;
+        // Preserve YouTube Web's own ranking for general all-video queries.
+        let order_bonus = (16.0 - idx as f32 * 0.45).max(0.0);
+        score += order_bonus + if is_yt_web { 6.0 } else { 0.0 };
+        if !tokens.is_empty() && hits == 0 {
+            score -= if is_yt_web { 15.0 } else { 55.0 };
         }
-        if !any {
-            break;
+        (score, hits)
+    };
+
+    let mut seen_ids = HashSet::new();
+    let mut entries: Vec<(Track, f32, usize, bool, usize)> = Vec::with_capacity(yt_web.len() + ytm.len());
+    for (idx, t) in yt_web.into_iter().enumerate() {
+        if seen_ids.insert(t.id.clone()) {
+            let (sc, hits) = relevance(&t, idx, true);
+            entries.push((t, sc, hits, true, idx));
         }
     }
-    out
+    let yt_relevant = entries.iter().filter(|(_, _, hits, _, _)| *hits > 0).count();
+    for (idx, t) in ytm.into_iter().enumerate() {
+        if !seen_ids.insert(t.id.clone()) {
+            continue;
+        }
+        if entries.iter().any(|(existing, _, _, _, _)| is_same_track(existing, &t)) {
+            continue;
+        }
+        let (sc, hits) = relevance(&t, idx, false);
+        // Drop unrelated YouTube Music filler when YouTube Web already returned direct video hits.
+        if !tokens.is_empty() && hits == 0 && yt_relevant >= 4 {
+            continue;
+        }
+        entries.push((t, sc, hits, false, idx));
+    }
+
+    entries.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.4.cmp(&b.4)));
+    entries.into_iter().map(|(t, _, _, _, _)| t).collect()
 }
 
 /// Append `extra` cards (e.g. Spotify playlists) to `primary`, skipping duplicate target IDs or titles.
@@ -3369,6 +3514,79 @@ mod tests {
         let cards = merge_search_cards(vec![c1], vec![c2, c3]);
         assert_eq!(cards.len(), 2);
         assert_eq!(cards[1].title, "Hot Hits Vietnam");
+    }
+
+    #[test]
+    fn parses_all_youtube_videos_and_prioritizes_non_music_youtube_results() {
+        let raw = json!({
+            "contents": {
+                "twoColumnSearchResultsRenderer": {
+                    "primaryContents": {
+                        "sectionListRenderer": {
+                            "contents": [
+                                {
+                                    "itemSectionRenderer": {
+                                        "contents": [
+                                            {
+                                                "videoRenderer": {
+                                                    "videoId": "yt_tech_1",
+                                                    "title": { "runs": [{ "text": "Đánh giá MacBook Pro M4 chi tiết" }] },
+                                                    "ownerText": { "runs": [{ "text": "Duy Thẩm", "navigationEndpoint": { "browseEndpoint": { "browseId": "UCduytham" } } }] },
+                                                    "lengthText": { "simpleText": "14:22" }
+                                                }
+                                            },
+                                            {
+                                                "shelfRenderer": {
+                                                    "content": {
+                                                        "verticalListRenderer": {
+                                                            "items": [
+                                                                {
+                                                                    "videoRenderer": {
+                                                                        "videoId": "yt_tech_2",
+                                                                        "title": { "simpleText": "So sánh MacBook Pro M4 vs M3" },
+                                                                        "ownerText": { "simpleText": "Vật Vờ Studio" },
+                                                                        "lengthText": { "simpleText": "18:05" }
+                                                                    }
+                                                                }
+                                                            ]
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                },
+                                {
+                                    "continuationItemRenderer": {
+                                        "continuationEndpoint": {
+                                            "continuationCommand": { "token": "next_yt_page_token" }
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+        let page = parse_youtube_search_page(&raw, 40);
+        assert_eq!(page.tracks.len(), 2);
+        assert_eq!(page.tracks[0].id, "yt_tech_1");
+        assert_eq!(page.tracks[0].artists[0].id.as_deref(), Some("UCduytham"));
+        assert_eq!(page.tracks[1].id, "yt_tech_2");
+        assert_eq!(page.continuation.as_deref(), Some("next_yt_page_token"));
+
+        // Non-music YouTube results must rank ahead of unrelated YTM music filler.
+        let ytm_filler = vec![trk("music_filler", "Bài Hát Không Liên Quan", "Ca Sĩ A", Some(210))];
+        let yt_web = vec![
+            trk("yt1", "Đánh giá MacBook Pro M4", "Duy Thẩm", Some(862)),
+            trk("yt2", "MacBook Pro M4 thực tế", "Vật Vờ", Some(900)),
+            trk("yt3", "Mở hộp MacBook Pro M4", "Tinh Tế", Some(700)),
+            trk("yt4", "Review MacBook Pro M4 sau 1 tháng", "Schannel", Some(810)),
+        ];
+        let merged = merge_search_videos(ytm_filler, yt_web, "đánh giá macbook pro m4");
+        assert_eq!(merged.len(), 4);
+        assert_eq!(merged[0].id, "yt1");
     }
 
     #[test]

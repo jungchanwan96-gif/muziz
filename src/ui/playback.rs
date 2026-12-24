@@ -321,6 +321,7 @@ impl App {
         self.recoveries = 0;
         // Its first song starts from the setting, not the switch's choice of before.
         self.video_choice = None;
+        self.pending_auto_video = None;
         self.start_current(Duration::ZERO, true, start);
     }
 
@@ -398,6 +399,7 @@ impl App {
         // Not a new play: an old song version mustn't come back with its video.
         self.playing_as = None;
         self.video_choice = None;
+        self.pending_auto_video = None;
         self.queue_source = None;
         self.queue_list = None;
         self.listened_at = q.watched_at;
@@ -531,6 +533,7 @@ impl App {
         self.recoveries = 0;
         // A new play starts from the setting, not the switch's choice of before.
         self.video_choice = None;
+        self.pending_auto_video = None;
         self.play_current_at(Duration::ZERO, true);
     }
 
@@ -628,6 +631,7 @@ impl App {
         if self.current().is_none() {
             return;
         }
+        self.pending_auto_video = None;
         if video {
             let has_real_video = self.current().is_some_and(Track::has_video)
                 || self.playing_as().is_some_and(Track::has_video)
@@ -637,6 +641,101 @@ impl App {
             }
         }
         self.choose_video(video);
+        if video {
+            self.prefetch_upcoming_music_video();
+        }
+    }
+
+    /// Proactively resolve the upcoming track's paired music video while the user is on the
+    /// Video tab (or in fullscreen video) so track transitions stay on Video with zero flicker.
+    pub(super) fn prefetch_upcoming_music_video(&mut self) {
+        if !(self.video_picked() || self.pending_auto_video.is_some() || self.video_full) {
+            return;
+        }
+        let Some(next) = self.queue.upcoming().cloned() else { return };
+        if next.has_video() || crate::model::is_external_id(&next.id) || self.music_videos.contains_key(&next.id) {
+            return;
+        }
+        if self.music_videos.len() >= 1000 {
+            self.music_videos.clear();
+            self.music_videos_pending.clear();
+        }
+        if let Some(id) = &next.stands_for {
+            let video = Track { id: id.clone(), video: true, stands_for: None, ..next.clone() };
+            self.music_videos.insert(next.id.clone(), Some(crate::ytm::MusicVideo { video, offset_ms: 0 }));
+        } else {
+            self.music_videos.insert(next.id.clone(), None);
+            self.music_videos_pending.insert(next.id.clone());
+            self.backend.request(Req::MusicVideo(next));
+        }
+    }
+
+    /// After an automatic track transition while on the Video tab, keep the Video tab active
+    /// if the incoming track has a playable video (native or paired MV); wait briefly if its
+    /// video lookup is still in flight; otherwise fall back cleanly to the Music tab.
+    pub(super) fn carry_video_tab_if_available(&mut self) {
+        let Some(track) = self.current().cloned() else {
+            self.pending_auto_video = None;
+            return;
+        };
+        if track.has_video() || self.playing_as().is_some_and(Track::has_video) {
+            self.pending_auto_video = None;
+            self.choose_video(true);
+            self.prefetch_upcoming_music_video();
+            return;
+        }
+        if self.song_video().is_some() {
+            self.pending_auto_video = None;
+            self.choose_video(true);
+            self.prefetch_upcoming_music_video();
+            return;
+        }
+        let lookup_id = if crate::model::is_external_id(&track.id) {
+            self.playing_as().filter(|p| !crate::model::is_external_id(&p.id)).map(|p| p.id.clone())
+        } else {
+            Some(track.id.clone())
+        };
+        let awaiting_resolution = lookup_id.as_ref().map_or(true, |id| self.music_videos_pending.contains(id));
+        match auto_video_disposition(false, false, awaiting_resolution) {
+            AutoVideoDisposition::StayVideo => {
+                self.pending_auto_video = None;
+                self.choose_video(true);
+                self.prefetch_upcoming_music_video();
+            }
+            AutoVideoDisposition::AwaitLookup => {
+                self.pending_auto_video = Some(track.id);
+            }
+            AutoVideoDisposition::FallbackMusic => {
+                self.pending_auto_video = None;
+                self.video_choice = None;
+            }
+        }
+    }
+
+    /// Re-evaluate an in-flight sticky Video tab transition once `Resp::PlayingAs` or
+    /// `Resp::MusicVideo` arrives for the current track.
+    pub(super) fn resolve_pending_auto_video(&mut self) {
+        let Some(pending_id) = self.pending_auto_video.clone() else { return };
+        if self.current_id() != Some(pending_id.as_str()) {
+            self.pending_auto_video = None;
+            return;
+        }
+        self.carry_video_tab_if_available();
+    }
+
+    /// Automatic track transition when a song finishes (or crossfades out): preserves default
+    /// Music-tab priority when listening on Music, and stays on Video when currently on Video
+    /// (falling back to Music only if the next track has no video).
+    pub(super) fn auto_advance(&mut self, repeat_one: bool) {
+        let stay_video = self.video_picked() || self.pending_auto_video.is_some();
+        if repeat_one {
+            self.play_current();
+        } else {
+            self.next();
+        }
+        if stay_video {
+            self.carry_video_tab_if_available();
+        }
     }
 
     /// The current song's music video, for its Song/Video switch. Asked for the first
@@ -653,6 +752,7 @@ impl App {
         if !self.music_videos.contains_key(&lookup.id) {
             if self.music_videos.len() >= 1000 {
                 self.music_videos.clear();
+                self.music_videos_pending.clear();
             }
             if let Some(id) = &lookup.stands_for {
                 // A video liked on YouTube, listed as its matched song: that video is its own.
@@ -660,6 +760,7 @@ impl App {
                 self.music_videos.insert(lookup.id.clone(), Some(crate::ytm::MusicVideo { video, offset_ms: 0 }));
             } else {
                 self.music_videos.insert(lookup.id.clone(), None);
+                self.music_videos_pending.insert(lookup.id.clone());
                 self.backend.request(Req::MusicVideo(lookup));
                 return None;
             }
@@ -1015,6 +1116,7 @@ impl App {
     /// The staged gapless track `generation` began playing seamlessly after the previous song:
     /// advance the queue and refresh UI/media/lyrics without touching the audio player.
     pub(super) fn on_gapless_advanced(&mut self, generation: u64) {
+        let stay_video = self.video_picked() || self.pending_auto_video.is_some();
         self.sync_staged();
         let Some(staged) = self.staged.take().filter(|s| s.generation == generation) else {
             // `clear_staged` raced with the audio thread's gate: the engine already switched
@@ -1023,11 +1125,7 @@ impl App {
             if self.audio.status.wanted_gen.load(Ordering::Relaxed) == generation {
                 self.left_at_end();
                 let before = self.generation;
-                if self.repeats_one() {
-                    self.play_current();
-                } else {
-                    self.next();
-                }
+                self.auto_advance(self.repeats_one());
                 if self.generation == before {
                     self.stop_untracked_gapless();
                 }
@@ -1044,8 +1142,9 @@ impl App {
         self.left_at_end();
         self.left_from = self.current().map(|t| t.id.clone());
         self.generation = generation;
-        // The next song starts from the setting, not the switch's choice of the one before.
+        // Default priority stays on Music unless auto-advancing from the Video tab.
         self.video_choice = None;
+        self.pending_auto_video = None;
         self.recoveries = 0;
         self.skip_streak = 0;
         self.resume_at = None;
@@ -1067,6 +1166,9 @@ impl App {
                 track
             }
         };
+        if stay_video {
+            self.carry_video_tab_if_available();
+        }
         self.backend.request(Req::GaplessStarted { video_id: shown.id.clone(), generation });
         self.show_in_media(&shown);
         if let Some(m) = &mut self.media {
@@ -1290,33 +1392,32 @@ impl App {
             // With A-B repeat, a skip to its end or past goes back to its start, as reaching
             // the end would; any other stays in the song, which doesn't finish while it loops.
             Some((start, end)) if pos >= end || seg.end >= end => self.loop_back(start),
-            None if seg.end >= duration - 1.0 => {
-                if self.repeats_one() {
-                    self.play_current();
-                } else {
-                    self.next();
-                }
-            }
+            None if seg.end >= duration - 1.0 => self.auto_advance(self.repeats_one()),
             _ => self.audio.send(AudioCmd::Seek(Duration::from_secs_f64(seg.end))),
         }
     }
 
     /// Fetch whatever plays after the current track so skipping is instant.
-    pub(super) fn prefetch_next(&self) {
+    pub(super) fn prefetch_next(&mut self) {
         if let Some(t) = self.queue.upcoming()
             && self.staged.as_ref().is_none_or(|s| s.track.id != t.id)
         {
             self.backend.request(Req::Prefetch { video_id: t.id.clone(), song_of: self.song_of(t) });
         }
+        self.prefetch_upcoming_music_video();
     }
 
     pub(super) fn next(&mut self) {
+        let keep_full_video = should_keep_video_on_manual_skip(self.fullscreen, self.video_full);
         if !self.queue.advance() {
             return;
         }
         self.mascot.on_skip();
         self.cover_flip.dir_hint = 1.0;
         self.play_current();
+        if keep_full_video {
+            self.carry_video_tab_if_available();
+        }
     }
 
     pub(super) fn skip_disliked(&mut self) {
@@ -1344,11 +1445,15 @@ impl App {
     }
 
     pub(super) fn prev(&mut self) {
+        let keep_full_video = should_keep_video_on_manual_skip(self.fullscreen, self.video_full);
         // Always step directly to the previous track instead of restarting the current song.
         if self.queue.back() {
             self.mascot.on_skip();
             self.cover_flip.dir_hint = -1.0;
             self.play_current();
+            if keep_full_video {
+                self.carry_video_tab_if_available();
+            }
         }
     }
 
@@ -1379,6 +1484,11 @@ impl App {
             return;
         }
         let playing = self.playing();
+        if playing {
+            // Flip playing state immediately on the UI thread so video frames freeze on the
+            // exact click frame without waiting for the audio thread to dequeue Pause.
+            self.audio.status.playing.store(false, Ordering::Relaxed);
+        }
         // The media controls catch up in `logic` once the player has switched.
         self.audio.send(if playing { AudioCmd::Pause } else { AudioCmd::Resume });
     }
@@ -1501,6 +1611,39 @@ mod tests {
         assert!(!super::tab_video_picked(None));
         assert!(!super::tab_video_picked(Some(false)));
         assert!(super::tab_video_picked(Some(true)));
+    }
+
+    #[test]
+    fn auto_advance_from_video_stays_on_video_unless_next_has_no_video() {
+        use super::{AutoVideoDisposition, auto_video_disposition, should_keep_video_on_manual_skip};
+        assert_eq!(auto_video_disposition(true, false, false), AutoVideoDisposition::StayVideo);
+        assert_eq!(auto_video_disposition(false, true, false), AutoVideoDisposition::StayVideo);
+        assert_eq!(auto_video_disposition(false, false, true), AutoVideoDisposition::AwaitLookup);
+        assert_eq!(auto_video_disposition(false, false, false), AutoVideoDisposition::FallbackMusic);
+        assert!(should_keep_video_on_manual_skip(true, true));
+        assert!(!should_keep_video_on_manual_skip(false, false));
+        assert!(!should_keep_video_on_manual_skip(true, false));
+    }
+}
+
+fn should_keep_video_on_manual_skip(fullscreen: bool, video_full: bool) -> bool {
+    fullscreen && video_full
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AutoVideoDisposition {
+    StayVideo,
+    AwaitLookup,
+    FallbackMusic,
+}
+
+fn auto_video_disposition(has_direct_video: bool, has_paired_video: bool, lookup_pending: bool) -> AutoVideoDisposition {
+    if has_direct_video || has_paired_video {
+        AutoVideoDisposition::StayVideo
+    } else if lookup_pending {
+        AutoVideoDisposition::AwaitLookup
+    } else {
+        AutoVideoDisposition::FallbackMusic
     }
 }
 

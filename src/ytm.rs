@@ -1645,11 +1645,114 @@ fn parse_charts(v: &Value, requested_country: &str) -> Charts {
     c
 }
 
-/// New albums and singles (personalised when signed in).
-pub async fn new_albums(api: &Api, auth: bool) -> anyhow::Result<Vec<Card>> {
-    let v = api.call("browse", json!({ "browseId": "FEmusic_new_releases_albums" }), auth).await?;
-    let sections = &v["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"];
-    Ok(grid_cards(arr(sections)))
+/// New albums & singles ("Đĩa nhạc đơn và nhạc mới") and New music videos ("Video nhạc mới")
+/// from YouTube Music's Explore / New Releases endpoints, with resilient fallbacks when
+/// `FEmusic_new_releases_albums` returns 404 or omits shelves for anonymous sessions.
+pub async fn explore_releases(api: &Api, auth: bool) -> (Vec<Card>, Vec<Card>) {
+    let (explore_res, new_rel_res, videos_res, albums_res) = tokio::join!(
+        api.call("browse", json!({ "browseId": "FEmusic_explore" }), auth),
+        api.call("browse", json!({ "browseId": "FEmusic_new_releases" }), auth),
+        api.call("browse", json!({ "browseId": "FEmusic_new_releases_videos" }), auth),
+        api.call("browse", json!({ "browseId": "FEmusic_new_releases_albums" }), auth),
+    );
+
+    let mut albums: Vec<Card> = Vec::new();
+    let mut videos: Vec<Card> = Vec::new();
+    let mut seen_albums = HashSet::new();
+    let mut seen_videos = HashSet::new();
+
+    fn collect_sections(
+        v: &Value,
+        albums: &mut Vec<Card>,
+        videos: &mut Vec<Card>,
+        seen_albums: &mut HashSet<String>,
+        seen_videos: &mut HashSet<String>,
+    ) {
+        let sections = arr(&v["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"]);
+        for s in sections {
+            for item in arr(&s["musicCarouselShelfRenderer"]["contents"])
+                .iter()
+                .chain(arr(&s["gridRenderer"]["items"]))
+            {
+                let Some(mut card) = two_row(&item["musicTwoRowItemRenderer"]) else { continue };
+                match &card.target {
+                    Target::Album(id) => {
+                        if seen_albums.insert(id.clone()) {
+                            albums.push(card);
+                        }
+                    }
+                    Target::Song(t) => {
+                        if t.has_video() || card.wide {
+                            card.wide = true;
+                            if seen_videos.insert(t.id.clone()) {
+                                videos.push(card);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if let Ok(v) = &albums_res {
+        collect_sections(v, &mut albums, &mut videos, &mut seen_albums, &mut seen_videos);
+    }
+    if let Ok(v) = &new_rel_res {
+        collect_sections(v, &mut albums, &mut videos, &mut seen_albums, &mut seen_videos);
+    }
+    if let Ok(v) = &explore_res {
+        collect_sections(v, &mut albums, &mut videos, &mut seen_albums, &mut seen_videos);
+    }
+    if videos.len() < 12
+        && let Ok(v) = &videos_res
+    {
+        collect_sections(v, &mut albums, &mut videos, &mut seen_albums, &mut seen_videos);
+    }
+
+    if albums.is_empty() {
+        if let Ok(home_page) = home(api, None, auth).await {
+            for shelf in home_page.shelves {
+                let low = shelf.title.to_lowercase();
+                let is_new_shelf = low.contains("đĩa nhạc")
+                    || low.contains("đĩa đơn")
+                    || low.contains("phát hành mới")
+                    || low.contains("new release")
+                    || low.contains("new album");
+                if is_new_shelf
+                    && let ShelfKind::Cards(cards) = shelf.kind
+                {
+                    for card in cards {
+                        if let Target::Album(id) = &card.target
+                            && seen_albums.insert(id.clone())
+                        {
+                            albums.push(card);
+                        }
+                    }
+                }
+            }
+        }
+        if albums.is_empty() {
+            let query = if api.locale().gl.eq_ignore_ascii_case("VN") {
+                "album đĩa đơn nhạc mới"
+            } else {
+                "new album single releases"
+            };
+            if let Ok(found) = search_cards(api, query, Filter::Albums, auth).await {
+                for card in found {
+                    if let Target::Album(id) = &card.target
+                        && seen_albums.insert(id.clone())
+                    {
+                        albums.push(card);
+                    }
+                }
+            }
+        }
+    }
+
+    albums.truncate(30);
+    videos.truncate(30);
+    (albums, videos)
 }
 
 fn grid_cards(sections: &[Value]) -> Vec<Card> {

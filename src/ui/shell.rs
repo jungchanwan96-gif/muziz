@@ -1669,8 +1669,59 @@ pub fn suggestions(app: &mut App, ctx: &egui::Context) {
                     });
                     // Until a suggested row's menu shows it's open.
                     app.search_menu = false;
+                    // When viewing recent search history (empty query), show a pinned header bar
+                    // with count and a 1-click "Xóa tất cả" button above the scrollable list.
+                    let history_count = if app.search_text.trim().is_empty() {
+                        app.suggestions.1.iter().filter(|s| s.forget.is_some()).count()
+                    } else {
+                        0
+                    };
+                    if history_count > 0 {
+                        let mut clear_all_clicked = false;
+                        let (hdr_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+                        let title_text = format!("Tìm kiếm gần đây ({history_count})");
+                        ui.painter().text(
+                            pos2(hdr_rect.left() + 14.0, hdr_rect.center().y),
+                            Align2::LEFT_CENTER,
+                            title_text,
+                            theme::type_meta(),
+                            theme::text_meta(),
+                        );
+                        let clear_label = "Xóa tất cả";
+                        let g_clear = widgets::galley(ui, clear_label, theme::semibold(11.5), Color32::PLACEHOLDER, f32::INFINITY);
+                        let btn_w = g_clear.size().x + 30.0;
+                        let btn_rect = Rect::from_min_size(
+                            pos2(hdr_rect.right() - btn_w - 8.0, hdr_rect.center().y - 12.0),
+                            vec2(btn_w, 24.0),
+                        );
+                        let btn_resp = named(ui.interact(btn_rect, egui::Id::unique("clear-all-recent-searches"), Sense::click()), clear_label)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let bh = theme::anim_bool(ui.ctx(), btn_resp.id.with("h"), btn_resp.hovered(), 0.12);
+                        if bh > 0.01 {
+                            ui.painter().rect_filled(btn_rect, 12.0, theme::with_alpha(Color32::from_rgb(248, 113, 113), 0.16 * bh));
+                        }
+                        let fg = theme::lerp_color(theme::text_dim(), Color32::from_rgb(252, 165, 165), bh);
+                        icon_at(ui, pos2(btn_rect.left() + 13.0, btn_rect.center().y), icon::TRASH_2, 12.0, fg);
+                        ui.painter().galley(pos2(btn_rect.left() + 23.0, btn_rect.center().y - g_clear.size().y * 0.5), g_clear, fg);
+                        if pick(&btn_resp) && !app.forget_held {
+                            app.forget_held = true;
+                            clear_all_clicked = true;
+                        }
+                        ui.painter().hline(
+                            hdr_rect.left() + 10.0..=hdr_rect.right() - 10.0,
+                            hdr_rect.bottom(),
+                            egui::Stroke::new(1.0, theme::glass(0.08)),
+                        );
+                        ui.add_space(4.0);
+                        if clear_all_clicked {
+                            app.clear_all_recent_searches();
+                            app.search_refocus = true;
+                            return;
+                        }
+                    }
                     // Each query's list starts at its top.
-                    egui::ScrollArea::vertical().id_salt(("suggestions", app.search_text.trim())).max_height(room).auto_shrink([false, true]).show(ui, |ui| {
+                    let list_room = if history_count > 0 { (room - 36.0).max(60.0) } else { room };
+                    egui::ScrollArea::vertical().id_salt(("suggestions", app.search_text.trim())).max_height(list_room).auto_shrink([false, true]).show(ui, |ui| {
                         if let Some(link) = link::parse(&app.search_text) {
                             link_row(ui, app, link);
                             return;
@@ -2180,7 +2231,7 @@ pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
     paint_glass_pill_rim(ui.painter(), r, radius);
     let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(r));
     bar.set_clip_rect(r);
-    player_bar(app, &mut bar, now);
+    player_bar_inner(app, &mut bar, now, false);
 
     // Compact circular sleep-timer countdown clock beside the floating player dock
     // (Figma `4196:3145`: dark frosted glass circle + `#FF6E3E` progress arc + inner tick).
@@ -2550,10 +2601,35 @@ fn tempo_slider(ui: &mut Ui, name: &str, value: &str, v: &mut f32, range: (f32, 
 /// How far above the player bar's progress line, along its top edge, a press still grabs it.
 const SEEK_LIP: f32 = 6.0;
 
+/// Same unified Liquid Glass floating player toolbar reused inside Fullscreen Video,
+/// showing only video-relevant controls and fading cleanly with idle `opacity`.
+pub fn floating_video_bar(app: &mut App, ui: &mut Ui, slot: Rect, opacity: f32, now: f64) {
+    let r = floating_rect_with_sleep(app.look(), slot, false);
+    let radius = r.height() * 0.5;
+    ui.interact(r, ui.scope_id().with("video-full-bar-back"), Sense::click());
+    let accent = app.accent_color();
+    widgets::soft_shadow(ui, r.translate(vec2(0.0, 10.0)), radius, 34.0, 0.34 * opacity);
+    if crate::shader::glass_ready() && !theme::light() {
+        crate::shader::frost(ui.painter(), r, crate::shader::Frost { look: [16.0, 1.15, 0.96], radius, opacity, fade: 0.0 });
+    }
+    let fill = theme::tint_surface(Color32::from_rgba_unmultiplied(12, 13, 19, 152), accent, 0.055).gamma_multiply(opacity);
+    ui.painter().rect_filled(r, radius, fill);
+    paint_glass_pill_rim(ui.painter(), r, radius);
+    let mut bar = ui.new_child(egui::UiBuilder::new().max_rect(r));
+    bar.set_clip_rect(r);
+    bar.multiply_opacity(opacity);
+    player_bar_inner(app, &mut bar, now, true);
+}
+
+#[allow(dead_code)]
 pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
+    player_bar_inner(app, ui, now, false);
+}
+
+fn player_bar_inner(app: &mut App, ui: &mut Ui, now: f64, video_fullscreen: bool) {
     let full = ui.max_rect();
-    // Empty space inside the dock toggles Now Playing; controls registered below take their own clicks.
-    if ui.interact(full, ui.scope_id().with("bar-np"), Sense::click()).clicked() {
+    // Empty space inside the dock toggles Now Playing (disabled in Fullscreen Video so misclicks don't dismiss video).
+    if !video_fullscreen && ui.interact(full, ui.scope_id().with("bar-np"), Sense::click()).clicked() {
         app.actions.push(Action::OpenNowPlaying(!app.np_open));
     }
     super::bar_swipe::swipe(app, ui.ctx(), full, "bar", None);
@@ -2653,7 +2729,11 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         icon_at(ui, draw_art.center(), arrow, 20.0, Color32::WHITE.gamma_multiply(art_h));
     }
     if art_resp.clicked() {
-        app.actions.push(Action::OpenNowPlaying(!app.np_open));
+        if video_fullscreen {
+            app.set_fullscreen(ui.ctx(), false);
+        } else {
+            app.actions.push(Action::OpenNowPlaying(!app.np_open));
+        }
     }
 
     // ------------------------------------------------------------------ 2. Far right: Mini-View-matched Liquid Glass Transport (Prev / Play Pill / Next)
@@ -2754,7 +2834,29 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     };
 
     // Right-to-left order gives exact Figma left-to-right order:
-    // Shuffle | Repeat | Tempo/EQ | Spatial | Output | Lyrics | Queue | Mini
+    // Normal: Shuffle | Repeat | Tempo/EQ | Spatial | Output | Lyrics | Queue | Mini
+    // Fullscreen Video: Quality | Fill/Fit | PiP | Exit Fullscreen (hiding unused audio/home tools)
+    if video_fullscreen {
+        let r = next_slot(&mut ux);
+        if util_btn(ui, r, icon::SHRINK, crate::tr!("player-exit-full-screen"), false).clicked() {
+            app.set_fullscreen(ui.ctx(), false);
+        }
+        let r = next_slot(&mut ux);
+        if util_btn(ui, r, icon::PICTURE_IN_PICTURE, crate::tr!("player-pip"), false).clicked() {
+            app.actions.push(Action::Mini(true));
+        }
+        let r = next_slot(&mut ux);
+        let fill_action = if app.video_fill { crate::tr!("player-fit-video") } else { crate::tr!("player-fill-video") };
+        if util_btn(ui, r, icon::VIDEO_FILL, fill_action, app.video_fill).clicked() {
+            super::nowplaying::set_video_fill(app, !app.video_fill);
+        }
+        let playing_at = app.video.as_ref().and_then(|(_, p)| p.as_ref()).map(crate::video::Player::height).filter(|&h| h > 0);
+        let qw = 82.0;
+        let qr = Rect::from_center_size(pos2(ux - qw * 0.5 - 4.0, cy), vec2(qw, 30.0));
+        let mut qui = ui.new_child(egui::UiBuilder::new().max_rect(qr).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        super::nowplaying::quality_button(app, &mut qui, playing_at);
+        ux -= qw + 8.0;
+    } else {
     if show_mid {
         let r = next_slot(&mut ux);
         if util_btn(ui, r, icon::PICTURE_IN_PICTURE, crate::tr!("settings-mini-player"), false).clicked() {
@@ -2822,6 +2924,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
             app.toggle_shuffle();
         }
     }
+    }
 
     // ------------------------------------------------------------------ 4. Divider + More (⋮) + Heart (♡/♥) + Time
     let div_x = ux - 6.0;
@@ -2833,16 +2936,21 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         let liked = app.heard_liked();
         let row = app.queue.current_entry().and_then(|e| e.row.clone());
         let remove = row.filter(|r| app.own_row(r).is_some()).map(widgets::PlaylistRemove::Queued);
-        let kr = Rect::from_center_size(pos2(left_of_div - 14.0, cy), Vec2::splat(28.0));
-        let more = widgets::more_button(ui, kr, ui.scope_id().with("dock-song-more"), crate::tr!("ui-song-options"))
-            .on_hover_text(crate::tr!("ui-song-options"));
-        widgets::menu_popup(&more)
-            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-            .align(egui::RectAlign::TOP_END)
-            .show(|ui| widgets::song_menu(ui, &heard, None, liked, remove.as_ref(), None, &mut app.actions));
+        let heart_right = if video_fullscreen {
+            left_of_div
+        } else {
+            let kr = Rect::from_center_size(pos2(left_of_div - 14.0, cy), Vec2::splat(28.0));
+            let more = widgets::more_button(ui, kr, ui.scope_id().with("dock-song-more"), crate::tr!("ui-song-options"))
+                .on_hover_text(crate::tr!("ui-song-options"));
+            widgets::menu_popup(&more)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .align(egui::RectAlign::TOP_END)
+                .show(|ui| widgets::song_menu(ui, &heard, None, liked, remove.as_ref(), None, &mut app.actions));
+            kr.left() - 2.0
+        };
 
-        // Heart button immediately to the left of More (⋮), between Time and More.
-        let hr = Rect::from_center_size(pos2(kr.left() - 16.0, cy), Vec2::splat(28.0));
+        // Heart button immediately to the left of More (⋮), or right beside the divider in Fullscreen Video.
+        let hr = Rect::from_center_size(pos2(heart_right - 14.0, cy), Vec2::splat(28.0));
         let heart_id = ui.scope_id().with(("dock-heart", &heard.id, app.generation));
         let like_name = if liked { crate::tr!("ui-unlike") } else { crate::tr!("ui-like-song") };
         let hresp = named(ui.interact(hr, heart_id, Sense::click()), like_name)

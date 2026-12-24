@@ -472,6 +472,9 @@ struct Meter<S> {
     tail: Option<SeekTail>,
     /// Which channel of its frame the next sample out is.
     phase: usize,
+    /// Holding a whole channel frame of silence after the pause fade reaches 0 so the
+    /// underlying decoder (and `song_ms`) does not advance during the reverb tail.
+    hold_frame: bool,
 }
 
 impl<S: rodio::Source> Meter<S> {
@@ -492,6 +495,7 @@ impl<S: rodio::Source> Meter<S> {
             inner, status, norm: Arc::new(AtomicU32::new(1f32.to_bits())), cur_norm: 1.0, norm_alpha: 1.0,
             fade_out, seen_out: 0, ramp: None, bass, bass2, bass_alpha, high_lp, high_alpha, gate: None, aborted: false,
             pause, pause_step: 0.0, instant_step: 0.0, seen_silenced, acc: 0.0, n: 0, smooth: 0.0, spectrum: None, tail: None, phase: 0,
+            hold_frame: false,
         };
         m.pause_step = 1.0 / m.samples(PAUSE_FADE_MS) as f32;
         m.instant_step = 1.0 / m.samples(INSTANT_FADE_MS) as f32;
@@ -575,6 +579,23 @@ impl<S: rodio::Source> Iterator for Meter<S> {
         {
             return None;
         }
+        let silenced = self.status.silenced.load(Ordering::Relaxed);
+        if silenced != self.seen_silenced {
+            self.seen_silenced = silenced;
+            self.pause = 0.0;
+        }
+        let target = if self.status.hushed.load(Ordering::Relaxed) { 0.0 } else { 1.0 };
+        if self.phase == 0 {
+            self.hold_frame = self.seen_out == 0
+                && self.ramp.is_none()
+                && self.tail.is_none()
+                && self.pause == 0.0
+                && target == 0.0;
+        }
+        if self.hold_frame {
+            self.phase = (self.phase + 1) % self.inner.channels().get() as usize;
+            return Some(0.0);
+        }
         let target_norm = f32::from_bits(self.norm.load(Ordering::Relaxed));
         if self.cur_norm != target_norm {
             let diff = target_norm - self.cur_norm;
@@ -619,12 +640,6 @@ impl<S: rodio::Source> Iterator for Meter<S> {
                 Ramp::Out { at, .. } => *at += 1,
             }
         }
-        let silenced = self.status.silenced.load(Ordering::Relaxed);
-        if silenced != self.seen_silenced {
-            self.seen_silenced = silenced;
-            self.pause = 0.0;
-        }
-        let target = if self.status.hushed.load(Ordering::Relaxed) { 0.0 } else { 1.0 };
         if self.pause != target {
             let step = if self.status.instant_pause.load(Ordering::Relaxed) { self.instant_step } else { self.pause_step };
             self.pause = if target > self.pause { (self.pause + step).min(1.0) } else { (self.pause - step).max(0.0) };
@@ -2734,12 +2749,17 @@ fn run(
         }
         if current != 0 {
             let pos = song_pos(&song_ms);
-            let published = if status.cast_clock.load(Ordering::Relaxed) {
-                rewind.unwrap_or_else(|| status.heard_position(pos, position_start))
-            } else {
-                pos
-            };
-            status.set_position(published.as_millis() as u64);
+            // Freeze the published clock the moment Pause is pressed (even while the
+            // fade-out + reverb tail finishes ringing out) so video frames, lyrics, and
+            // the seekbar stop immediately without creeping forward.
+            if pause_at.is_none() && !player.is_paused() {
+                let published = if status.cast_clock.load(Ordering::Relaxed) {
+                    rewind.unwrap_or_else(|| status.heard_position(pos, position_start))
+                } else {
+                    pos
+                };
+                status.set_position(published.as_millis() as u64);
+            }
             // Start the next song early, to crossfade into it, ending where its music
             // does. Not for songs barely longer than the fade, nor while a pause fades out
             // (it'd start the next one playing; and the end can come closer then, once

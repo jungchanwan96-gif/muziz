@@ -841,6 +841,11 @@ pub struct App {
     /// Songs' music videos, for the Song/Video switch: looked up once each (`None`: it has
     /// none, or the answer hasn't come yet).
     music_videos: std::collections::HashMap<String, Option<crate::ytm::MusicVideo>>,
+    /// Song IDs whose `Req::MusicVideo` lookup is currently in flight.
+    music_videos_pending: std::collections::HashSet<String>,
+    /// Listed track ID waiting on `Resp::PlayingAs` or `Resp::MusicVideo` after auto-advancing
+    /// from the Video tab; if a video exists it stays on Video, otherwise falls back to Music.
+    pending_auto_video: Option<String>,
     /// Where the music plays ("Play on"), and its name, for when it's not there; and the
     /// sound cards last listed there.
     destination: crate::destination::Destination,
@@ -1477,6 +1482,8 @@ impl App {
             playing_as: None,
             video_choice: None,
             music_videos: Default::default(),
+            music_videos_pending: Default::default(),
+            pending_auto_video: None,
             destination: crate::destination::Destination::parse(&get("output_device").unwrap_or_default()),
             destination_name: get("output_device_name").unwrap_or_default(),
             output_devices: Vec::new(),
@@ -2368,6 +2375,24 @@ impl App {
             self.forgets_pending += 1;
             self.backend.request(Req::ForgetSearch(tok));
         }
+    }
+
+    pub(super) fn clear_all_recent_searches(&mut self) {
+        let current_terms = if self.suggestions.0.is_empty() {
+            std::mem::take(&mut self.suggestions.1)
+        } else {
+            Vec::new()
+        };
+        let server_tokens = clear_recent_searches(&mut self.recent_searches, &mut self.dismissed_recent, &current_terms);
+        for tok in server_tokens {
+            self.forgets_pending += 1;
+            self.backend.request(Req::ForgetSearch(tok));
+        }
+        self.suggestions = Default::default();
+        self.forgetting = None;
+        self.suggest_sel = None;
+        self.suggest_round += 1;
+        self.toast("Đã xóa tất cả lịch sử tìm kiếm");
     }
 
     /// The search tab shown for the search `q`: YT Music or Video.
@@ -5108,9 +5133,52 @@ fn delete_recent_search(recent: &mut Vec<String>, dismissed: &mut HashSet<String
     (!token.starts_with(LOCAL_FORGET_PREFIX)).then(|| token.to_owned())
 }
 
+fn clear_recent_searches(
+    recent: &mut Vec<String>,
+    dismissed: &mut HashSet<String>,
+    shown: &[crate::ytm::Suggestion],
+) -> Vec<String> {
+    for q in recent.drain(..) {
+        let lower = q.trim().to_lowercase();
+        if !lower.is_empty() {
+            dismissed.insert(lower);
+        }
+    }
+    let mut tokens = Vec::new();
+    let mut seen_tok = HashSet::new();
+    for s in shown {
+        let lower = s.text.trim().to_lowercase();
+        if !lower.is_empty() {
+            dismissed.insert(lower);
+        }
+        if let Some(tok) = s.forget.as_deref()
+            && !tok.starts_with(LOCAL_FORGET_PREFIX)
+            && seen_tok.insert(tok.to_owned())
+        {
+            tokens.push(tok.to_owned());
+        }
+    }
+    tokens
+}
+
 #[cfg(test)]
 mod recent_search_tests {
     use super::*;
+
+    #[test]
+    fn clear_all_recent_searches_empties_local_and_collects_server_tokens() {
+        let mut recent = vec!["sơn tùng".into(), "dangrangto".into()];
+        let mut dismissed = HashSet::new();
+        let shown = vec![
+            crate::ytm::Suggestion { text: "sơn tùng".into(), forget: Some("srv-1".into()) },
+            crate::ytm::Suggestion { text: "dangrangto".into(), forget: Some(format!("{LOCAL_FORGET_PREFIX}dangrangto")) },
+            crate::ytm::Suggestion { text: "jack".into(), forget: Some("srv-2".into()) },
+        ];
+        let tokens = clear_recent_searches(&mut recent, &mut dismissed, &shown);
+        assert!(recent.is_empty());
+        assert_eq!(tokens, vec!["srv-1", "srv-2"]);
+        assert!(build_empty_suggestions(&recent, &dismissed, &shown).is_empty());
+    }
 
     #[test]
     fn stores_fifty_recent_searches_displays_ten_and_backfills_on_delete() {

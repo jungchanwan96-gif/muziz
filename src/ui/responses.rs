@@ -46,10 +46,9 @@ impl App {
                 }
                 AudioEvent::Finished { generation } if generation == self.generation => {
                     self.left_at_end();
-                    if self.repeats_one() {
-                        self.play_current();
-                    } else {
-                        self.next();
+                    let repeat_one = self.repeats_one();
+                    self.auto_advance(repeat_one);
+                    if !repeat_one {
                         // The last song ran out: radio's next songs carry on when they come.
                         self.ended = self.queue.at_end() && !self.buffering;
                         if self.ended {
@@ -67,11 +66,7 @@ impl App {
                 AudioEvent::Ending { generation } if generation == self.generation && self.sleep != Some(Sleep::SongEnd) && self.ab_stretch().is_some() => {}
                 AudioEvent::Ending { generation } if generation == self.generation && self.sleep != Some(Sleep::SongEnd) => {
                     self.handoff = true;
-                    if self.repeats_one() {
-                        self.play_current();
-                    } else {
-                        self.next();
-                    }
+                    self.auto_advance(self.repeats_one());
                     self.handoff = false;
                 }
                 AudioEvent::Ending { .. } => {}
@@ -633,8 +628,9 @@ impl App {
                 self.queue.add_radio(&seed, tracks);
                 let grew = self.queue.entries.len() > had;
                 if std::mem::take(&mut self.ended) && grew {
-                    // The track ended while radio was loading: continue now.
-                    self.next();
+                    // The track ended while radio was loading: continue now, preserving
+                    // Video tab if the user was watching video when the song finished.
+                    self.auto_advance(false);
                 } else if !self.buffering {
                     self.prefetch_next();
                 }
@@ -979,6 +975,7 @@ impl App {
                             self.playing_as = Some(PlayingAs { generation, listed: track.id.clone(), song: song.clone() });
                             if !self.music_videos.contains_key(&song.id) {
                                 self.music_videos.insert(song.id.clone(), None);
+                                self.music_videos_pending.insert(song.id.clone());
                                 self.backend.request(Req::MusicVideo(song.clone()));
                             }
                             song
@@ -988,6 +985,7 @@ impl App {
                             track
                         }
                     };
+                    self.resolve_pending_auto_video();
                     self.show_in_media(&shown);
                     self.refresh_lyrics(shown);
                 }
@@ -1001,7 +999,9 @@ impl App {
                 }
             }
             Resp::MusicVideo { song, video } => {
+                self.music_videos_pending.remove(&song);
                 self.music_videos.insert(song, video);
+                self.resolve_pending_auto_video();
             }
             Resp::PlayError { generation, msg, offer_backup_at } => self.on_play_error(generation, msg, offer_backup_at),
             Resp::ServerQueue(q) => self.adopt_server_queue(q),

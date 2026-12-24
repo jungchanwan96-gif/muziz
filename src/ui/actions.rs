@@ -912,6 +912,9 @@ impl App {
     pub(super) fn set_video_fullscreen(&mut self, ctx: &egui::Context, on: bool) {
         self.set_fullscreen(ctx, on);
         self.video_full = on;
+        if on {
+            self.prefetch_upcoming_music_video();
+        }
         super::nowplaying::wake_video_controls(ctx);
     }
 

@@ -198,10 +198,12 @@ pub fn soften(art: &mut Art, passes: u32) {
     }
     let n = SIZE as usize;
     let mut px: Vec<[f32; 3]> = art.rgba.as_chunks::<4>().0.iter().map(|p| [p[0] as f32, p[1] as f32, p[2] as f32]).collect();
-    for _ in 0..passes.min(6) {
-        px = box_blur(&px, n, 3);
+    for _ in 0..passes.min(10) {
+        px = box_blur(&px, n, 4);
     }
-    art.rgba = px.iter().flat_map(|p| [p[0] as u8, p[1] as u8, p[2] as u8, 255]).collect();
+    let out: Vec<u8> = px.iter().flat_map(|p| [p[0] as u8, p[1] as u8, p[2] as u8, 255]).collect();
+    art.blur_rgba = out.clone();
+    art.rgba = out;
 }
 
 /// A video frame as background art: sampled small and blurred, cheap enough a few times a second.
@@ -224,8 +226,9 @@ pub fn from_frame(frame: &egui::ColorImage) -> Option<Art> {
     let look = analyse(&small);
     let brightness = px.iter().map(|p| (0.299 * p[0] + 0.587 * p[1] + 0.114 * p[2]) / 255.0).sum::<f32>() / px.len() as f32;
     let sharp_rgba: Vec<u8> = px.iter().flat_map(|p| [p[0] as u8, p[1] as u8, p[2] as u8, 255]).collect();
-    for _ in 0..2 {
-        px = box_blur(&px, n, 4);
+    // Deep multi-pass Gaussian-like blur so video backdrops dissolve smoothly behind Karaoke lyrics.
+    for _ in 0..5 {
+        px = box_blur(&px, n, 6);
     }
     let rgba: Vec<u8> = px.iter().flat_map(|p| [p[0] as u8, p[1] as u8, p[2] as u8, 255]).collect();
     Some(Art { blur_rgba: rgba.clone(), sharp_rgba, rgba, accent: Color32::WHITE, gradient: look.gradient, mini_bg: look.mini_bg, brightness })

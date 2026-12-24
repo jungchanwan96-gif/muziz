@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, Rect, Sense, Ui, Vec2, pos2, vec2};
 
-use super::widgets::{self, icon_button, menu_divider, named, text_at};
+use super::widgets::{self, menu_divider, named, text_at};
 use super::{Action, App, NpTab, Sleep, karaoke};
 use crate::lyrics::{Lyrics, Sync, SyncKind};
 use crate::shader::Params;
@@ -68,8 +68,17 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64) {
     let content_h = if app.fullscreen { screen.height() } else { screen.height() - app.bar_height() * (1.0 - chill_t) };
     let rect = Rect::from_min_size(sheet.min, vec2(sheet.width(), content_h));
     let look = app.look();
-    let video_only = app.fullscreen && app.video_full;
-    let video_only = video_only.then(|| app.shown_video().cloned()).flatten();
+    let in_video_full = app.fullscreen && app.video_full;
+    let video_only = if in_video_full {
+        app.shown_video()
+            .cloned()
+            .or_else(|| app.pending_auto_video.as_ref().and_then(|_| app.current().cloned()))
+    } else {
+        None
+    };
+    if in_video_full && video_only.is_none() {
+        app.set_video_fullscreen(ctx, false);
+    }
     egui::Area::new(layer().id)
         .order(layer().order)
         .fixed_pos(sheet.min)
@@ -371,8 +380,8 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
     let video_mode = video.is_some();
     let (header, content) = np_rects(area, app.fullscreen);
     // Decided every frame, a video's too, so what it was is never one from before a resize.
-    let wide = content_wide(ui.ctx(), content);
-    let video_lyrics = video_mode && look.now_playing.video_lyrics && !app.no_lyrics() && wide;
+    // Allow Lyrics beside the Video player on all landscape windows >= 680px wide.
+    let video_lyrics = video_mode && !app.no_lyrics() && !portrait_layout(ui.ctx(), content) && content.width() >= 680.0;
     let no_lyrics = app.no_lyrics() || (video_mode && !video_lyrics);
     // In some themes full screen's header leaves until the pointer moves. It comes back at once, and for the keyboard too.
     let hide = look.now_playing.header_autohide && app.fullscreen;
@@ -446,7 +455,8 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
         && app.song_video().is_some();
     let switch = look.now_playing.show_video_switch
         && !video_failed
-        && super::playback::shows_video_switch(songs_only, track.has_video(), playing_as_has_video, song_video_found);
+        && (app.shown_video().is_some()
+            || super::playback::shows_video_switch(songs_only, track.has_video(), playing_as_has_video, song_video_found));
     if switch {
         let screen = ui.ctx().content_rect();
         let left_safe = if !app.fullscreen && cfg!(target_os = "macos") {
@@ -792,15 +802,32 @@ fn np_content(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::T
     let layout = cs.layout_in(app.fullscreen);
     let cover_side = cs.fullscreen.filter(|_| app.fullscreen).and_then(|f| f.side).unwrap_or(cs.side);
     if let Some(video) = video {
-        // Lyrics beside the video, with the video keeping the rest of the view.
-        if video_lyrics && app.np_tab == NpTab::Lyrics {
-            let share = look.now_playing.video_panel_frac.map_or(0.63, |[win, full]| if app.fullscreen { full } else { win });
-            let split = content.left() + content.width() * share;
-            video_stage(app, ui, Rect::from_min_max(content.min, pos2(split - 24.0, content.bottom())), video);
-            let r = Rect::from_min_max(pos2(split, content.top()), content.max);
-            let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(r));
-            rui.set_clip_rect(r.intersect(ui.clip_rect()));
-            lyrics_panel(app, &mut rui, r, now, false);
+        // Smoothly shrink and push the playing Video canvas to the left when Lyrics is open,
+        // sliding the synced Karaoke lyrics panel into the right side.
+        let want_vl = video_lyrics && app.np_tab == NpTab::Lyrics && !app.chill_night;
+        let vl_t = theme::anim_spring_tier(
+            ui.ctx(),
+            "np-video-lyrics-split",
+            if want_vl { 1.0 } else { 0.0 },
+            theme::SpringTier::Stage,
+        )
+        .clamp(0.0, 1.0);
+        if vl_t > 0.005 {
+            let target_share = look.now_playing.video_panel_frac.map_or(0.58, |[win, full]| if app.fullscreen { full } else { win });
+            let cur_share = 1.0 - (1.0 - target_share) * vl_t;
+            let gap = 24.0 * vl_t;
+            let split = content.left() + content.width() * cur_share;
+            let video_rect = Rect::from_min_max(content.min, pos2((split - gap).max(content.left() + 240.0), content.bottom()));
+            video_stage(app, ui, video_rect, video);
+            let panel_vis = ((vl_t - 0.12) / 0.88).clamp(0.0, 1.0);
+            if panel_vis > 0.005 {
+                let slide_x = 28.0 * (1.0 - panel_vis);
+                let r = Rect::from_min_max(pos2(split + slide_x, content.top()), pos2(content.right() + slide_x, content.bottom()));
+                let mut rui = ui.new_child(egui::UiBuilder::new().max_rect(r));
+                rui.set_clip_rect(Rect::from_min_max(pos2(split, content.top()), content.max).intersect(ui.clip_rect()));
+                rui.multiply_opacity(panel_vis);
+                lyrics_panel(app, &mut rui, r, now, false);
+            }
         } else {
             video_stage(app, ui, content, video);
         }
@@ -2114,7 +2141,7 @@ fn video_stage(app: &mut App, ui: &mut Ui, content: Rect, track: &crate::model::
         }
         let fill_action = if app.video_fill { crate::tr!("player-fit-video") } else { crate::tr!("player-fill-video") };
         let fill_pos = pos2(picture.left() + 30.0, picture.bottom() - 30.0);
-        if corner_button(ui, fill_pos, icon::MAXIMIZE_2, fill_action, over).clicked() {
+        if corner_button(ui, fill_pos, icon::VIDEO_FILL, fill_action, over).clicked() {
             set_video_fill(app, !app.video_fill);
         }
         let full = pos2(picture.right() - 30.0, picture.bottom() - 30.0);
@@ -2232,7 +2259,10 @@ fn seek_line(app: &mut App, ui: &mut Ui, hit: Rect, id: egui::Id, (pos, total): 
 fn video_fullscreen(app: &mut App, ui: &mut Ui, rect: Rect, track: &crate::model::Track, now: f64) {
     let ctx = ui.ctx().clone();
     ui.painter().rect_filled(rect, 0.0, Color32::BLACK);
-    let frame = video_frame(app, &ctx, track);
+    // While waiting briefly on `Resp::MusicVideo` after auto-advancing / skipping to an audio
+    // track in fullscreen video, keep the fullscreen stage up with the track's artwork until
+    // the paired MV resolves (or exits fullscreen if the track has no video).
+    let frame = if app.shown_video().is_some() { video_frame(app, &ctx, track) } else { None };
     let (w, h) = frame.as_ref().map_or((16.0, 9.0), |t| (t.size()[0] as f32, t.size()[1] as f32));
     // Not while typing: into the command palette, say.
     if !ctx.egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Z) && !i.modifiers.any()) {
@@ -2286,7 +2316,7 @@ fn video_fullscreen(app: &mut App, ui: &mut Ui, rect: Rect, track: &crate::model
     let top = Rect::from_min_size(rect.min, vec2(rect.width(), 120.0));
     super::shell::vgradient(painter, top, theme::shade(0.6 * shown), Color32::TRANSPARENT);
     let bottom = Rect::from_min_max(pos2(rect.left(), rect.bottom() - 160.0), rect.max);
-    super::shell::vgradient(painter, bottom, Color32::TRANSPARENT, theme::shade(0.75 * shown));
+    super::shell::vgradient(painter, bottom, Color32::TRANSPARENT, theme::shade(0.70 * shown));
     let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     cui.multiply_opacity(shown);
     let ui = &mut cui;
@@ -2295,51 +2325,10 @@ fn video_fullscreen(app: &mut App, ui: &mut Ui, rect: Rect, track: &crate::model
     let line = track.artist_line();
     widgets::linked_text(ui, pos2(rect.left() + 28.0, rect.top() + 50.0), &line, &track.artists, theme::regular(15.0), theme::text_dim(), text_w, &mut app.actions);
 
-    let (pos, total) = song_times(app, track);
-    let line_y = rect.bottom() - 66.0;
-    let hit = Rect::from_min_max(pos2(rect.left() + 20.0, line_y - 8.0), pos2(rect.right() - 20.0, line_y + 8.0));
-    let accent = app.accent_color();
-    seek_line(app, ui, hit, ui.scope_id().with("video-full-seek"), (pos, total), accent);
-
-    // The buttons under it: playing and the volume on the left, the rest on the right.
-    let row = Rect::from_min_max(pos2(rect.left() + 12.0, line_y + 10.0), pos2(rect.right() - 12.0, rect.bottom() - 6.0));
-    let mut left = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
-    left.spacing_mut().item_spacing.x = 2.0;
-    if icon_button(&mut left, icon::SKIP_BACK, 20.0, crate::tr!("ui-previous"), false).clicked() {
-        app.prev();
-    }
-    let playing = app.playing() || app.buffering;
-    if icon_button(&mut left, if playing { icon::PAUSE } else { icon::PLAY }, 24.0, if playing { crate::tr!("ui-pause") } else { crate::tr!("ui-play") }, false).clicked() {
-        app.actions.push(Action::TogglePlay);
-    }
-    if icon_button(&mut left, icon::SKIP_FORWARD, 20.0, crate::tr!("ui-next"), false).clicked() {
-        app.next();
-    }
-    left.add_space(14.0);
-    if total > 0.0 {
-        let g = widgets::time_galley(&left, &super::fmt_running(pos, total, app.time_left), theme::regular(13.5), Color32::WHITE);
-        // Room for the widest it gets (all the time left), so a second click doesn't land on
-        // the video (pause).
-        let w = widgets::time_galley(&left, &super::fmt_running(0.0, total, true), theme::regular(13.5), Color32::WHITE).size().x;
-        let (r, _) = left.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
-        widgets::time_toggle(&left, r, r.min, g, [Color32::WHITE; 2], &mut app.time_left);
-    }
-    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)));
-    right.spacing_mut().item_spacing.x = 2.0;
-    if icon_button(&mut right, icon::SHRINK, 20.0, crate::tr!("player-exit-full-screen"), false).clicked() {
-        app.set_fullscreen(&ctx, false);
-    }
-    if icon_button(&mut right, icon::PICTURE_IN_PICTURE, 19.0, crate::tr!("player-pip"), false).clicked() {
-        app.actions.push(Action::Mini(true));
-    }
-    let fill_action = if app.video_fill { crate::tr!("player-fit-video") } else { crate::tr!("player-fill-video") };
-    if icon_button(&mut right, icon::MAXIMIZE_2, 18.0, fill_action, app.video_fill).clicked() {
-        set_video_fill(app, !app.video_fill);
-    }
-    right.add_space(6.0);
-    // What it plays at: a video may not come as sharp as asked.
-    let playing_at = app.video.as_ref().and_then(|(_, p)| p.as_ref()).map(crate::video::Player::height).filter(|&h| h > 0);
-    quality_button(app, &mut right, playing_at);
+    // Reuse the main window's Liquid Glass floating player toolbar, showing only video-relevant
+    // controls and keeping the exact idle auto-hide behavior.
+    let bar_slot = Rect::from_min_max(pos2(rect.left(), rect.bottom() - bar_h), rect.max);
+    super::shell::floating_video_bar(app, ui, bar_slot, shown, now);
 }
 
 /// Fit or fill-crop `tex_size` inside `rect`, optionally trimming black bars inside `content_opt`.
@@ -2363,14 +2352,14 @@ pub(super) fn toggle_video_fill(app: &mut App) {
 }
 
 /// Full screen fills the screen with the video, or fits it whole. Looks for its bars afresh.
-fn set_video_fill(app: &mut App, on: bool) {
+pub(super) fn set_video_fill(app: &mut App, on: bool) {
     app.video_fill = on;
     app.video_content = None;
     app.video_content_at = 0.0;
 }
 
 /// The video's quality, a menu of the others above it.
-fn quality_button(app: &mut App, ui: &mut Ui, playing_at: Option<u32>) {
+pub(super) fn quality_button(app: &mut App, ui: &mut Ui, playing_at: Option<u32>) {
     let label = if app.video_quality == 0 {
         super::video_quality_label(0, playing_at)
     } else {
@@ -2539,6 +2528,7 @@ fn overwrite(tex: &mut egui::TextureHandle, image: egui::ColorImage) {
 /// The video's colours, eased toward the latest frame's, across all of Now playing.
 fn paint_glow(app: &mut App, ui: &mut Ui, rect: Rect, clip: Rect) {
     let dim_bright = app.dim_bright;
+    let lyrics_open = app.np_tab == NpTab::Lyrics;
     let Some(Glow { current, target, tex }) = &mut app.glow else { return };
     let k = (ui.input(|i| i.stable_dt) * 2.5).clamp(0.0, 1.0);
     for (c, t) in current.iter_mut().zip(target.iter()) {
@@ -2550,19 +2540,31 @@ fn paint_glow(app: &mut App, ui: &mut Ui, rect: Rect, clip: Rect) {
     let pixels = current.iter().map(|c| Color32::from_rgb(c[0] as u8, c[1] as u8, c[2] as u8)).collect();
     overwrite(tex, egui::ColorImage { size: [w, h], source_size: vec2(w as f32, h as f32), pixels });
     // Bigger than the view, so its coarse edges stay out of sight.
-    let full = rect.expand2(rect.size() * 0.08);
+    let full = rect.expand2(rect.size() * 0.14);
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     let painter = ui.painter_at(clip);
-    // Drawn at 150/255 under a quarter's shade; darker still for a bright picture.
-    const LEVEL: f32 = 150.0 / 255.0 * 0.75;
+    // Drawn softly under a deeper frosted scrim so bright MV frames stay high-contrast behind Lyrics.
+    const LEVEL: f32 = 128.0 / 255.0 * 0.65;
     let readable = if dim_bright && !current.is_empty() {
         let luma = current.iter().map(|c| (0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]) / 255.0).sum::<f32>() / current.len() as f32;
         crate::art::readable_dim(luma * LEVEL)
     } else {
         1.0
     };
-    painter.image(tex.id(), full, uv, Color32::from_gray((150.0 * readable) as u8));
-    painter.rect_filled(rect, 0.0, theme::shade(0.25));
+    painter.image(tex.id(), full, uv, Color32::from_gray((128.0 * readable) as u8));
+    if crate::shader::glass_ready() && !theme::light() {
+        crate::shader::frost(
+            &painter,
+            rect,
+            crate::shader::Frost {
+                look: if lyrics_open { [28.0, 1.12, 0.88] } else { [20.0, 1.10, 0.92] },
+                radius: 0.0,
+                opacity: 1.0,
+                fade: 0.0,
+            },
+        );
+    }
+    painter.rect_filled(rect, 0.0, theme::shade(if lyrics_open { 0.44 } else { 0.30 }));
 }
 
 /// A song's animated cover: asked for, then playing once found.
@@ -2698,8 +2700,8 @@ pub(super) fn video_frame(app: &mut App, ctx: &egui::Context, track: &crate::mod
             app.video_art_at = now;
             if let (Some(bg), Some(mut art)) = (&app.bg, crate::art::from_frame(&frame.image)) {
                 let v = crate::preset::active().background.video;
-                // `from_frame` is about as soft as the art's usual six.
-                crate::art::soften(&mut art, v.blur_passes.map_or(0, |n| n.saturating_sub(6)));
+                // Extra softening so the blurred video backdrop stays creamy and legible behind Lyrics.
+                crate::art::soften(&mut art, v.blur_passes.map_or(4, |n| n.max(4)));
                 if v.auto_dim.is_some() || app.dim_bright {
                     app.art_brightness = art.brightness;
                 }
@@ -3065,26 +3067,49 @@ fn options_menu(app: &mut App, ui: &mut Ui, track: &crate::model::Track, lyrics:
         ui.painter().circle_filled(rect.center() + vec2(dx, 0.0), dot, Color32::from_white_alpha(((0.82 + 0.18 * h) * 255.0) as u8));
     }
     widgets::menu_popup(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        // Kept short: the song's first actions as icons, the lyrics sources behind one row.
+        // Dynamic height bounded cleanly inside the main app window with smooth scrolling
+        // so tall menus (Video quality + Lyrics + Sleep + Spatial + Chill Night + Speed) never overflow.
+        let win = ui.ctx().content_rect();
+        let avail_below = (win.bottom() - rect.bottom() - 28.0).max(160.0);
+        let max_popup_h = avail_below.min((win.height() * 0.78).max(180.0));
         widgets::menu_body(ui, 256.0);
         heard_action_icons(app, ui, track);
         menu_divider(ui);
-        if lyrics {
-            lyric_options(app, ui);
-            menu_divider(ui);
-        }
-        if app.shown_video().is_some() {
-            quality_rows(app, ui);
-            menu_divider(ui);
-        }
-        sleep_row(app, ui);
-        menu_divider(ui);
-        spatial_row(app, ui);
-        menu_divider(ui);
-        chill_night_row(app, ui);
-        speed_row(app, ui);
-        menu_divider(ui);
-        widgets::song_actions_rest(ui, track, None, None, &mut app.actions);
+
+        let scroll_h = (max_popup_h - 56.0).max(120.0);
+        let ov_key = egui::Id::unique("np-options-menu-overflows");
+        let overflows = ui.data(|d| d.get_temp::<bool>(ov_key)).unwrap_or(false);
+        let scroll = &mut ui.spacing_mut().scroll;
+        scroll.bar_width = 5.0;
+        // Lock off rubber-band spring overscroll inside the popup menu for crisp, steady scrolling.
+        scroll.kinetic.rubber_band = false;
+        let gutter = scroll.bar_width + scroll.bar_outer_margin + 2.0;
+        let out = egui::ScrollArea::vertical()
+            .id_salt("np-options-menu-scroll")
+            .max_height(scroll_h)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                if overflows {
+                    ui.set_max_width((ui.available_width() - gutter).max(180.0));
+                }
+                if lyrics {
+                    lyric_options(app, ui);
+                    menu_divider(ui);
+                }
+                if app.shown_video().is_some() {
+                    quality_rows(app, ui);
+                    menu_divider(ui);
+                }
+                sleep_row(app, ui);
+                menu_divider(ui);
+                spatial_row(app, ui);
+                menu_divider(ui);
+                chill_night_row(app, ui);
+                speed_row(app, ui);
+                menu_divider(ui);
+                widgets::song_actions_rest(ui, track, None, None, &mut app.actions);
+            });
+        ui.data_mut(|d| d.insert_temp(ov_key, out.content_size.y > out.inner_rect.height() + 0.5));
     });
     open
 }

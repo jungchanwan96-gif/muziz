@@ -1379,6 +1379,7 @@ pub mod icon {
     pub const MAXIMIZE_2: char = '\u{e113}';
     pub const SAVE_LIBRARY: char = '\u{e901}';
     pub const SORT_TUNE: char = '\u{e902}';
+    pub const VIDEO_FILL: char = '\u{e903}';
 }
 
 /// Inter (SIL OFL 1.1), the default face: regular / semibold / extra bold, subset to

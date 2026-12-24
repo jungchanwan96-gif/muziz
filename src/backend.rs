@@ -272,6 +272,7 @@ pub enum LinkTo {
 
 pub struct Explore {
     pub new_albums: Vec<Card>,
+    pub new_videos: Vec<Card>,
     pub charts: Vec<Card>,
     pub top: Vec<Track>,
     /// Ranked top artists from YouTube Music Charts (`FEmusic_charts`).
@@ -1811,7 +1812,13 @@ impl Backend {
                 Req::SearchSignedOut(query) => self.search(query, false).await?,
                 Req::SearchIn { query, scope } => Resp::SearchIn(search_in(ytm::search_in(api, &query, scope).await?, query, scope)),
                 Req::SearchMore { query, scope, section, token } => {
-                    let page = ytm::search_more(api, &token, me).await?;
+                    let page = if let Some(yt_tok) = token.strip_prefix("ytweb:") {
+                        let mut p = crate::sources::youtube_search_more(&self.http(), yt_tok, api.locale()).await?;
+                        p.continuation = p.continuation.map(|c| format!("ytweb:{c}"));
+                        p
+                    } else {
+                        ytm::search_more(api, &token, me).await?
+                    };
                     Resp::SearchMore { query, scope, section, token, tracks: page.tracks, continuation: page.continuation }
                 }
                 Req::Suggest { query, round } => {
@@ -2378,10 +2385,17 @@ impl Backend {
     /// Moods & genres.
     async fn explore(&self, preferred_artists: &[String], chart_country: Option<&str>, me: bool) -> anyhow::Result<Resp> {
         let api = &*self.api;
-        let (charts, new, moods) = tokio::join!(ytm::charts_for(api, chart_country), ytm::new_albums(api, me), ytm::moods(api, me));
+        let (charts, (raw_albums, new_videos), moods) = tokio::join!(
+            ytm::charts_for(api, chart_country),
+            ytm::explore_releases(api, me),
+            ytm::moods(api, me),
+        );
         let charts = charts?;
+        let ranked = popular_new_albums(&raw_albums, &charts.artists, preferred_artists);
+        let new_albums = if ranked.is_empty() { raw_albums } else { ranked };
         Ok(Resp::Explore(Explore {
-            new_albums: popular_new_albums(&new.unwrap_or_default(), &charts.artists, preferred_artists),
+            new_albums,
+            new_videos,
             charts: charts.playlists,
             top: charts.top,
             top_artists: charts.top_artists,
@@ -2468,7 +2482,11 @@ impl Backend {
             lyric_lookup,
             mood_lookup,
         );
-        let t = t?;
+        let t = match t {
+            Ok(page) => page,
+            Err(e) if ext.yt_videos.is_empty() => return Err(e),
+            Err(_) => ytm::SearchPage::default(),
+        };
         let v = v.unwrap_or_default();
         let mut ytm_tracks = t.tracks;
         if !mood_tracks.is_empty() {
@@ -2505,6 +2523,7 @@ impl Backend {
             tracks = prioritized;
         }
         let videos = crate::sources::merge_search_videos(v.tracks, ext.yt_videos, &query);
+        let videos_more = ext.yt_videos_more.map(|c| format!("ytweb:{c}")).or(v.continuation);
         let mut ext_playlists = ext.spotify_playlists;
         ext_playlists.extend(ext.deezer_playlists);
         let mut base_playlists = pl.unwrap_or_default();
@@ -2522,7 +2541,7 @@ impl Backend {
             tracks_more: t.continuation,
             tracks_more_loading: false,
             videos,
-            videos_more: v.continuation,
+            videos_more,
             videos_more_loading: false,
             karaoke: ext.karaoke_videos,
             albums,

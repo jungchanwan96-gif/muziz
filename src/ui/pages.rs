@@ -893,13 +893,6 @@ fn explore(app: &mut App, ui: &mut Ui, now: f64) {
     let mut picked_country: Option<String> = None;
     {
         let Some(e) = &app.explore else { return };
-        card_row(
-            ui,
-            "ex-new",
-            if app.logged_in { crate::tr!("nav-new-releases-for-you") } else { crate::tr!("nav-new-releases") },
-            &e.new_albums,
-            &mut app.actions,
-        );
 
         // Charts section header with right-aligned Liquid Glass region selector pill on the same row.
         if !e.top.is_empty() || !e.top_artists.is_empty() || !e.charts.is_empty() || !e.chart_countries.is_empty() {
@@ -907,7 +900,7 @@ fn explore(app: &mut App, ui: &mut Ui, now: f64) {
             let look = &crate::preset::active().app;
             let title_px = (look.heading_px * 0.84).clamp(18.0, 20.0);
             ui.horizontal(|ui| {
-                ui.set_min_height(34.0);
+                ui.set_min_height(38.0);
                 ui.label(
                     RichText::new(crate::tr!("nav-charts").to_uppercase())
                         .font(theme::display(title_px))
@@ -932,6 +925,13 @@ fn explore(app: &mut App, ui: &mut Ui, now: f64) {
             }
         }
 
+        if !e.new_albums.is_empty() {
+            card_row(ui, "ex-new", "Đĩa nhạc đơn và nhạc mới", &e.new_albums, &mut app.actions);
+        }
+        if !e.new_videos.is_empty() {
+            card_row(ui, "ex-new-videos", "Video nhạc mới", &e.new_videos, &mut app.actions);
+        }
+
         for (gi, g) in e.moods.iter().enumerate() {
             mood_grid(ui, g, gi, &mut app.actions);
         }
@@ -943,7 +943,8 @@ fn explore(app: &mut App, ui: &mut Ui, now: f64) {
     }
 }
 
-/// Liquid Glass pill dropdown for selecting the YouTube Music Charts region (Global / VN / US / …).
+/// Translucent Liquid Glass pill dropdown matching `widgets::pill` ("Sắp xếp") style for
+/// selecting the YouTube Music Charts region (Global / VN / US / …).
 fn chart_country_pill(ui: &mut Ui, selected_code: &str, countries: &[crate::ytm::ChartCountry], loading: bool) -> Option<String> {
     let active_name = countries
         .iter()
@@ -956,30 +957,36 @@ fn chart_country_pill(ui: &mut Ui, selected_code: &str, countries: &[crate::ytm:
         active_name.to_owned()
     };
 
-    let font = theme::semibold(13.5);
+    let font = theme::semibold(14.0);
     let text = widgets::galley(ui, &label, font, Color32::PLACEHOLDER, f32::INFINITY);
-    let pad_x = 16.0;
+    let pad_x = 18.0;
     let chev_gap = 8.0;
-    let chev_w = 13.0;
+    let chev_w = 15.0;
     let width = (text.size().x + pad_x * 2.0 + chev_gap + chev_w).max(116.0);
-    let height = 34.0;
-    let radius = height * 0.5;
+    let height = 38.0;
+    let radius = 19.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let resp = widgets::named(resp, "Chọn khu vực bảng xếp hạng").on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.14);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let active = if open { 1.0 } else { h };
-    let r = rect.shrink(if resp.is_pointer_button_down_on() { 0.8 } else { 0.0 });
-    let fill = theme::over(theme::glass(0.08 + 0.08 * active), theme::surface_fill());
-    let stroke = theme::glass(0.18 + 0.18 * active);
-    let fg = theme::lerp_color(theme::with_alpha(theme::text(), 0.90), theme::text(), active);
+    let c = &crate::preset::active().app.controls;
+    let r = rect.shrink(if resp.is_pointer_button_down_on() { (1.0 - c.press_scale) * 10.0 } else { 0.0 });
+    let fill = theme::glass(c.button_fill + c.button_hover * active);
+    let fg = theme::text();
     ui.painter().rect_filled(r, radius, fill);
-    ui.painter().rect_stroke(r, radius, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+    if c.press_fill > 0.0 && resp.is_pointer_button_down_on() {
+        ui.painter().rect_filled(r, radius, theme::glass(c.press_fill));
+    }
+    let edge = c.ghost_outline + c.hover_border * active;
+    if edge > 0.0 {
+        ui.painter().rect_stroke(r, radius, egui::Stroke::new(1.0, theme::glass(edge)), egui::StrokeKind::Inside);
+    }
     widgets::focus_ring(ui, &resp, r, radius);
 
     let text_pos = pos2(r.left() + pad_x, r.center().y - text.size().y * 0.5);
     ui.painter().galley(text_pos, text, fg);
-    widgets::icon_at(ui, pos2(r.right() - pad_x - chev_w * 0.5 + 1.0, r.center().y), icon::CHEVRON_DOWN, 13.0, fg);
+    widgets::icon_at(ui, pos2(r.right() - pad_x - chev_w * 0.5 + 1.0, r.center().y), icon::CHEVRON_DOWN, 15.0, fg);
 
     let mut chosen = None;
     widgets::menu_popup(&resp).show(|ui| {
@@ -1225,10 +1232,11 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
             && let Some(top) = r.artists.first().filter(|a| crate::recommend::fold_vi_ascii(&a.title) == q_fold)
         {
             top_result(ui, top, false, false, acts);
-        } else if let Some(t) = tracks.first().copied() {
+        } else if let Some(t) = tracks.first().copied().or_else(|| videos.first().copied()) {
+            let kind_label = if t.has_video() && tracks.is_empty() { "Video YouTube" } else { tr!("ui-song") };
             let c = Card {
                 title: t.title.clone(),
-                subtitle: format!("{} • {}", tr!("ui-song"), t.artist_line()),
+                subtitle: format!("{kind_label} • {}", t.artist_line()),
                 thumbs: t.thumbs.clone(),
                 target: Target::Song(t.clone()),
                 round: false,
@@ -1304,8 +1312,8 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
             liked,
             acts,
             &shelf("videos-wide"),
-            crate::tr!("nav-videos"),
-            Some("MUZIZ VIDEO"),
+            "Video YouTube",
+            Some("YOUTUBE"),
             &video_cards,
             pick,
             videos.len() > VIDEOS_SHOWN || r.videos_more.is_some(),
@@ -1524,8 +1532,8 @@ fn search_all(app: &mut App, ui: &mut Ui, q: &str, section: SearchSection, pick:
 /// Ask for the next page of a search's songs or videos, while there is one and none is
 /// on its way.
 fn search_more(app: &mut App, q: &str, scope: Scope, section: SearchSection) {
-    // Only YouTube Music's own results come in pages.
-    if scope != Scope::Everywhere {
+    // YouTube Web and YouTube Music results come in pages.
+    if !matches!(scope, Scope::Everywhere | Scope::Video) {
         return;
     }
     let Some(r) = app.search.as_mut().filter(|r| r.query == q) else { return };
@@ -1706,7 +1714,7 @@ fn search_video_tab(app: &mut App, ui: &mut Ui, q: &str, pick: bool, now: f64) {
     } else {
         let video_cards: Vec<Card> = videos.iter().copied().map(search_video_card).collect();
         if !video_cards.is_empty() {
-            shelf_header(ui, crate::tr!("nav-videos"), Some("MUZIZ VIDEO"), None, None);
+            shelf_header(ui, "Video YouTube", Some("YOUTUBE"), None, None);
             wide_card_grid(ui, liked, acts, &format!("sv-vid-{q}"), &video_cards);
         }
         let kara_cards: Vec<Card> = karaoke.iter().copied().map(search_video_card).collect();
