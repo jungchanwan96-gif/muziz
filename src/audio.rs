@@ -22,6 +22,7 @@ pub mod automix;
 pub mod eq;
 pub mod limiter;
 pub mod reverb;
+pub mod sing;
 pub mod spatial;
 pub mod spectrum;
 pub mod stereo;
@@ -176,6 +177,8 @@ pub struct AudioStatus {
     instant_pause: AtomicBool,
     /// A song ends where it goes silent for good (Settings â€º Playback).
     skip_silence: AtomicBool,
+    /// Real-time Apple Music Sing-style STFT vocal separator (runs before EQ/Reverb/Spatial).
+    sing: Arc<sing::SingParams>,
     /// The equalizer's settings, applied to everything on its way to the device.
     eq: Arc<eq::EqParams>,
     /// Crossfeed, mono and balance, after the equalizer.
@@ -812,6 +815,11 @@ impl AudioHandle {
     /// there.
     pub fn set_reverb(&self, amount: u8, room: reverb::RoomSize) {
         self.status.reverb.set(amount, room);
+    }
+
+    /// Muziz Sing (Apple Music Sing-style vocal attenuation). Takes effect at once with a smooth glide.
+    pub fn set_sing(&self, s: sing::Settings) {
+        self.status.sing.set(s);
     }
 
     /// AI Sound Enhancer enable/intensity/mode. Takes effect at once with a smooth 30 ms glide.
@@ -1882,6 +1890,9 @@ struct Bridge {
     /// would get the channels swapped). `at` is the next sample of it to hand out.
     frame: Vec<f32>,
     at: usize,
+    /// First, right after the mixer (before EQ/Reverb/Spatial), so center vocal separation acts
+    /// on the clean stereo master before spatialization smears vocals into the sides.
+    sing: Option<sing::Sing>,
     /// Here, after the mixer, so one equalizer covers both songs in a crossfade and a
     /// new song or a seek doesn't restart it.
     eq: eq::Eq,
@@ -1901,13 +1912,14 @@ impl Bridge {
     fn new(source: MixerSource, slot: Arc<std::sync::Mutex<Option<MixerSource>>>, status: &AudioStatus, stereo: bool) -> Self {
         let channels = rodio::Source::channels(&source).get();
         let rate = rodio::Source::sample_rate(&source).get();
+        let sing = stereo.then(|| sing::Sing::new(status.sing.clone(), rate));
         let eq = eq::Eq::new(status.eq.clone(), rate, channels);
         let ai_sound = ai_sound::AiSound::new(status.ai_sound.clone(), rate);
         let reverb = reverb::Reverb::new(status.reverb.clone(), rate);
         let spatial = stereo.then(|| spatial::Spatial::new(status.spatial.clone(), rate));
         let stereo = stereo.then(|| stereo::Stereo::new(status.stereo.clone(), rate));
         let limiter = limiter::Limiter::new(status.limit.clone(), rate, channels);
-        Self { inner: Some(source), slot, frame: vec![0.0; channels.max(1) as usize], at: 0, eq, ai_sound, reverb, spatial, stereo, limiter }
+        Self { inner: Some(source), slot, frame: vec![0.0; channels.max(1) as usize], at: 0, sing, eq, ai_sound, reverb, spatial, stereo, limiter }
     }
 }
 
@@ -1917,8 +1929,16 @@ impl Iterator for Bridge {
         let channel = self.at;
         self.at = (self.at + 1) % self.frame.len();
         if channel == 0 {
+            for s in &mut self.frame {
+                *s = self.inner.as_mut().and_then(Iterator::next).unwrap_or(0.0);
+            }
+            if let Some(sg) = &mut self.sing
+                && sg.process(&mut self.frame)
+            {
+                self.limiter.boost();
+            }
             for (c, s) in self.frame.iter_mut().enumerate() {
-                *s = self.eq.process(self.inner.as_mut().and_then(Iterator::next).unwrap_or(0.0), c);
+                *s = self.eq.process(*s, c);
             }
             if self.ai_sound.process(&mut self.frame) {
                 self.limiter.boost();
@@ -3567,11 +3587,12 @@ mod tests {
         let (mixer, source) = rodio::mixer::mixer(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap());
         mixer.add(rodio::buffer::SamplesBuffer::new(NonZero::new(2).unwrap(), NonZero::new(48_000).unwrap(), samples.clone()));
         let slot = Arc::new(std::sync::Mutex::new(None));
+        let sing = Some(sing::Sing::new(status.sing.clone(), 48_000));
         let (eq, stereo, limiter) = (eq::Eq::new(status.eq.clone(), 48_000, 2), Some(stereo::Stereo::new(status.stereo.clone(), 48_000)), limiter::Limiter::new(status.limit.clone(), 48_000, 2));
         let ai_sound = ai_sound::AiSound::new(status.ai_sound.clone(), 48_000);
         let reverb = reverb::Reverb::new(status.reverb.clone(), 48_000);
         let spatial = Some(spatial::Spatial::new(status.spatial.clone(), 48_000));
-        let bridge = Bridge { inner: Some(source), slot: slot.clone(), frame: vec![0.0; 2], at: 0, eq, ai_sound, reverb, spatial, stereo, limiter };
+        let bridge = Bridge { inner: Some(source), slot: slot.clone(), frame: vec![0.0; 2], at: 0, sing, eq, ai_sound, reverb, spatial, stereo, limiter };
         let (mut eq, mut limiter) = (eq::Eq::new(status.eq.clone(), 48_000, 2), limiter::Limiter::new(status.limit.clone(), 48_000, 2));
         let want = samples.iter().enumerate().map(|(n, s)| limiter.process(eq.process(*s, n % 2), n % 2));
         assert!(bridge.take(samples.len()).map(f32::to_bits).eq(want.map(f32::to_bits)));

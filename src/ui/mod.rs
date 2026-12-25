@@ -952,6 +952,8 @@ pub struct App {
     /// Real-time Spatial Audio (Mid/Side + Haas + Binaural HRTF + Early Reflections).
     spatial: crate::audio::spatial::Settings,
     ai_sound: crate::audio::ai_sound::Settings,
+    /// Real-time Apple Music Sing-style vocal separator (vocal level & separation profile).
+    sing: crate::audio::sing::Settings,
     /// Playback speed: whether it's on (saved, and it puts a button in the player bar),
     /// and the speed (not saved: 1× each launch).
     tempo_on: bool,
@@ -1612,6 +1614,15 @@ impl App {
                     .unwrap_or(crate::audio::ai_sound::DEFAULT_INTENSITY),
                 mode: get("ai_sound_mode").as_deref().map(crate::audio::ai_sound::AiSoundMode::from_key).unwrap_or_default(),
             },
+            sing: crate::audio::sing::Settings {
+                // Start OFF on fresh launch (just like Apple Music Sing) while remembering preferred vocal level & mode.
+                enabled: false,
+                vocal_level: get("sing_vocal_level")
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .map(|v| v.clamp(0.0, 1.0))
+                    .unwrap_or(crate::audio::sing::DEFAULT_VOCAL_LEVEL),
+                mode: get("sing_mode").as_deref().map(crate::audio::sing::SingMode::from_key).unwrap_or_default(),
+            },
             tempo_on: get("tempo").is_some_and(|v| v == "1"),
             speed: 1.0,
             keep_pitch: get("keep_pitch").is_none_or(|v| v == "1"),
@@ -1819,6 +1830,7 @@ impl App {
         app.audio.set_stereo(app.stereo);
         app.sync_spatial();
         app.sync_ai_sound();
+        app.sync_sing();
         // The entry starts the copy that wrote it: point it at this one, in case it moved.
         if app.autostart != crate::autostart::Start::Off
             && crate::autostart::supported()
@@ -3698,6 +3710,8 @@ impl eframe::App for App {
         storage.set_string("ai_sound", b(self.ai_sound.enabled));
         storage.set_string("ai_sound_intensity", format!("{:.3}", self.ai_sound.intensity.clamp(0.0, 1.0)));
         storage.set_string("ai_sound_mode", self.ai_sound.mode.key().to_owned());
+        storage.set_string("sing_vocal_level", format!("{:.3}", self.sing.vocal_level.clamp(0.0, 1.0)));
+        storage.set_string("sing_mode", self.sing.mode.key().to_owned());
         storage.set_string("tempo", b(self.tempo_on));
         storage.set_string("keep_pitch", b(self.keep_pitch));
         storage.set_string("reverb_room", self.reverb_room.key().to_owned());

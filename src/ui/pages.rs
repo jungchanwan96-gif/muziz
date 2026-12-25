@@ -6184,6 +6184,210 @@ pub(super) fn ai_sound_panel(app: &mut App, ui: &mut Ui, width: f32) {
     }
 }
 
+/// Apple Music Sing-style popover opened from the Sing button right beside Lyrics in the player bar:
+/// real-time vocal volume slider (`0%` pure karaoke → `100%` full vocal), quick presets, and mode selector.
+pub(super) fn sing_panel(app: &mut App, ui: &mut Ui, width: f32) {
+    use crate::audio::sing::{DEFAULT_VOCAL_LEVEL, SingMode};
+    let vi = eq_is_vi();
+    let before = app.sing;
+    let accent = theme::legible_accent(app.accent_color());
+
+    ui.set_width(width);
+    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+
+    // 1. Header: Sing icon + "Muziz Sing" + KARAOKE pill + Liner toggle switch + subtitle.
+    let sub_str = if vi {
+        "Tách giọng ca sĩ thời gian thực · Giữ nguyên Bass & Stereo"
+    } else {
+        "Real-time vocal attenuation · Preserves Bass & Stereo"
+    };
+    let toggle_col_w = 56.0;
+    let tg = ui.painter().layout_no_wrap("Muziz Sing".to_owned(), theme::semibold(15.5), theme::text());
+    let title_w = tg.size().x;
+    let sg = ui.painter().layout(sub_str.to_owned(), theme::regular(11.5), theme::text_dim(), width);
+    let sub_y = 28.0;
+    let hdr_h = (sub_y + sg.size().y + 2.0).max(46.0);
+    let (hdr_rect, _) = ui.allocate_exact_size(vec2(width, hdr_h), Sense::hover());
+
+    super::svg_icon::solar::paint_sing(
+        ui,
+        pos2(hdr_rect.left() + 10.0, hdr_rect.top() + 12.0),
+        17.0,
+        app.sing.enabled,
+        if app.sing.enabled { accent } else { theme::text_dim() },
+    );
+    let title_x = hdr_rect.left() + 25.0;
+    ui.painter().galley(pos2(title_x, hdr_rect.top() + 3.0), tg, theme::text());
+
+    let badge_rect = Rect::from_min_size(pos2(title_x + title_w + 8.0, hdr_rect.top() + 4.0), vec2(58.0, 17.0));
+    let badge_fill = if app.sing.enabled {
+        theme::with_alpha(accent, 0.24)
+    } else {
+        theme::glass(0.08)
+    };
+    let badge_stroke = if app.sing.enabled {
+        theme::with_alpha(accent, 0.65)
+    } else {
+        theme::glass(0.10)
+    };
+    ui.painter().rect_filled(badge_rect, 8.5, badge_fill);
+    ui.painter().rect_stroke(badge_rect, 8.5, egui::Stroke::new(1.0, badge_stroke), egui::StrokeKind::Inside);
+    let badge_col = if app.sing.enabled { Color32::WHITE } else { theme::text_faint() };
+    let bg = ui.painter().layout_no_wrap("KARAOKE".to_owned(), theme::semibold(9.0), badge_col);
+    ui.painter().galley(pos2(badge_rect.center().x - bg.size().x * 0.5, badge_rect.center().y - bg.size().y * 0.5), bg, badge_col);
+
+    ui.painter().galley(pos2(hdr_rect.left(), hdr_rect.top() + sub_y), sg, theme::text_dim());
+
+    let mut toggle_ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(
+        pos2(hdr_rect.right() - toggle_col_w, hdr_rect.top()),
+        pos2(hdr_rect.right(), hdr_rect.top() + 24.0),
+    )));
+    toggle_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if liner_toggle(ui, &mut app.sing.enabled, "Muziz Sing").changed()
+            && app.sing.enabled
+            && app.sing.vocal_level >= 0.98
+        {
+            app.sing.vocal_level = DEFAULT_VOCAL_LEVEL;
+        }
+    });
+
+    ui.add_space(14.0);
+
+    // 2. Apple Music Sing Vocal Volume Slider (`0%` pure instrumental → `100%` original vocal)
+    let pct = (app.sing.vocal_level.clamp(0.0, 1.0) * 100.0).round() as u32;
+    let state_tag = if !app.sing.enabled {
+        if vi { "Tắt".to_owned() } else { "Off".to_owned() }
+    } else if pct <= 5 {
+        if vi { format!("{pct}% · Không lời") } else { format!("{pct}% · Instrumental") }
+    } else if pct <= 30 {
+        if vi { format!("{pct}% · Dẫn giọng") } else { format!("{pct}% · Guide vocal") }
+    } else if pct >= 98 {
+        if vi { "100% · Nguyên bản".to_owned() } else { "100% · Original".to_owned() }
+    } else {
+        format!("{pct}%")
+    };
+
+    let (lr, _) = ui.allocate_exact_size(vec2(width, 18.0), Sense::hover());
+    let vocal_lbl = if vi { "Âm lượng giọng ca sĩ" } else { "Vocal volume" };
+    let lg = ui.painter().layout_no_wrap(vocal_lbl.to_owned(), theme::semibold(12.5), theme::text());
+    ui.painter().galley(pos2(lr.left(), lr.top()), lg, theme::text());
+    let pct_col = if app.sing.enabled { accent } else { theme::text_dim() };
+    let pg = ui.painter().layout_no_wrap(state_tag, theme::semibold(12.0), pct_col);
+    ui.painter().galley(pos2(lr.right() - pg.size().x, lr.top()), pg, pct_col);
+
+    ui.add_space(8.0);
+    let slider_h = 26.0;
+    let (srect, sresp) = ui.allocate_exact_size(vec2(width, slider_h), Sense::click_and_drag());
+    let sresp = sresp
+        .on_hover_text(if vi { "Kéo để chỉnh âm lượng giọng ca sĩ · Nhấp đúp về 15%" } else { "Drag to adjust vocal level · Double-click for 15%" })
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let track_l = srect.left() + 8.0;
+    let track_r = srect.right() - 8.0;
+    if sresp.double_clicked() {
+        app.sing.vocal_level = DEFAULT_VOCAL_LEVEL;
+        app.sing.enabled = true;
+    } else if (sresp.dragged() || sresp.clicked())
+        && let Some(p) = sresp.interact_pointer_pos()
+    {
+        let v = ((p.x - track_l) / (track_r - track_l).max(1.0)).clamp(0.0, 1.0);
+        app.sing.vocal_level = (v * 100.0).round() / 100.0;
+        if !app.sing.enabled {
+            app.sing.enabled = true;
+        }
+    }
+    let sh = theme::anim_bool(ui.ctx(), sresp.id.with("h"), sresp.hovered() || sresp.dragged(), 0.12);
+    let frac = if app.sing.enabled { app.sing.vocal_level.clamp(0.0, 1.0) } else { 1.0 };
+    let cy = srect.center().y;
+    let thumb_x = egui::lerp(track_l..=track_r, frac);
+    widgets::paint_unified_slider(ui.painter(), track_l, track_r, cy, track_l, thumb_x, sh, app.accent_color(), app.sing.enabled, false);
+
+    ui.add_space(10.0);
+
+    // 3. One-tap Karaoke vocal level presets (`Không lời 0%` | `Dẫn giọng 15%` | `Nhẹ 45%`)
+    let presets: [(&str, f32); 3] = if vi {
+        [("Không lời · 0%", 0.0), ("Dẫn giọng · 15%", 0.15), ("Nhẹ · 45%", 0.45)]
+    } else {
+        [("No Vocal · 0%", 0.0), ("Guide · 15%", 0.15), ("Light · 45%", 0.45)]
+    };
+    let gap = 6.0;
+    let chip_w = (width - gap * (presets.len() - 1) as f32) / presets.len() as f32;
+    let (pr, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
+    let (active_fill, active_rim, active_fg) = theme::active_tab_colors(ui.ctx());
+    for (idx, (lbl, lvl)) in presets.into_iter().enumerate() {
+        let r = Rect::from_min_size(pos2(pr.left() + idx as f32 * (chip_w + gap), pr.top()), vec2(chip_w, 28.0));
+        let active = app.sing.enabled && (app.sing.vocal_level - lvl).abs() < 0.03;
+        let resp = ui
+            .interact(r, ui.scope_id().with(("sing-preset", idx)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+        let fill = if active { active_fill } else { theme::glass(0.06 + 0.06 * h) };
+        let stroke = if active { active_rim } else { theme::glass(0.09) };
+        ui.painter().rect_filled(r, 8.0, fill);
+        ui.painter().rect_stroke(r, 8.0, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+        let col = if active { active_fg } else { theme::lerp_color(theme::text_dim(), theme::text(), h) };
+        let g = ui.painter().layout_no_wrap(lbl.to_owned(), if active { theme::semibold(11.5) } else { theme::regular(11.5) }, col);
+        ui.painter().galley(pos2(r.center().x - g.size().x * 0.5, r.center().y - g.size().y * 0.5), g, col);
+        if resp.clicked() {
+            app.sing.vocal_level = lvl;
+            app.sing.enabled = true;
+        }
+    }
+
+    ui.add_space(12.0);
+
+    // 4. Separation Mode Segmented Tabs (`Karaoke chuẩn` | `Giữ bè êm dịu`)
+    let tabs_h = 32.0;
+    let (tabs_rect, _) = ui.allocate_exact_size(vec2(width, tabs_h), Sense::hover());
+    ui.painter().rect_filled(tabs_rect, 10.0, theme::glass(0.055));
+    ui.painter().rect_stroke(tabs_rect, 10.0, egui::Stroke::new(1.0, theme::glass(0.08)), egui::StrokeKind::Inside);
+    let inner_tabs = tabs_rect.shrink(3.0);
+    let tab_w = inner_tabs.width() / SingMode::ALL.len() as f32;
+    let active_idx = SingMode::ALL.iter().position(|&m| m == app.sing.mode).unwrap_or(0) as f32;
+    let slide_idx = theme::anim_spring_tier(ui.ctx(), ui.scope_id().with("sing-mode-slide"), active_idx, theme::SpringTier::Tap);
+    let pill_r = Rect::from_min_size(pos2(inner_tabs.left() + slide_idx * tab_w, inner_tabs.top()), vec2(tab_w, inner_tabs.height()));
+    let pill_fill = if app.sing.enabled { active_fill } else { theme::glass(0.15) };
+    let pill_stroke = if app.sing.enabled { active_rim } else { theme::glass(0.14) };
+    ui.painter().rect_filled(pill_r, 7.0, pill_fill);
+    ui.painter().rect_stroke(pill_r, 7.0, egui::Stroke::new(1.0, pill_stroke), egui::StrokeKind::Inside);
+    for (idx, mode) in SingMode::ALL.into_iter().enumerate() {
+        let tr = Rect::from_min_size(pos2(inner_tabs.left() + idx as f32 * tab_w, inner_tabs.top()), vec2(tab_w, inner_tabs.height()));
+        let active = app.sing.mode == mode;
+        let resp = ui
+            .interact(tr, ui.scope_id().with(("sing-mode", idx)), Sense::click())
+            .on_hover_text(mode.desc(vi))
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+        if !active && h > 0.0 {
+            ui.painter().rect_filled(tr, 7.0, theme::glass(0.07 * h));
+        }
+        let col = if active {
+            if app.sing.enabled { active_fg } else { Color32::WHITE }
+        } else {
+            theme::lerp_color(theme::text_dim(), theme::text(), h)
+        };
+        let font = if active { theme::semibold(12.0) } else { theme::regular(12.0) };
+        let g = ui.painter().layout_no_wrap(mode.label(vi).to_owned(), font, col);
+        ui.painter().galley(pos2(tr.center().x - g.size().x * 0.5, tr.center().y - g.size().y * 0.5), g, col);
+        if resp.clicked() {
+            app.sing.mode = mode;
+            app.sing.enabled = true;
+        }
+    }
+
+    ui.add_space(7.0);
+    let desc_g = ui.painter().layout(app.sing.mode.desc(vi).to_owned(), theme::regular(11.5), theme::text_faint(), width);
+    let (dr, _) = ui.allocate_exact_size(vec2(width, desc_g.size().y), Sense::hover());
+    ui.painter().galley(dr.min, desc_g, theme::text_faint());
+
+    if app.sing != before {
+        if app.sing.enabled && app.stereo.mono {
+            app.stereo.mono = false;
+            app.audio.set_stereo(app.stereo);
+        }
+        app.sync_sing();
+    }
+}
+
 /// Settings › Playback › Equalizer (styled identically to Liner's 10-band Equalizer).
 fn settings_equalizer(app: &mut App, ui: &mut Ui) {
     settings_section(ui, tr!("settings-equalizer"), None, None, |ui| {
@@ -6321,6 +6525,7 @@ fn stereo_settings(app: &mut App, ui: &mut Ui) {
     if app.stereo != before {
         app.audio.set_stereo(app.stereo);
         app.sync_spatial();
+        app.sync_sing();
     }
     divider(ui);
     let spatial_before = app.spatial;

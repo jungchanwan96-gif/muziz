@@ -2425,6 +2425,52 @@ fn spatial_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, acc
         .show(|ui| spatial_menu_items(app, ui));
 }
 
+/// The player bar's Muziz Sing button (right beside Lyrics): opens the Apple Music Sing-style
+/// vocal volume & karaoke popover, or right-clicks to quick-toggle Sing on/off.
+fn sing_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accent: Color32, dot_floor: f32) {
+    let on = app.sing.enabled && !app.stereo.mono;
+    let vi = crate::i18n::current().starts_with("vi");
+    let pct = (app.sing.vocal_level.clamp(0.0, 1.0) * 100.0).round() as u32;
+    let tip = if on {
+        if vi {
+            format!("Muziz Sing · Giọng hát {pct}%")
+        } else {
+            format!("Muziz Sing · Vocals {pct}%")
+        }
+    } else if vi {
+        "Muziz Sing · Tách giọng Karaoke".to_owned()
+    } else {
+        "Muziz Sing · Karaoke Vocals".to_owned()
+    };
+    let resp = named(ui.interact(r, ui.scope_id().with("sing-bar"), Sense::click()), &tip)
+        .on_hover_text(&tip)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h_raw = widgets::icon_hover(ui.ctx(), resp.id, resp.hovered());
+    let h = h_raw.clamp(0.0, 1.0);
+    if h > 0.0 {
+        ui.painter().rect_filled(r, r.height() / 2.0, theme::glass(0.10 * h));
+    }
+    widgets::focus_ring(ui, &resp, r, r.height() / 2.0);
+    let accent_lit = theme::legible_accent(accent);
+    let color = theme::with_alpha(if on { accent_lit } else { theme::lerp_color(theme::text_dim(), theme::text(), h) }, rest);
+    let scale = widgets::icon_tactile_scale(h_raw, resp.is_pointer_button_down_on());
+    super::svg_icon::solar::paint_sing(ui, r.center(), size * scale, on, color);
+    if on {
+        widgets::paint_active_dot(ui.painter(), pos2(r.center().x, (r.bottom() + 3.0).min(dot_floor)), accent_lit);
+    }
+    if resp.secondary_clicked() {
+        app.toggle_sing();
+    }
+    let popup = widgets::panel_popup(&resp, 14, 10.0)
+        .align(egui::RectAlign::TOP_END)
+        .align_alternatives(&[egui::RectAlign::BOTTOM_END]);
+    popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        let inner_w = 324.0;
+        ui.set_width(inner_w);
+        super::pages::sing_panel(app, ui, inner_w);
+    });
+}
+
 /// The player bar's AI Sound button (right beside Spatial Audio): opens the 4-stage
 /// Hi-Res AI Sound Enhancer popover (`Balanced` / `Vocal` / `Bass` + Intensity slider).
 fn ai_sound_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accent: Color32, dot_floor: f32) {
@@ -2816,8 +2862,8 @@ fn player_bar_inner(app: &mut App, ui: &mut Ui, now: f64, video_fullscreen: bool
     let icon_step = 34.0;
     let icon_sz = 17.5;
     let avail_for_utils = prev_rect.left() - art.right() - 220.0;
-    let show_all = avail_for_utils >= icon_step * 8.0;
-    let show_mid = avail_for_utils >= icon_step * 5.0;
+    let show_all = avail_for_utils >= icon_step * 9.0;
+    let show_mid = avail_for_utils >= icon_step * 6.0;
     let mut ux = prev_rect.left() - 14.0;
     let next_slot = |x: &mut f32| -> Rect {
         let r = Rect::from_center_size(pos2(*x - icon_step * 0.5, cy), Vec2::splat(32.0));
@@ -2868,6 +2914,10 @@ fn player_bar_inner(app: &mut App, ui: &mut Ui, now: f64, video_fullscreen: bool
         if util_btn(ui, r, icon::LIST_MUSIC, crate::tr!("ui-queue"), app.queue_shown()).clicked() {
             app.toggle_queue();
         }
+    }
+    {
+        let r = next_slot(&mut ux);
+        sing_button(app, ui, r, icon_sz, 1.0, accent, dot_y);
     }
     {
         let r = next_slot(&mut ux);
@@ -3746,9 +3796,9 @@ fn _legacy_player_bar(app: &mut App, ui: &mut Ui, now: f64) {
     // The button is the icon's size plus 16: centred, whatever the theme scales it to. No
     // wider than the step to the next, so a big icon doesn't take the next one's clicks.
     let button_rect = |x| Rect::from_center_size(pos2(x - 18.0, cy), vec2((size + 16.0).min(right_button_step), size + 16.0));
-    let mut right_btn = |ui: &mut Ui, glyph: char, name: &str, active: bool| -> egui::Response {
-        let r = button_rect(rx);
-        rx -= right_button_step;
+    let right_btn = |ui: &mut Ui, rx: &mut f32, glyph: char, name: &str, active: bool| -> egui::Response {
+        let r = button_rect(*rx);
+        *rx -= right_button_step;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
         child.multiply_opacity(bar_rest);
         let resp = icon_button(&mut child, glyph, size, name, active);
@@ -3758,18 +3808,22 @@ fn _legacy_player_bar(app: &mut App, ui: &mut Ui, now: f64) {
         resp
     };
     // Right to left: now playing keeps the corner (as in YouTube Music), the mini player next to it.
-    if right_btn(ui, if app.np_open { icon::CHEVRON_DOWN } else { icon::CHEVRON_UP }, crate::tr!("ui-now-playing"), app.np_open).clicked() {
+    if right_btn(ui, &mut rx, if app.np_open { icon::CHEVRON_DOWN } else { icon::CHEVRON_UP }, crate::tr!("ui-now-playing"), app.np_open).clicked() {
         app.actions.push(Action::OpenNowPlaying(!app.np_open));
     }
-    if fold < 2 && right_btn(ui, icon::PICTURE_IN_PICTURE, crate::tr!("settings-mini-player"), false).clicked() {
+    if fold < 2 && right_btn(ui, &mut rx, icon::PICTURE_IN_PICTURE, crate::tr!("settings-mini-player"), false).clicked() {
         app.actions.push(Action::Mini(true));
     }
-    if fold < 6 && right_btn(ui, icon::LIST_MUSIC, crate::tr!("ui-queue"), app.queue_shown()).clicked() {
+    if fold < 6 && right_btn(ui, &mut rx, icon::LIST_MUSIC, crate::tr!("ui-queue"), app.queue_shown()).clicked() {
         app.toggle_queue();
+    }
+    if fold < 3 {
+        sing_button(app, ui, button_rect(rx), size, bar_rest, accent, dot_floor);
+        rx -= right_button_step;
     }
     // Not lit for a song without lyrics: now playing shows its artwork instead.
     let lyrics_on = app.np_open && app.np_tab == NpTab::Lyrics && !app.no_lyrics();
-    if fold < 3 && right_btn(ui, icon::MIC_VOCAL, crate::tr!("settings-lyrics"), lyrics_on).clicked() {
+    if fold < 3 && right_btn(ui, &mut rx, icon::MIC_VOCAL, crate::tr!("settings-lyrics"), lyrics_on).clicked() {
         app.toggle_lyrics();
     }
     // Where the music plays: network speakers' kind, its name saying which, lit only while
@@ -3798,7 +3852,7 @@ fn _legacy_player_bar(app: &mut App, ui: &mut Ui, now: f64) {
                 }
             }
         };
-        let out = right_btn(ui, kind.map_or(icon::MONITOR_SPEAKER, crate::destination::Kind::icon), &name, lit);
+        let out = right_btn(ui, &mut rx, kind.map_or(icon::MONITOR_SPEAKER, crate::destination::Kind::icon), &name, lit);
         let opened = out.clicked();
         let popup = widgets::menu_popup(&out).align(egui::RectAlign::TOP_END).align_alternatives(&[egui::RectAlign::BOTTOM_END]);
         super::pages::play_on_menu(app, opened, popup, 320.0);

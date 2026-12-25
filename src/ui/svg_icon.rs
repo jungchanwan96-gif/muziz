@@ -138,6 +138,8 @@ pub mod solar {
     const PENCIL: &str = include_str!("../../assets/icons/solar/pencil.svg");
     const CHILL_NIGHT: &str = include_str!("../../assets/icons/solar/chill_night.svg");
     const SPEED: &str = include_str!("../../assets/icons/solar/speed.svg");
+    const SING_OFF: &str = include_str!("../../assets/icons/solar/sing_off.svg");
+    const SING_ON: &str = include_str!("../../assets/icons/solar/sing_on.svg");
 
     pub fn paint_appearance(ui: &Ui, c: Pos2, sz: f32, col: Color32) {
         paint_cached_24(ui, c, sz * 1.12, col, "solar-appearance", APPEARANCE);
@@ -151,6 +153,14 @@ pub mod solar {
     /// AI Sound icon from Figma `4154:21923` (`32x32` viewBox: waveform bars + sparkle star).
     pub fn paint_ai_sound(ui: &Ui, c: Pos2, sz: f32, col: Color32) {
         paint_cached_32(ui, c, sz * 1.24, col, "solar-ai-sound", AI_SOUND);
+    }
+    /// Muziz Sing (Karaoke vocal separator) icons from Figma `4249:10333` (OFF) & `4249:10334` (ON).
+    pub fn paint_sing(ui: &Ui, c: Pos2, sz: f32, active: bool, col: Color32) {
+        if active {
+            paint_cached_24(ui, c, sz * 1.14, col, "solar-sing-on", SING_ON);
+        } else {
+            paint_cached_24(ui, c, sz * 1.14, col, "solar-sing-off", SING_OFF);
+        }
     }
     pub fn paint_sliders_h(ui: &Ui, c: Pos2, sz: f32, col: Color32) {
         paint_cached_24(ui, c, sz * 1.12, col, "solar-sliders-h", SLIDERS_H);
@@ -301,7 +311,7 @@ pub mod solar {
         ("videos", VIDEOS), ("shield", SHIELD), ("advanced", ADVANCED), ("about", ABOUT),
         ("pencil", PENCIL), ("heart_outline", HEART_OUTLINE), ("heart_bold", HEART_BOLD),
         ("dislike_outline", DISLIKE_OUTLINE), ("dislike_bold", DISLIKE_BOLD),
-        ("save_library", SAVE_LIBRARY),
+        ("save_library", SAVE_LIBRARY), ("sing_off", SING_OFF), ("sing_on", SING_ON),
     ];
 }
 
@@ -727,7 +737,7 @@ mod tests {
 
     #[test]
     fn all_figma_solar_icons_parse_and_rasterize_cleanly() {
-        assert_eq!(solar::ALL_TEST_SVGS.len(), 63);
+        assert_eq!(solar::ALL_TEST_SVGS.len(), 65);
         for &(name, svg) in solar::ALL_TEST_SVGS {
             let els = parse_svg_elements(svg);
             assert!(!els.is_empty(), "Solar icon {name} produced no SVG elements");

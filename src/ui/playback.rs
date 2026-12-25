@@ -1032,6 +1032,30 @@ impl App {
         self.audio.set_ai_sound(self.ai_sound);
     }
 
+    /// Push Muziz Sing vocal separator settings to the audio engine (click-free 30 ms glide).
+    pub(super) fn sync_sing(&self) {
+        let mut effective = self.sing;
+        if self.stereo.mono {
+            effective.enabled = false;
+        }
+        self.audio.set_sing(effective);
+    }
+
+    /// Quick-toggle Muziz Sing (Karaoke vocal attenuation) on/off.
+    pub(super) fn toggle_sing(&mut self) {
+        self.sing.enabled = !self.sing.enabled;
+        if self.sing.enabled {
+            if self.sing.vocal_level >= 0.98 {
+                self.sing.vocal_level = crate::audio::sing::DEFAULT_VOCAL_LEVEL;
+            }
+            if self.stereo.mono {
+                self.stereo.mono = false;
+                self.audio.set_stereo(self.stereo);
+            }
+        }
+        self.sync_sing();
+    }
+
     /// Toggle Spatial Audio on/off from player controls or command palette.
     pub(super) fn toggle_spatial(&mut self) {
         self.spatial.enabled = !self.spatial.enabled;
