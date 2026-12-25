@@ -5277,17 +5277,17 @@ mod tests {
     fn a_full_window_below_its_minimum_is_never_kept() {
         let mut m = Mini::load(|_| None);
         m.screens = Screens { on_a_monitor: |_| true, work_area: || Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1920.0, 1040.0))) };
-        let ok = Place { x: 10.0, y: 20.0, w: 1000.0, h: 760.0, scale: 1.0, zoom: 1.0 };
+        let ok = Place { x: 10.0, y: 20.0, w: 900.0, h: 640.0, scale: 1.0, zoom: 1.0 };
         assert_eq!(m.full_place(ok, Vec2::ZERO), ok);
         // The strip's size: the default size, centered on the monitor.
         let strip = Place { w: SIZE.x, h: SIZE.y, ..ok };
         let area = Rect::from_min_max(pos2(0.0, 0.0), pos2(1920.0, 1040.0));
         assert_eq!(m.full_place(strip, Vec2::ZERO), centered(area, vec2(1200.0, 780.0), Vec2::ZERO, 1.0, 1.0));
         // A small monitor: what fits, never below the minimum.
-        m.screens.work_area = || Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1200.0, 860.0)));
+        m.screens.work_area = || Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 700.0)));
         let p = m.full_place(strip, Vec2::ZERO);
-        assert_eq!((p.w, p.h), (1080.0, 774.0));
-        m.screens.work_area = || Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(900.0, 680.0)));
+        assert_eq!((p.w, p.h), (900.0, 630.0));
+        m.screens.work_area = || Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(700.0, 580.0)));
         assert_eq!(m.full_place(strip, Vec2::ZERO).size(), Vec2::from(crate::MIN_SIZE));
         // No monitor to go by: its place, at least the minimum size.
         m.screens.work_area = || None;

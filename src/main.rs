@@ -82,8 +82,9 @@ use std::sync::{Arc, OnceLock};
 use crossbeam_channel::unbounded;
 
 /// Window size on first launch, and the smallest it may be (points).
+/// Fits comfortably below 1/2 screen on 13"/14"/16" MacBooks and 1080p monitors.
 pub const DEFAULT_SIZE: [f32; 2] = [1200.0, 780.0];
-pub const MIN_SIZE: [f32; 2] = [945.0, 740.0];
+pub const MIN_SIZE: [f32; 2] = [680.0, 560.0];
 
 fn main() -> eframe::Result {
     // glibc gives each thread that allocates its own heap (up to 8 per core), and what a

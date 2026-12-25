@@ -2425,6 +2425,36 @@ fn spatial_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, acc
         .show(|ui| spatial_menu_items(app, ui));
 }
 
+/// Progressive visibility for optional floating-dock utility buttons when narrowing the window.
+/// Always-visible buttons (AI Sound, Spatial, Lyrics, Sing, Mini) stay shown at all window widths,
+/// while optional buttons hide strictly in order:
+/// 1. Shuffle (`Xáo trộn`)
+/// 2. Repeat (`Lặp lại`)
+/// 3. Equalizer (`Bộ chỉnh âm`)
+/// 4. Output (`Phát trên`)
+/// 5. Queue (`Hàng đợi`)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DockUtilityVis {
+    shuffle: bool,
+    repeat: bool,
+    equalizer: bool,
+    output: bool,
+    queue: bool,
+}
+
+fn dock_utility_visibility(avail_for_utils: f32, base_step: f32) -> DockUtilityVis {
+    let slots = (avail_for_utils / base_step).floor().max(0.0) as usize;
+    DockUtilityVis {
+        // 5 core icons always visible (AI Sound, Spatial, Lyrics, Sing, Mini);
+        // optional icons unlock from 6 slots (Queue) up to 10 slots (Shuffle).
+        queue: slots >= 6,
+        output: slots >= 7,
+        equalizer: slots >= 8,
+        repeat: slots >= 9,
+        shuffle: slots >= 10,
+    }
+}
+
 /// The player bar's Muziz Sing button (right beside Lyrics): opens the Apple Music Sing-style
 /// vocal volume & karaoke popover, or right-clicks to quick-toggle Sing on/off.
 fn sing_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accent: Color32, dot_floor: f32) {
@@ -2857,16 +2887,38 @@ fn player_bar_inner(app: &mut App, ui: &mut Ui, now: f64, video_fullscreen: bool
         app.toggle();
     }
 
-    // ------------------------------------------------------------------ 3. Utility Icons (Shuffle, Repeat, Tempo/EQ, Spatial, Output, Lyrics, Queue, Mini)
-    // No Like, no Dislike, no in-app Volume (system volume controls loudness).
-    let icon_step = 34.0;
+    // ------------------------------------------------------------------ 3. Utility Icons
+    // Always visible: AI Sound, Spatial, Lyrics, Sing, Mini.
+    // Progressive hide order when shrinking: Shuffle -> Repeat -> Equalizer -> Output -> Queue.
+    // Timeline dynamically fills all remaining horizontal space between poster and time label.
+    let time_font = theme::regular(13.0);
+    let time_c = [theme::text_dim(), theme::text()];
+    let time_text = if total > 0.0 { super::fmt_running(pos, total, app.time_left) } else { "0:00 / 0:00".to_owned() };
+    let time_g = widgets::time_galley(ui, &time_text, time_font.clone(), Color32::PLACEHOLDER);
+    let time_w = widgets::time_galley(ui, &super::fmt_running(0.0, total.max(60.0), true), time_font, Color32::PLACEHOLDER).size().x.max(time_g.size().x);
+
+    let meta_fixed_w = 6.0 + 8.0 + if track.is_some() { if video_fullscreen { 34.0 } else { 64.0 } } else { 0.0 } + 16.0 + time_w;
+    const MIN_COMFORT_TIMELINE_W: f32 = 84.0;
+    let base_step = 34.0;
+    let avail_for_utils = (prev_rect.left() - 14.0) - (art.right() + 16.0 + MIN_COMFORT_TIMELINE_W + meta_fixed_w);
+    let vis = dock_utility_visibility(avail_for_utils, base_step);
+    let visible_slots = 5
+        + usize::from(vis.queue)
+        + usize::from(vis.output)
+        + usize::from(vis.equalizer)
+        + usize::from(vis.repeat)
+        + usize::from(vis.shuffle);
+    // Keep crisp 34pt spacing normally; gently tighten down to 29pt only if Sleep Timer + min width crowd the 5 core icons.
+    let tight_avail = (prev_rect.left() - 14.0) - (art.right() + 16.0 + 44.0 + meta_fixed_w);
+    let icon_step = if visible_slots == 5 && tight_avail < base_step * 5.0 {
+        (tight_avail / 5.0).clamp(29.0, base_step)
+    } else {
+        base_step
+    };
     let icon_sz = 17.5;
-    let avail_for_utils = prev_rect.left() - art.right() - 220.0;
-    let show_all = avail_for_utils >= icon_step * 9.0;
-    let show_mid = avail_for_utils >= icon_step * 6.0;
     let mut ux = prev_rect.left() - 14.0;
     let next_slot = |x: &mut f32| -> Rect {
-        let r = Rect::from_center_size(pos2(*x - icon_step * 0.5, cy), Vec2::splat(32.0));
+        let r = Rect::from_center_size(pos2(*x - icon_step * 0.5, cy), vec2(icon_step.min(32.0), 32.0));
         *x -= icon_step;
         r
     };
@@ -2879,8 +2931,8 @@ fn player_bar_inner(app: &mut App, ui: &mut Ui, now: f64, video_fullscreen: bool
         resp
     };
 
-    // Right-to-left order gives exact Figma left-to-right order:
-    // Normal: Shuffle | Repeat | Tempo/EQ | Spatial | Output | Lyrics | Queue | Mini
+    // Right-to-left order gives exact left-to-right order:
+    // Normal: Shuffle | Repeat | EQ | AI Sound | Spatial | Output | Lyrics | Sing | Queue | Mini
     // Fullscreen Video: Quality | Fill/Fit | PiP | Exit Fullscreen (hiding unused audio/home tools)
     if video_fullscreen {
         let r = next_slot(&mut ux);
@@ -2903,77 +2955,88 @@ fn player_bar_inner(app: &mut App, ui: &mut Ui, now: f64, video_fullscreen: bool
         super::nowplaying::quality_button(app, &mut qui, playing_at);
         ux -= qw + 8.0;
     } else {
-    if show_mid {
-        let r = next_slot(&mut ux);
-        if util_btn(ui, r, icon::PICTURE_IN_PICTURE, crate::tr!("settings-mini-player"), false).clicked() {
-            app.actions.push(Action::Mini(true));
-        }
-    }
-    {
-        let r = next_slot(&mut ux);
-        if util_btn(ui, r, icon::LIST_MUSIC, crate::tr!("ui-queue"), app.queue_shown()).clicked() {
-            app.toggle_queue();
-        }
-    }
-    {
-        let r = next_slot(&mut ux);
-        sing_button(app, ui, r, icon_sz, 1.0, accent, dot_y);
-    }
-    {
-        let r = next_slot(&mut ux);
-        let lyrics_on = app.np_open && app.np_tab == NpTab::Lyrics && !app.no_lyrics();
-        if util_btn(ui, r, icon::MIC_VOCAL, crate::tr!("settings-lyrics"), lyrics_on).clicked() {
-            app.toggle_lyrics();
-        }
-    }
-    if show_all {
-        let r = next_slot(&mut ux);
-        let kind = app.destination.kind();
-        let mut lit = false;
-        let name = match kind {
-            None => crate::tr!("settings-output-device").to_owned(),
-            Some(_) => {
-                use crate::audio::RemoteState;
-                let to = super::pages::destination_label(app);
-                let to = to.as_str();
-                match app.audio.remote_state() {
-                    RemoteState::Connecting => { lit = true; crate::tr!("settings-connecting-to", name = to).to_owned() }
-                    RemoteState::Playing => { lit = true; crate::tr!("settings-playing-on", name = to).to_owned() }
-                    RemoteState::Failed(_) => crate::tr!("settings-couldnt-play-on", name = to).to_owned(),
-                    RemoteState::Idle => crate::tr!("settings-play-on-picked", name = to).to_owned(),
-                }
+        // Always visible: Mini Player
+        {
+            let r = next_slot(&mut ux);
+            if util_btn(ui, r, icon::PICTURE_IN_PICTURE, crate::tr!("settings-mini-player"), false).clicked() {
+                app.actions.push(Action::Mini(true));
             }
-        };
-        let out = util_btn(ui, r, kind.map_or(icon::MONITOR_SPEAKER, crate::destination::Kind::icon), &name, lit);
-        let opened = out.clicked();
-        let popup = widgets::menu_popup(&out).align(egui::RectAlign::TOP_END).align_alternatives(&[egui::RectAlign::BOTTOM_END]);
-        super::pages::play_on_menu(app, opened, popup, 320.0);
-    }
-    if show_mid {
-        let r = next_slot(&mut ux);
-        spatial_button(app, ui, r, icon_sz, 1.0, accent, dot_y);
-        let r = next_slot(&mut ux);
-        ai_sound_button(app, ui, r, icon_sz, 1.0, accent, dot_y);
-    }
-    if show_all {
-        let r = next_slot(&mut ux);
-        equalizer_button(app, ui, r, icon_sz, 1.0, accent, dot_y);
-    }
-    if show_mid {
-        let r = next_slot(&mut ux);
-        let (rep_icon, rep_on) = match app.queue.repeat {
-            Repeat::Off => (icon::REPEAT, false),
-            Repeat::All => (icon::REPEAT, true),
-            Repeat::One => (icon::REPEAT_1, true),
-        };
-        if util_btn(ui, r, rep_icon, crate::tr!("ui-repeat"), rep_on).clicked() {
-            app.queue.repeat = app.queue.repeat.next();
         }
-        let r = next_slot(&mut ux);
-        if util_btn(ui, r, icon::SHUFFLE, crate::tr!("ui-shuffle"), app.queue.shuffled()).clicked() {
-            app.toggle_shuffle();
+        // Optional #5 to hide: Queue (Hàng đợi)
+        if vis.queue {
+            let r = next_slot(&mut ux);
+            if util_btn(ui, r, icon::LIST_MUSIC, crate::tr!("ui-queue"), app.queue_shown()).clicked() {
+                app.toggle_queue();
+            }
         }
-    }
+        // Always visible: Muziz Sing
+        {
+            let r = next_slot(&mut ux);
+            sing_button(app, ui, r, icon_sz, 1.0, accent, dot_y);
+        }
+        // Always visible: Lyrics (Lời bài hát)
+        {
+            let r = next_slot(&mut ux);
+            let lyrics_on = app.np_open && app.np_tab == NpTab::Lyrics && !app.no_lyrics();
+            if util_btn(ui, r, icon::MIC_VOCAL, crate::tr!("settings-lyrics"), lyrics_on).clicked() {
+                app.toggle_lyrics();
+            }
+        }
+        // Optional #4 to hide: Output (Phát trên)
+        if vis.output {
+            let r = next_slot(&mut ux);
+            let kind = app.destination.kind();
+            let mut lit = false;
+            let name = match kind {
+                None => crate::tr!("settings-output-device").to_owned(),
+                Some(_) => {
+                    use crate::audio::RemoteState;
+                    let to = super::pages::destination_label(app);
+                    let to = to.as_str();
+                    match app.audio.remote_state() {
+                        RemoteState::Connecting => { lit = true; crate::tr!("settings-connecting-to", name = to).to_owned() }
+                        RemoteState::Playing => { lit = true; crate::tr!("settings-playing-on", name = to).to_owned() }
+                        RemoteState::Failed(_) => crate::tr!("settings-couldnt-play-on", name = to).to_owned(),
+                        RemoteState::Idle => crate::tr!("settings-play-on-picked", name = to).to_owned(),
+                    }
+                }
+            };
+            let out = util_btn(ui, r, kind.map_or(icon::MONITOR_SPEAKER, crate::destination::Kind::icon), &name, lit);
+            let opened = out.clicked();
+            let popup = widgets::menu_popup(&out).align(egui::RectAlign::TOP_END).align_alternatives(&[egui::RectAlign::BOTTOM_END]);
+            super::pages::play_on_menu(app, opened, popup, 320.0);
+        }
+        // Always visible: Spatial Audio & AI Sound
+        {
+            let r = next_slot(&mut ux);
+            spatial_button(app, ui, r, icon_sz, 1.0, accent, dot_y);
+            let r = next_slot(&mut ux);
+            ai_sound_button(app, ui, r, icon_sz, 1.0, accent, dot_y);
+        }
+        // Optional #3 to hide: Equalizer (Bộ chỉnh âm)
+        if vis.equalizer {
+            let r = next_slot(&mut ux);
+            equalizer_button(app, ui, r, icon_sz, 1.0, accent, dot_y);
+        }
+        // Optional #2 to hide: Repeat (Lặp lại)
+        if vis.repeat {
+            let r = next_slot(&mut ux);
+            let (rep_icon, rep_on) = match app.queue.repeat {
+                Repeat::Off => (icon::REPEAT, false),
+                Repeat::All => (icon::REPEAT, true),
+                Repeat::One => (icon::REPEAT_1, true),
+            };
+            if util_btn(ui, r, rep_icon, crate::tr!("ui-repeat"), rep_on).clicked() {
+                app.queue.repeat = app.queue.repeat.next();
+            }
+        }
+        // Optional #1 to hide: Shuffle (Xáo trộn)
+        if vis.shuffle {
+            let r = next_slot(&mut ux);
+            if util_btn(ui, r, icon::SHUFFLE, crate::tr!("ui-shuffle"), app.queue.shuffled()).clicked() {
+                app.toggle_shuffle();
+            }
+        }
     }
 
     // ------------------------------------------------------------------ 4. Divider + More (⋮) + Heart (♡/♥) + Time
@@ -3036,11 +3099,6 @@ fn player_bar_inner(app: &mut App, ui: &mut Ui, now: f64, video_fullscreen: bool
         left_of_div = hr.left() - 6.0;
     }
 
-    let time_font = theme::regular(13.0);
-    let time_c = [theme::text_dim(), theme::text()];
-    let time_text = if total > 0.0 { super::fmt_running(pos, total, app.time_left) } else { "0:00 / 0:00".to_owned() };
-    let time_g = widgets::time_galley(ui, &time_text, time_font.clone(), Color32::PLACEHOLDER);
-    let time_w = widgets::time_galley(ui, &super::fmt_running(0.0, total.max(60.0), true), time_font, Color32::PLACEHOLDER).size().x.max(time_g.size().x);
     let time_right = left_of_div - 2.0;
     let time_left = time_right - time_w;
     if total > 0.0 {
@@ -3051,7 +3109,7 @@ fn player_bar_inner(app: &mut App, ui: &mut Ui, now: f64, video_fullscreen: bool
 
     // ------------------------------------------------------------------ 5. Luminous Audio-Reactive Waveform Seek Bar
     let seek_l = art.right() + 16.0;
-    let seek_r = (time_left - 14.0).max(seek_l + 40.0);
+    let seek_r = (time_left - 14.0).max(seek_l + 32.0);
     let track_rect = Rect::from_min_max(pos2(seek_l, full.top()), pos2(seek_r, full.bottom()));
     let bar_hit = Rect::from_min_max(pos2(seek_l, cy - 16.0), pos2(seek_r, cy + 16.0));
     let resp = ui.interact(bar_hit, ui.scope_id().with("progress"), Sense::click_and_drag());
@@ -4744,5 +4802,28 @@ mod tests {
             assert!(clock_left >= dock.right() + super::SLEEP_CLOCK_GAP - 0.1, "w={w}: clock overlapped dock");
             assert!(clock_right <= slot.right() + 0.5, "w={w}: clock escaped slot right ({clock_right} > {})", slot.right());
         }
+    }
+
+    #[test]
+    fn dock_utility_hides_in_exact_priority_order() {
+        let step = 34.0;
+        // 10+ slots: all optional buttons visible.
+        let v10 = super::dock_utility_visibility(step * 10.0, step);
+        assert_eq!(v10, super::DockUtilityVis { shuffle: true, repeat: true, equalizer: true, output: true, queue: true });
+        // 9 slots: hide #1 Shuffle.
+        let v9 = super::dock_utility_visibility(step * 9.0, step);
+        assert_eq!(v9, super::DockUtilityVis { shuffle: false, repeat: true, equalizer: true, output: true, queue: true });
+        // 8 slots: hide #2 Repeat.
+        let v8 = super::dock_utility_visibility(step * 8.0, step);
+        assert_eq!(v8, super::DockUtilityVis { shuffle: false, repeat: false, equalizer: true, output: true, queue: true });
+        // 7 slots: hide #3 Equalizer.
+        let v7 = super::dock_utility_visibility(step * 7.0, step);
+        assert_eq!(v7, super::DockUtilityVis { shuffle: false, repeat: false, equalizer: false, output: true, queue: true });
+        // 6 slots: hide #4 Output.
+        let v6 = super::dock_utility_visibility(step * 6.0, step);
+        assert_eq!(v6, super::DockUtilityVis { shuffle: false, repeat: false, equalizer: false, output: false, queue: true });
+        // <= 5 slots: hide #5 Queue (only 5 always-visible buttons remain: AI Sound, Spatial, Lyrics, Sing, Mini).
+        let v5 = super::dock_utility_visibility(step * 5.0, step);
+        assert_eq!(v5, super::DockUtilityVis { shuffle: false, repeat: false, equalizer: false, output: false, queue: false });
     }
 }
