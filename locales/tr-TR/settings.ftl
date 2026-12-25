@@ -89,11 +89,11 @@ settings-ratings-list-icons-desc = Sürenin yanında derecelendirmeleri göster.
 settings-ratings-dim-disliked = Dim'in beğenmediği şarkılar
 settings-ratings-dim-disliked-desc = Beğenilmeyen şarkıları şarkı listelerinde sessiz renklerde gösterin.
 settings-ratings-skip-disliked = Beğenmeme sonraki parçaya atlar
-settings-ratings-skip-disliked-desc = YouTube Music beğenmemeyi onayladıktan sonra ilerleyin. Birlikte Dinle'deki konuklar toplantı sahibinin oynatmasını takip eder.
+settings-ratings-skip-disliked-desc = Muziz beğenmemeyi onayladıktan sonra ilerleyin. Birlikte Dinle'deki konuklar toplantı sahibinin oynatmasını takip eder.
 settings-ratings-dislike-notices = Bildirimleri beğenmedim
 settings-ratings-dislike-notices-desc = Beğenmediğiniz bir şey kaydedildiğinde veya kaldırıldığında bir mesaj göster.
 settings-ratings-unlike-notices = Kaldırma bildirimlerini beğen
-settings-ratings-unlike-notices-desc = Kaldırma işlemini YouTube Music'ye göndermeden önce bir Geri Al düğmesi gösterin.
+settings-ratings-unlike-notices-desc = Kaldırma işlemini Muziz'ye göndermeden önce bir Geri Al düğmesi gösterin.
 settings-ratings-safe-likes = Güvenli beğenilen şarkılar
 settings-ratings-safe-likes-desc = Bir beğeniyi kaldırmak için beğen düğmesini basılı tutun.
 settings-ratings-hold-to-remove = Beğeniyi kaldırmak için basılı tutun
@@ -120,7 +120,7 @@ settings-windows-default = Windows varsayılan
 settings-system-default = Sistem varsayılanı
 settings-not-connected = { $name } (bağlı değil)
 settings-normalization-off-desc = Şarkılar, yapıldıkları kadar yüksek sesle çalınır. Normal hepsini aynı seviyeye, Sessiz ise aynı, daha düşük seviyeye getirir.
-settings-normalization-normal-desc = Şarkılar aynı seviyede çalınır: YouTube Music'de olduğu gibi yüksek sesli şarkılar kısılır, sessiz şarkılar ise 6 dB'e kadar yükseltilir.
+settings-normalization-normal-desc = Şarkılar aynı seviyede çalınır: Muziz'de olduğu gibi yüksek sesli şarkılar kısılır, sessiz şarkılar ise 6 dB'e kadar yükseltilir.
 settings-normalization-quiet-desc = Şarkılar aynı, daha düşük seviyede çalınır: yüksek sesli olanların sesi daha da kısılır, dolayısıyla sessiz olanların sesinin yükseltilmesine nadiren ihtiyaç duyulur.
 # After the level's description, while a song plays: what normalization does to it. { $db } is a number of decibels, such as 3.2.
 settings-normalization-song-no-figure = Bu şarkı: YouTube’dan ses yüksekliği bilgisi yok, olduğu gibi çalınıyor.
@@ -168,7 +168,7 @@ settings-playback-speed-jam-note = Sıkışıklık içindeyken normale dönün, 
 
 settings-music-videos = Müzik videoları
 settings-songs-not-videos = Müzik videolarını değil şarkıları oynatın
-settings-songs-not-videos-desc = YouTube Music'de bir resmi müzik videosu varsa, şarkı, albüm kaydı olarak oynatılır: giriş, skeç veya yalnızca video düzenlemesi yoktur. Listeler hâlâ neleri tuttuklarını gösteriyor.
+settings-songs-not-videos-desc = Muziz'de bir resmi müzik videosu varsa, şarkı, albüm kaydı olarak oynatılır: giriş, skeç veya yalnızca video düzenlemesi yoktur. Listeler hâlâ neleri tuttuklarını gösteriyor.
 settings-show-music-videos = Müzik videolarını göster
 settings-show-music-videos-desc = Müzik videoları hareketli video olarak, kendi sesleriyle ve şarkı sözleri olmadan oynatılıyor. Şarkılar yerinde çalınırken kapatılır; şarkıların Şimdi yürütülüyor'da Şarkı ve Video anahtarı yoktur; müzik videoları kendilerine ait olmaya devam ediyor.
 settings-video-quality = Video kalitesi
@@ -365,14 +365,14 @@ settings-listenbrainz-not-a-server = bu sunucu adresi ListenBrainz API’si gibi
 # { $language } is the system's language, in its own name.
 settings-language-system = Sistem ({ $language })
 settings-language = Dil
-settings-language-desc = Uygulama arayüzünün dili. Şarkı adları, isimler ve YouTube Music bölümleri aşağıda seçilen şarkı bilgisi dilinde gösterilir.
+settings-language-desc = Uygulama arayüzünün dili. Şarkı adları, isimler ve Muziz bölümleri aşağıda seçilen şarkı bilgisi dilinde gösterilir.
 settings-language-restart-desc = Dil değişikliği, uygulamayı yeniden açtığınızda uygulanır.
 
 ## Song info: the language and country YouTube Music answers in. Separate from Language above.
 
 settings-song-info = Şarkı bilgileri
 settings-song-info-language = Şarkı bilgilerinin dili
-settings-song-info-language-desc = Çeviri mevcutsa şarkı adlarının, sanatçı ve albüm adlarının ve YouTube Music bölümlerinin gösterileceği dil.
+settings-song-info-language-desc = Çeviri mevcutsa şarkı adlarının, sanatçı ve albüm adlarının ve Muziz bölümlerinin gösterileceği dil.
 settings-song-info-country = Listeler ve öneriler için ülke
 settings-song-info-country-desc = Listelerin ve önerilerin hazırlanacağı ülke.
 
@@ -471,10 +471,10 @@ settings-save = Kaydet
 settings-proxy-password-note = Adresteki bir şifre Windows Kimlik Bilgisi Yöneticisinde tutulur.
 settings-proxy-password-note-system = Adresteki bir parola sistemin anahtarlığında tutulur; kullanılamazsa yalnızca sizin okuyabileceğiniz bir dosyada.
 settings-checking = Kontrol ediliyor…
-settings-proxy-test-desc = YouTube Music'nin bu ayar aracılığıyla yanıt verip vermediğini kontrol eder.
+settings-proxy-test-desc = Muziz'nin bu ayar aracılığıyla yanıt verip vermediğini kontrol eder.
 settings-test-connection = Bağlantıyı test edin
 settings-test = Test
-settings-test-working = Çalışıyor: YouTube Music, { $ms } ms'de yanıtlandı.
+settings-test-working = Çalışıyor: Muziz, { $ms } ms'de yanıtlandı.
 settings-test-failed = Bağlanmadı: { $error }
 # Under the proxy address, when it isn't one.
 settings-proxy-not-an-address = bu bir proxy adresi değil, örneğin http://127.0.0.1:8080
@@ -539,7 +539,7 @@ settings-another-copy-arch = Arch paketi
 settings-another-copy-rpm = .rpm paketi
 ## About
 
-settings-about-tagline = Hızlı, yerel bir YouTube Music istemcisi.
+settings-about-tagline = Hızlı, yerel bir Muziz istemcisi.
 settings-copy = Kopyala
 settings-copy-version-tip = Sürümü kopyalamak için çift tıklayın
 settings-version-copied = Sürüm kopyalandı

@@ -1,6 +1,6 @@
 ### App interface.
 
-status-upload-complete = Yükleme tamamlandı ({ $count }). YouTube Music'nin parçaları işlemesi bir dakika sürebilir.
+status-upload-complete = Yükleme tamamlandı ({ $count }). Muziz'nin parçaları işlemesi bir dakika sürebilir.
 status-upload-failed = Yükleme başarısız oldu: { $details }
 status-upload-partial = Yüklendi: { $count }. Başarısız: { $details }
 status-upload-duplicate = { $name } (zaten yüklemelerinizde var)
@@ -14,15 +14,15 @@ status-playlist-updated = Oynatma listesi güncellendi
 status-picture-unreadable = Bu resim okunamadı. JPEG, PNG veya WebP deneyin.
 status-playlist-sorted = Oynatma listesi sıralandı
 status-playlist-sort-failed = Çalma listesi sıralanamadı
-status-playlist-move-failed = YouTube Music bu hamleyi yapmadı
+status-playlist-move-failed = Muziz bu hamleyi yapmadı
 status-library-saved = Kitaplığa kaydedildi
 status-library-removed = Kitaplıktan kaldırıldı
 status-unsubscribed = Abonelikten çıkıldı
 status-subscribe-failed = Abone olunamadı
 status-unsubscribe-failed = Abonelikten çıkılamadı
 status-like-success = Beğeniler eklendi: { $count }
-status-like-refused = YouTube Music değişikliği kabul etmedi. Bir süre sonra tekrar deneyin.
-status-refused-count = YouTube Music reddedildi: { $count }
+status-like-refused = Muziz değişikliği kabul etmedi. Bir süre sonra tekrar deneyin.
+status-refused-count = Muziz reddedildi: { $count }
 status-removed-liked = Beğenilen şarkılardan kaldırıldı
 status-download-batch = Parçalar indiriliyor: { $count }
 status-download-collection = “{ $title }”den indiriliyor: { $count }
@@ -32,7 +32,7 @@ status-download-name-already = “{ $title }” zaten indirildi
 status-download-done = İndirildi{ $name }: { $songs }
 status-download-already-count = { $count } zaten orada
 status-download-fail-count = { $count } indirilemedi ({ $details })
-status-play-premium = “{ $title }” için YouTube Music Premium gerekiyor
+status-play-premium = “{ $title }” için Muziz Premium gerekiyor
 status-play-sign-in = “{ $title }” oynamak için oturum açın
 status-age-restricted = yaş sınırlaması var
 status-songs = { $count } şarkı

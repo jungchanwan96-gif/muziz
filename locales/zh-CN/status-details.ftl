@@ -1,6 +1,6 @@
 ### App interface.
 
-status-upload-complete = 上传完成({ $count })。 YouTube Music 可能需要一分钟来处理曲目。
+status-upload-complete = 上传完成({ $count })。 Muziz 可能需要一分钟来处理曲目。
 status-upload-failed = 上传失败：{ $details }
 status-upload-partial = 已上传：{ $count }。失败：{ $details }
 status-upload-duplicate = { $name }（已在您的上传中）
@@ -14,15 +14,15 @@ status-playlist-updated = 播放列表已更新
 status-picture-unreadable = 无法读取该图片。请尝试 JPEG、PNG 或 WebP。
 status-playlist-sorted = 播放列表已排序
 status-playlist-sort-failed = 无法对播放列表进行排序
-status-playlist-move-failed = YouTube Music 没有采取那一步
+status-playlist-move-failed = Muziz 没有采取那一步
 status-library-saved = 已保存到库
 status-library-removed = 已从库中删除
 status-unsubscribed = 取消订阅
 status-subscribe-failed = 无法订阅
 status-unsubscribe-failed = 无法取消订阅
 status-like-success = 已添加赞：{ $count }
-status-like-refused = YouTube Music 不接受更改。过一会儿再试一次。
-status-refused-count = YouTube Music 拒绝：{ $count }
+status-like-refused = Muziz 不接受更改。过一会儿再试一次。
+status-refused-count = Muziz 拒绝：{ $count }
 status-removed-liked = 从喜欢的歌曲中删除
 status-download-batch = 正在下载曲目：{ $count }
 status-download-collection = 从“{ $title }”下载：{ $count }
@@ -32,7 +32,7 @@ status-download-name-already = “{ $title }”已下载
 status-download-done = 已下载{ $name }：{ $songs }
 status-download-already-count = { $count } 已经在那里
 status-download-fail-count = { $count } 无法下载 ({ $details })
-status-play-premium = “{ $title }”需要YouTube Music Premium
+status-play-premium = “{ $title }”需要Muziz Premium
 status-play-sign-in = 登录玩“{ $title }”
 status-age-restricted = 有年龄限制
 status-songs = { $count } 首歌曲

@@ -89,11 +89,11 @@ settings-ratings-list-icons-desc = 曲の長さの横に評価を表示します
 settings-ratings-dim-disliked = 低評価の曲を薄く表示
 settings-ratings-dim-disliked-desc = 曲一覧で低評価の曲を控えめな色で表示します。
 settings-ratings-skip-disliked = 低評価を付けたら次の曲へ
-settings-ratings-skip-disliked-desc = YouTube Music が低評価を確認したら次の曲に進みます。一緒に聴くセッションのゲストはホストの再生に従います。
+settings-ratings-skip-disliked-desc = Muziz が低評価を確認したら次の曲に進みます。一緒に聴くセッションのゲストはホストの再生に従います。
 settings-ratings-dislike-notices = 低評価の通知
 settings-ratings-dislike-notices-desc = 低評価を保存または取り消したときに通知します。
 settings-ratings-unlike-notices = 高評価を取り消したときの通知
-settings-ratings-unlike-notices-desc = 取り消しを YouTube Music に送信する前に「元に戻す」ボタンを表示します。
+settings-ratings-unlike-notices-desc = 取り消しを Muziz に送信する前に「元に戻す」ボタンを表示します。
 settings-ratings-safe-likes = 高評価の誤操作を防ぐ
 settings-ratings-safe-likes-desc = 高評価ボタンを長押しして評価を取り消します。
 settings-ratings-hold-to-remove = 長押しで高評価を取り消す
@@ -120,7 +120,7 @@ settings-windows-default = Windows の既定
 settings-system-default = システムの既定
 settings-not-connected = { $name }（未接続）
 settings-normalization-off-desc = 曲を元の音量で再生します。「ノーマル」で音量をそろえ、「静か」でさらに低い音量にそろえます。
-settings-normalization-normal-desc = 曲の音量をそろえます。YouTube Music と同様に大きな音は抑え、小さな音は最大 6 dB 上げます。
+settings-normalization-normal-desc = 曲の音量をそろえます。Muziz と同様に大きな音は抑え、小さな音は最大 6 dB 上げます。
 settings-normalization-quiet-desc = 曲の音量を低いレベルでそろえます。大きな音をさらに抑えるので、小さな音を上げる必要がほとんどありません。
 # After the level's description, while a song plays: what normalization does to it. { $db } is a number of decibels, such as 3.2.
 settings-normalization-song-no-figure = この曲: YouTube からラウドネス値が取得できないため、そのまま再生します。
@@ -168,7 +168,7 @@ settings-playback-speed-jam-note = 一緒に聴くセッション中は通常の
 
 settings-music-videos = ミュージック ビデオ
 settings-songs-not-videos = ミュージック ビデオより音源を優先
-settings-songs-not-videos-desc = YouTube Music にアルバム音源があれば、公式ミュージック ビデオの代わりにその音源を再生します。動画だけのイントロや寸劇、編集は入りません。一覧の項目は変わりません。
+settings-songs-not-videos-desc = Muziz にアルバム音源があれば、公式ミュージック ビデオの代わりにその音源を再生します。動画だけのイントロや寸劇、編集は入りません。一覧の項目は変わりません。
 settings-show-music-videos = ミュージック ビデオを表示
 settings-show-music-videos-desc = ミュージック ビデオを映像と専用音声で再生します。歌詞は表示されません。この設定をオフにして音源を優先すると、曲の「曲 / 動画」切り替えが非表示になります。ミュージック ビデオでは切り替えられます。
 settings-video-quality = 動画の画質
@@ -365,14 +365,14 @@ settings-listenbrainz-not-a-server = そのサーバーアドレスは ListenBra
 # { $language } is the system's language, in its own name.
 settings-language-system = システム（{ $language }）
 settings-language = 言語
-settings-language-desc = アプリの表示言語です。曲名やアーティスト名、YouTube Musicのコンテンツは、下の曲情報の言語で表示されます。
+settings-language-desc = アプリの表示言語です。曲名やアーティスト名、Muzizのコンテンツは、下の曲情報の言語で表示されます。
 settings-language-restart-desc = 次回の起動時から選んだ言語に切り替わります。
 
 ## Song info: the language and country YouTube Music answers in. Separate from Language above.
 
 settings-song-info = 曲情報
 settings-song-info-language = 曲情報の言語
-settings-song-info-language-desc = 曲名、アーティスト名、アルバム名、YouTube Musicのコンテンツを表示する言語です。翻訳がある場合に適用されます。
+settings-song-info-language-desc = 曲名、アーティスト名、アルバム名、Muzizのコンテンツを表示する言語です。翻訳がある場合に適用されます。
 settings-song-info-country = ランキングとおすすめの国
 settings-song-info-country-desc = ランキングやおすすめの対象となる国です。
 
@@ -471,10 +471,10 @@ settings-save = 保存
 settings-proxy-password-note = アドレスに含まれるパスワードは Windows 資格情報マネージャーに保存します。
 settings-proxy-password-note-system = アドレスに含まれるパスワードはシステムのキーリングに保存します。使えないときは、あなただけが読めるファイルに保存します。
 settings-checking = 確認中…
-settings-proxy-test-desc = この設定で YouTube Music から応答があるか確認します。
+settings-proxy-test-desc = この設定で Muziz から応答があるか確認します。
 settings-test-connection = 接続をテスト
 settings-test = テスト
-settings-test-working = 接続できました。YouTube Music は { $ms } ミリ秒で応答しました。
+settings-test-working = 接続できました。Muziz は { $ms } ミリ秒で応答しました。
 settings-test-failed = 接続できませんでした：{ $error }
 # Under the proxy address, when it isn't one.
 settings-proxy-not-an-address = http://127.0.0.1:8080 のようなプロキシアドレスではありません
@@ -541,7 +541,7 @@ settings-another-copy-arch = Arch パッケージ
 settings-another-copy-rpm = .rpm パッケージ
 ## About
 
-settings-about-tagline = 高速なネイティブ YouTube Music クライアント。
+settings-about-tagline = 高速なネイティブ Muziz クライアント。
 settings-copy = コピー
 settings-copy-version-tip = ダブルクリックでバージョンをコピー
 settings-version-copied = バージョンをコピーしました

@@ -1158,7 +1158,7 @@ fn list_header(ui: &mut Ui) {
     let (num, sp, _, yt, status) = columns(rect);
     let c = theme::text_faint();
     let f = theme::bold(11.0);
-    for (x, t) in [(num, "#"), (sp, "SPOTIFY"), (yt, "YOUTUBE MUSIC"), (status, &crate::tr!("settings-status").to_uppercase())] {
+    for (x, t) in [(num, "#"), (sp, "SPOTIFY"), (yt, "MUZIZ"), (status, &crate::tr!("settings-status").to_uppercase())] {
         ui.painter().text(pos2(x, rect.center().y), Align2::LEFT_CENTER, t, f.clone(), c);
     }
 }

@@ -1,6 +1,6 @@
 ### App interface.
 
-status-upload-complete = अपलोड पूर्ण ({ $count })। YouTube Music को ट्रैक संसाधित करने में एक मिनट लग सकता है।
+status-upload-complete = अपलोड पूर्ण ({ $count })। Muziz को ट्रैक संसाधित करने में एक मिनट लग सकता है।
 status-upload-failed = अपलोड विफल: { $details }
 status-upload-partial = अपलोड किया गया: { $count }। विफल: { $details }
 status-upload-duplicate = { $name } (पहले से आपके अपलोड में है)
@@ -14,15 +14,15 @@ status-playlist-updated = प्लेलिस्ट अपडेट की ग
 status-picture-unreadable = वह चित्र पढ़ा नहीं जा सका। JPEG, PNG या WebP आज़माएँ।
 status-playlist-sorted = प्लेलिस्ट क्रमबद्ध
 status-playlist-sort-failed = प्लेलिस्ट को सॉर्ट नहीं किया जा सका
-status-playlist-move-failed = YouTube Music ने वह कदम नहीं उठाया
+status-playlist-move-failed = Muziz ने वह कदम नहीं उठाया
 status-library-saved = पुस्तकालय में सहेजा गया
 status-library-removed = लाइब्रेरी से हटा दिया गया
 status-unsubscribed = सदस्यता समाप्त
 status-subscribe-failed = सदस्यता नहीं ले सका
 status-unsubscribe-failed = सदस्यता समाप्त नहीं की जा सकी
 status-like-success = पसंद जोड़ी गईं: { $count }
-status-like-refused = YouTube Music ने परिवर्तन स्वीकार नहीं किया। थोड़ी देर में पुनः प्रयास करें.
-status-refused-count = YouTube Music ने इनकार कर दिया: { $count }
+status-like-refused = Muziz ने परिवर्तन स्वीकार नहीं किया। थोड़ी देर में पुनः प्रयास करें.
+status-refused-count = Muziz ने इनकार कर दिया: { $count }
 status-removed-liked = पसंद किए गए गानों से हटा दिया गया
 status-download-batch = डाउनलोडिंग ट्रैक: { $count }
 status-download-collection = “{ $title }” से डाउनलोडिंग: { $count }
@@ -32,7 +32,7 @@ status-download-name-already = “{ $title }” पहले ही डाउन
 status-download-done = डाउनलोड किया गया{ $name }: { $songs }
 status-download-already-count = { $count } पहले से ही मौजूद है
 status-download-fail-count = { $count } डाउनलोड नहीं किया जा सका ({ $details })
-status-play-premium = “{ $title }” को YouTube Music Premium की आवश्यकता है
+status-play-premium = “{ $title }” को Muziz Premium की आवश्यकता है
 status-play-sign-in = “{ $title }” खेलने के लिए साइन इन करें
 status-age-restricted = यह आयु-प्रतिबंधित है
 status-songs = { $count ->

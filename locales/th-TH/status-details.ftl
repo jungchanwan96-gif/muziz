@@ -1,6 +1,6 @@
 ### App interface.
 
-status-upload-complete = อัปโหลดเสร็จสมบูรณ์ ({ $count }) YouTube Music อาจใช้เวลาสักครู่ในการประมวลผลแทร็ก
+status-upload-complete = อัปโหลดเสร็จสมบูรณ์ ({ $count }) Muziz อาจใช้เวลาสักครู่ในการประมวลผลแทร็ก
 status-upload-failed = การอัปโหลดล้มเหลว: { $details }
 status-upload-partial = อัปโหลดแล้ว: { $count }. ล้มเหลว: { $details }
 status-upload-duplicate = { $name } (อยู่ในรายการอัปโหลดของคุณแล้ว)
@@ -14,15 +14,15 @@ status-playlist-updated = อัปเดตเพลย์ลิสต์แล
 status-picture-unreadable = ไม่สามารถอ่านรูปภาพนั้นได้ ลองใช้ JPEG, PNG หรือ WebP
 status-playlist-sorted = จัดเรียงเพลย์ลิสต์แล้ว
 status-playlist-sort-failed = ไม่สามารถจัดเรียงเพลย์ลิสต์ได้
-status-playlist-move-failed = YouTube Music ไม่ได้ทำท่านั้น
+status-playlist-move-failed = Muziz ไม่ได้ทำท่านั้น
 status-library-saved = บันทึกลงในห้องสมุดแล้ว
 status-library-removed = ลบออกจากห้องสมุดแล้ว
 status-unsubscribed = ยังไม่ได้ติดตาม
 status-subscribe-failed = ไม่สามารถสมัครรับข้อมูลได้
 status-unsubscribe-failed = ไม่สามารถยกเลิกการสมัครได้
 status-like-success = เพิ่มไลค์: { $count }
-status-like-refused = YouTube Music ไม่ยอมรับการเปลี่ยนแปลง โปรดลองอีกครั้งในอีกสักครู่
-status-refused-count = YouTube Music ปฏิเสธ: { $count }
+status-like-refused = Muziz ไม่ยอมรับการเปลี่ยนแปลง โปรดลองอีกครั้งในอีกสักครู่
+status-refused-count = Muziz ปฏิเสธ: { $count }
 status-removed-liked = ลบออกจากเพลงที่ชอบ
 status-download-batch = กำลังดาวน์โหลดแทร็ก: { $count }
 status-download-collection = กำลังดาวน์โหลดจาก “{ $title }”: { $count }
@@ -32,7 +32,7 @@ status-download-name-already = ดาวน์โหลด “{ $title }” แ�
 status-download-done = ดาวน์โหลดแล้ว{ $name }: { $songs }
 status-download-already-count = { $count } มาแล้ว
 status-download-fail-count = ไม่สามารถดาวน์โหลด { $count } ได้ ({ $details })
-status-play-premium = “{ $title }” ต้องใช้ YouTube Music Premium
+status-play-premium = “{ $title }” ต้องใช้ Muziz Premium
 status-play-sign-in = ลงชื่อเข้าใช้เพื่อเล่น “{ $title }”
 status-age-restricted = มีการจำกัดอายุ
 status-songs = { $count } เพลง

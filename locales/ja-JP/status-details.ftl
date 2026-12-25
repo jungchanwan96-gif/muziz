@@ -1,6 +1,6 @@
 ### App interface.
 
-status-upload-complete = アップロード完了（{ $count } 件）。YouTube Music での処理に 1 分ほどかかる場合があります。
+status-upload-complete = アップロード完了（{ $count } 件）。Muziz での処理に 1 分ほどかかる場合があります。
 status-upload-failed = アップロードできませんでした：{ $details }
 status-upload-partial = アップロード済み：{ $count } 件。失敗：{ $details }
 status-upload-duplicate = { $name }（すでにアップロード済み）
@@ -14,15 +14,15 @@ status-playlist-updated = プレイリストを更新しました
 status-picture-unreadable = その画像を読み込めませんでした。JPEG、PNG、または WebP をお試しください。
 status-playlist-sorted = プレイリストを並べ替えました
 status-playlist-sort-failed = プレイリストを並べ替えられませんでした
-status-playlist-move-failed = 曲の移動を YouTube Music が保存しませんでした
+status-playlist-move-failed = 曲の移動を Muziz が保存しませんでした
 status-library-saved = ライブラリに保存しました
 status-library-removed = ライブラリから削除しました
 status-unsubscribed = 登録を解除しました
 status-subscribe-failed = 登録できませんでした
 status-unsubscribe-failed = 登録を解除できませんでした
 status-like-success = { $count } 曲に高評価を付けました
-status-like-refused = YouTube Music が変更を受け付けませんでした。しばらくしてから再試行してください。
-status-refused-count = YouTube Music で拒否：{ $count } 件
+status-like-refused = Muziz が変更を受け付けませんでした。しばらくしてから再試行してください。
+status-refused-count = Muziz で拒否：{ $count } 件
 status-removed-liked = 高く評価した曲から削除しました
 status-download-batch = { $count } 曲をダウンロード中
 status-download-collection = 「{ $title }」から { $count } 曲をダウンロード中
@@ -32,7 +32,7 @@ status-download-name-already = 「{ $title }」はダウンロード済みです
 status-download-done = ダウンロード済み{ $name }：{ $songs }
 status-download-already-count = { $count } 件はダウンロード済み
 status-download-fail-count = { $count } 件をダウンロードできませんでした（{ $details }）
-status-play-premium = 「{ $title }」の再生には YouTube Music Premium が必要です
+status-play-premium = 「{ $title }」の再生には Muziz Premium が必要です
 status-play-sign-in = 「{ $title }」を再生するにはログインしてください
 status-age-restricted = 年齢制限があります
 status-songs = { $count } 曲

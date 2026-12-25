@@ -29,6 +29,49 @@ const RETRIES: u32 = 6;
 /// A response that delivers nothing for this long is dead; a slow one that keeps
 /// delivering is fine, however long the block takes.
 const STALL: Duration = Duration::from_secs(20);
+/// When a YouTube CDN URL names a backup `second_host`, switch to it quickly if the
+/// primary edge cache hasn't answered with response headers within 4 seconds instead of
+/// hanging playback for 20 seconds (common on cold start / ISP edge blackholes).
+pub(crate) const FIRST_BYTE_FAILOVER: Duration = Duration::from_secs(4);
+/// How long to remember a blackholed/stalled `googlevideo.com` host before retrying it.
+const BAD_HOST_TTL: Duration = Duration::from_secs(5 * 60);
+
+static STALLED_HOSTS: std::sync::LazyLock<Mutex<std::collections::HashMap<String, std::time::Instant>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+/// Remember that `host` failed to answer so subsequent streams skip straight to `second_host`.
+pub(crate) fn note_stalled_host(host: &str) {
+    if host.is_empty() || cfg!(test) {
+        return;
+    }
+    let mut map = STALLED_HOSTS.lock().unwrap();
+    let now = std::time::Instant::now();
+    map.retain(|_, at| now.saturating_duration_since(*at) < BAD_HOST_TTL);
+    if map.len() >= 64 {
+        map.clear();
+    }
+    map.insert(host.to_owned(), now);
+}
+
+/// If `url`'s host recently stalled/hung in this session and YouTube named a `second_host`,
+/// rewrite `url` to the healthy backup host immediately (0 ms penalty).
+pub(crate) fn prefer_healthy_host(url: &str) -> String {
+    if cfg!(test) {
+        return url.to_owned();
+    }
+    let Some(host) = host_of(url) else { return url.to_owned() };
+    let bad = {
+        let map = STALLED_HOSTS.lock().unwrap();
+        map.get(host).is_some_and(|at| at.elapsed() < BAD_HOST_TTL)
+    };
+    if bad {
+        if let Some(alt) = second_host(url) {
+            log::info!("stream: skipping recently stalled host {host}, using backup host");
+            return alt;
+        }
+    }
+    url.to_owned()
+}
 /// googlevideo occasionally starts rejecting a URL partway through (HTTP 403);
 /// a freshly resolved URL for the same video resumes the download.
 const MAX_REFRESHES: u32 = 2;
@@ -482,6 +525,7 @@ impl UrlSlot {
         }
         // All of them or none: segments on two hosts would be two streams to keep track of.
         let Some(next) = urls.iter().map(|u| second_host(u)).collect::<Option<Vec<String>>>() else { return false };
+        note_stalled_host(tried_host);
         log::warn!("stream host unreachable or not answering, trying the other one YouTube named");
         urls.clone_from_slice(&next);
         true
@@ -529,13 +573,13 @@ fn unresponsive(e: &anyhow::Error) -> bool {
     e.is::<Stalled>() || e.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_connect)
 }
 
-/// Nothing came for `STALL`.
+/// Nothing came within the timeout (`FIRST_BYTE_FAILOVER` or `STALL`).
 #[derive(Debug)]
-struct Stalled;
+struct Stalled(Duration);
 
 impl std::fmt::Display for Stalled {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "no data for {} s", STALL.as_secs())
+        write!(f, "no data for {} s", self.0.as_secs())
     }
 }
 
@@ -552,7 +596,16 @@ pub async fn download(http: reqwest::Client, media: Media, ua: String, shared: A
 
 /// `download`, but before each block it waits while `ahead`'s buffer still has blocks
 /// to come that a reader may need: the playing song gets the bandwidth first.
-pub async fn download_behind(http: reqwest::Client, media: Media, ua: String, shared: Arc<Shared>, refresh: Option<Refresh>, ahead: Option<Ahead>) {
+pub async fn download_behind(http: reqwest::Client, mut media: Media, ua: String, shared: Arc<Shared>, refresh: Option<Refresh>, ahead: Option<Ahead>) {
+    match &mut media {
+        Media::File(url) => *url = prefer_healthy_host(url),
+        Media::Segments(urls) | Media::TransportStream(urls) => {
+            for u in urls.iter_mut() {
+                *u = prefer_healthy_host(u);
+            }
+        }
+        Media::Feed(_) => {}
+    }
     let segments = shared.segments.as_ref().map(|s| s.len());
     let transport_stream = matches!(&media, Media::TransportStream(_));
     // YouTube sometimes ends a Safari playlist with an empty segment shorter
@@ -715,15 +768,17 @@ enum Range {
 
 /// A range comes back with exactly its length; a segment's isn't known.
 async fn fetch(http: &reqwest::Client, url: &str, ua: &str, range: Range) -> anyhow::Result<Bytes> {
-    let stalled = || anyhow::Error::new(Stalled);
     let mut req = http.get(url).header("User-Agent", ua);
     if let Range::Header(a, b) = range {
         req = req.header("Range", format!("bytes={a}-{b}"));
     }
+    // When YouTube named a backup `second_host`, fail over after 4s of silence on headers
+    // instead of hanging playback for 20s on a blackholed CDN edge host.
+    let head_timeout = if second_host(url).is_some() { FIRST_BYTE_FAILOVER } else { STALL };
     // Errors leave the URL out: it carries the client's IP address and signatures (logs).
-    let mut resp = tokio::time::timeout(STALL, req.send())
+    let mut resp = tokio::time::timeout(head_timeout, req.send())
         .await
-        .map_err(|_| stalled())?
+        .map_err(|_| anyhow::Error::new(Stalled(head_timeout)))?
         .and_then(reqwest::Response::error_for_status)
         .map_err(reqwest::Error::without_url)?;
     if matches!(range, Range::Header(..)) {
@@ -734,7 +789,7 @@ async fn fetch(http: &reqwest::Client, url: &str, ua: &str, range: Range) -> any
         Range::Whole => None,
     };
     let mut buf = bytes::BytesMut::with_capacity(expect.or(resp.content_length()).unwrap_or(0) as usize);
-    while let Some(chunk) = tokio::time::timeout(STALL, resp.chunk()).await.map_err(|_| stalled())?.map_err(reqwest::Error::without_url)? {
+    while let Some(chunk) = tokio::time::timeout(STALL, resp.chunk()).await.map_err(|_| anyhow::Error::new(Stalled(STALL)))?.map_err(reqwest::Error::without_url)? {
         buf.extend_from_slice(&chunk);
     }
     if let Some(expect) = expect {

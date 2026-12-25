@@ -4,9 +4,9 @@ transfer-current-pick = الاختيار الحالي
 
 transfer-title = النقل من Spotify
 transfer-back-settings = العودة إلى الإعدادات
-transfer-intro = انسخ الأغاني التي أعجبتك أو أي قائمة تشغيل إلى YouTube Music. تعمل العملية في الخلفية، لذا يمكنك مواصلة الاستماع.
-transfer-youtube-sign-in = سجّل الدخول إلى YouTube Music أولاً
-transfer-youtube-account = تُضاف الأغاني إلى حسابك على YouTube Music.
+transfer-intro = انسخ الأغاني التي أعجبتك أو أي قائمة تشغيل إلى Muziz. تعمل العملية في الخلفية، لذا يمكنك مواصلة الاستماع.
+transfer-youtube-sign-in = سجّل الدخول إلى Muziz أولاً
+transfer-youtube-account = تُضاف الأغاني إلى حسابك على Muziz.
 transfer-go-settings = الانتقال إلى الإعدادات
 transfer-pick-up = استئناف «{ $name }» من حيث توقّف
 transfer-discard = تجاهل
@@ -27,7 +27,7 @@ transfer-liked-songs = الأغاني المعجب بها
 # The steps' headings, shown in capitals after their number.
 transfer-step-what = ما الذي تريد نسخه
 transfer-step-where = إلى أين يجب أن تذهب؟
-transfer-step-new-playlist = قائمة تشغيل جديدة على YouTube Music
+transfer-step-new-playlist = قائمة تشغيل جديدة على Muziz
 transfer-spotify-account = حساب Spotify
 transfer-signed-in-plan = تم تسجيل الدخول · يعمل مع الحساب المجاني وPremium
 transfer-signed-in-as = تم تسجيل الدخول باسم { $name }
@@ -41,7 +41,7 @@ transfer-paste-sp-dc = الصق ملف تعريف الارتباط sp_dc
 transfer-sp-dc-instructions = افتح open.spotify.com في متصفحك وافتح أدوات المطوّر (F12، أو ⌥⌘I على جهاز Mac). ومن Application (أو Storage في Firefox) › Cookies، انسخ قيمة sp_dc.
 transfer-sp-dc-hint = قيمة ملف تعريف الارتباط sp_dc
 transfer-dest-liked = الإضافة إلى الموسيقى التي أعجبتك
-transfer-dest-liked-desc = يُسجّل الإعجاب بكل أغنية على YouTube Music، بنفس ترتيب Spotify. وتبقى الأغاني التي أعجبتك مسبقاً كما هي.
+transfer-dest-liked-desc = يُسجّل الإعجاب بكل أغنية على Muziz، بنفس ترتيب Spotify. وتبقى الأغاني التي أعجبتك مسبقاً كما هي.
 transfer-dest-new = إنشاء قائمة تشغيل جديدة
 transfer-private-playlist = قائمة تشغيل خاصة تضم هذه الأغاني.
 transfer-name-hint = نفس الاسم على Spotify
@@ -53,9 +53,9 @@ transfer-copying-name = جارٍ نسخ { $name }
 transfer-review-ready = تم البحث عن جميع الأغاني. راجع المطابقات أدناه، ثم افحص الأغاني التي تحتاج إلى مراجعة.
 transfer-progress-background = واصل الاستماع أو التصفح في أي مكان. ستستمر العملية في العمل، ويعرض الشريط الجانبي مدى تقدّمها.
 transfer-check-count = مراجعة المقاطع ({ $count })
-transfer-rate-limited = يقيّد YouTube Music الطلبات حالياً؛ ستُستكمل العملية بعد لحظات
+transfer-rate-limited = يقيّد Muziz الطلبات حالياً؛ ستُستكمل العملية بعد لحظات
 transfer-read-from-spotify = القراءة من Spotify
-transfer-search-youtube = البحث في YouTube Music
+transfer-search-youtube = البحث في Muziz
 transfer-check-doubtful = مراجعة الأغاني غير المؤكدة
 transfer-create-playlist = إنشاء قائمة تشغيل
 transfer-matched = متطابقة
@@ -76,7 +76,7 @@ transfer-all-songs = جميع الأغاني
 transfer-back-matches = العودة إلى القائمة الكاملة للمطابقات
 transfer-find-yourself = ليست في القائمة؟ ابحث عنها بنفسك
 transfer-searching-versions = جارٍ البحث عن إصدارات أخرى…
-transfer-no-match = لا يوجد على YouTube Music ما يشبه هذه الأغنية.
+transfer-no-match = لا يوجد على Muziz ما يشبه هذه الأغنية.
 transfer-skip-song = تخطي هذه الأغنية
 transfer-skip-tip = تُدرج الأغاني المتخطّاة في النهاية
 transfer-use-selected = استخدام المحدد
@@ -91,7 +91,7 @@ transfer-liked = أعجبتك
 transfer-added = تمت الإضافة
 transfer-already-liked = معجب بها مسبقاً
 transfer-skipped-review = تم تخطيها أثناء المراجعة
-transfer-not-on-youtube = غير متوفرة على YouTube Music
+transfer-not-on-youtube = غير متوفرة على Muziz
 transfer-copy-list = نسخ القائمة
 transfer-list-copied = تم نسخ القائمة
 transfer-stopped = توقّف النقل
@@ -112,7 +112,7 @@ transfer-from-spotify = { $name } من Spotify
 transfer-progress-of = من { $count } · { $state }
 transfer-remaining = يتبقى حوالي { $time }
 transfer-readding = إعادة الإضافة
-transfer-readding-reason = إعادة تسجيل الإعجاب: أسقط YouTube Music هذه الإعجابات
+transfer-readding-reason = إعادة تسجيل الإعجاب: أسقط Muziz هذه الإعجابات
 # Beside the progress while it looks over Liked Music for likes YouTube Music dropped.
 transfer-checking-liked = جارٍ فحص الموسيقى المعجب بها
 # In place of the progress, while likes or unlikes made in the app are still being sent.
@@ -120,7 +120,7 @@ transfer-waiting-for-likes = بانتظار انتهاء تعديلات الإع
 transfer-adding = إضافة
 transfer-local-file = ملف محلي
 transfer-on-spotify-index = على Spotify · { $current } من { $total }
-transfer-pick-youtube-match = اختر المطابقة الصحيحة على YouTube Music
+transfer-pick-youtube-match = اختر المطابقة الصحيحة على Muziz
 transfer-choosing-for = اختيار مطابقة لـ
 transfer-views = المشاهدات: { $count }
 transfer-complete = اكتمل النقل
@@ -144,22 +144,22 @@ transfer-review-kept = تم الإبقاء
 transfer-error-save-sign-in = تعذّر حفظ تسجيل الدخول إلى Spotify: { $error }
 transfer-error-read-library = تعذّرت قراءة مكتبة Spotify: { $error }
 transfer-error-progress-saved = { $error }. تم حفظ تقدّمك؛ حاول مجدداً للمتابعة من حيث توقفت.
-transfer-error-account-changed = توقّف: تغيّر حساب أو قناة YouTube Music
+transfer-error-account-changed = توقّف: تغيّر حساب أو قناة Muziz
 transfer-error-liked-signed-out = سجّل الدخول إلى Spotify لنسخ أغانيك المعجب بها
 transfer-error-not-searched = { $count ->
     [zero] لم يتعذّر البحث عن أي أغنية
-    [one] تعذّر البحث عن أغنية واحدة (لا يوجد اتصال، أو أن YouTube Music يحدّ الطلبات)
-    [two] تعذّر البحث عن أغنيتين (لا يوجد اتصال، أو أن YouTube Music يحدّ الطلبات)
-    [few] تعذّر البحث عن { $count } أغانٍ (لا يوجد اتصال، أو أن YouTube Music يحدّ الطلبات)
-    [many] تعذّر البحث عن { $count } أغنية (لا يوجد اتصال، أو أن YouTube Music يحدّ الطلبات)
-   *[other] تعذّر البحث عن { $count } أغنية (لا يوجد اتصال، أو أن YouTube Music يحدّ الطلبات)
+    [one] تعذّر البحث عن أغنية واحدة (لا يوجد اتصال، أو أن Muziz يحدّ الطلبات)
+    [two] تعذّر البحث عن أغنيتين (لا يوجد اتصال، أو أن Muziz يحدّ الطلبات)
+    [few] تعذّر البحث عن { $count } أغانٍ (لا يوجد اتصال، أو أن Muziz يحدّ الطلبات)
+    [many] تعذّر البحث عن { $count } أغنية (لا يوجد اتصال، أو أن Muziz يحدّ الطلبات)
+   *[other] تعذّر البحث عن { $count } أغنية (لا يوجد اتصال، أو أن Muziz يحدّ الطلبات)
 }
-transfer-error-none-found = لم يتم العثور على أي من الأغاني على YouTube Music
-transfer-error-signed-out = قام YouTube Music بتسجيل خروجك؛ سجّل الدخول مجدداً وحاول مرة أخرى
+transfer-error-none-found = لم يتم العثور على أي من الأغاني على Muziz
+transfer-error-signed-out = قام Muziz بتسجيل خروجك؛ سجّل الدخول مجدداً وحاول مرة أخرى
 transfer-error-create = فشل إنشاء قائمة التشغيل
 transfer-error-add = فشل إضافة الأغاني إلى قائمة التشغيل
 transfer-error-read-liked = فشلت قراءة الموسيقى المعجب بها
-transfer-error-not-answering = فشل الإعجاب بالأغاني: توقّف YouTube Music عن الاستجابة
+transfer-error-not-answering = فشل الإعجاب بالأغاني: توقّف Muziz عن الاستجابة
 transfer-error-like = فشل الإعجاب بالأغاني
 transfer-error-not-spotify-link = هذا ليس رابط open.spotify.com
 transfer-error-not-playlist-link = هذا ليس رابط قائمة تشغيل

@@ -19,6 +19,8 @@ use crate::locale::ENGLISH;
 use crate::jsc::Solver;
 
 pub const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
+const SAFARI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15";
+const WEB_VERSION: &str = "2.20260708.00.00";
 const VERSION: &str = "1.20260707.12.00";
 
 /// `resp` if it succeeded; otherwise its status with the start of what the server said,
@@ -337,7 +339,7 @@ impl Session {
         let referer = format!("https://music.youtube.com/playlist?list={playlist_id}");
         let done = self.resumable(http, "https://music.youtube.com/playlist_image_upload/playlist_custom_thumbnail", &referer, String::new(), jpeg, 60).await?;
         let answer: Value = done.json().await?;
-        answer["encryptedBlobId"].as_str().map(str::to_owned).ok_or_else(|| anyhow::anyhow!("YouTube Music didn't take the picture"))
+        answer["encryptedBlobId"].as_str().map(str::to_owned).ok_or_else(|| anyhow::anyhow!("Muziz didn't take the picture"))
     }
 
     /// A resumable upload, started at `start` and then sent in one go, with the web
@@ -368,7 +370,7 @@ impl Session {
             .headers()
             .get("X-Goog-Upload-URL")
             .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| anyhow::anyhow!("YouTube Music didn't accept the upload"))?
+            .ok_or_else(|| anyhow::anyhow!("Muziz didn't accept the upload"))?
             .to_owned();
         let send = req(&url)?.header("X-Goog-Upload-Command", "upload, finalize").header("X-Goog-Upload-Offset", "0").body(bytes);
         checked(send.timeout(std::time::Duration::from_secs(send_secs)).send().await?).await
@@ -410,6 +412,86 @@ impl Session {
     pub async fn feed(&self, http: &reqwest::Client, solver: &Solver, video_id: &str) -> anyhow::Result<Option<Feed>> {
         let player = solver.player(http).await?;
         feed_of(&self.player(http, video_id, player.sts).await?)
+    }
+
+    /// Fast native Rust Safari HLS stream resolution for signed-in accounts (bypasses
+    /// slow Python `yt-dlp` process spawning & 3.5s sleeps when anonymous `VISIONOS` hits
+    /// YouTube's bot check). Prefers audio-only AAC-LC (`GROUP-ID="234"`), falling back to
+    /// the lowest-bandwidth muxed MPEG-TS variant.
+    pub async fn safari_hls(&self, http: &reqwest::Client, solver: &Solver, video_id: &str) -> anyhow::Result<SafariHls> {
+        let sts = solver.player(http).await.ok().map(|p| p.sts);
+        let mut playback_ctx = json!({ "html5Preference": "HTML5_PREF_WANTS" });
+        if let Some(sts) = sts {
+            playback_ctx["signatureTimestamp"] = json!(sts);
+        }
+        let body = json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": WEB_VERSION,
+                    "userAgent": SAFARI_UA,
+                    "hl": ENGLISH.hl,
+                    "gl": ENGLISH.gl,
+                }
+            },
+            "videoId": video_id,
+            "playbackContext": { "contentPlaybackContext": playback_ctx },
+            "contentCheckOk": true,
+            "racyCheckOk": true,
+        });
+        let resp = self.post(http, "https://www.youtube.com", "player", ("1", WEB_VERSION, SAFARI_UA), body).await?;
+        let status = &resp["playabilityStatus"];
+        if status["status"] != "OK" {
+            return Err(crate::innertube::Refused {
+                status: status["status"].as_str().unwrap_or("UNPLAYABLE").to_owned(),
+                reason: status["reason"].as_str().unwrap_or("no reason given").to_owned(),
+            }
+            .into());
+        }
+        let master_url = resp["streamingData"]["hlsManifestUrl"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("no HLS manifest in signed-in Safari player response"))?;
+        let master_resp = http
+            .get(master_url)
+            .header("User-Agent", SAFARI_UA)
+            .timeout(std::time::Duration::from_secs(6))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(reqwest::Error::without_url)?;
+        let master_base = master_resp.url().clone();
+        let master_text = master_resp.text().await.map_err(reqwest::Error::without_url)?;
+        let (media_url, transport_stream) = pick_safari_hls_playlist(&master_base, &master_text)
+            .ok_or_else(|| anyhow::anyhow!("no playable audio playlist in Safari HLS manifest"))?;
+        let (segments, duration_ms) = if transport_stream {
+            crate::hls::safari_playlist(http, &media_url, SAFARI_UA).await?
+        } else {
+            let media_resp = http
+                .get(&media_url)
+                .header("User-Agent", SAFARI_UA)
+                .timeout(std::time::Duration::from_secs(6))
+                .send()
+                .await
+                .and_then(reqwest::Response::error_for_status)
+                .map_err(reqwest::Error::without_url)?;
+            let media_base = media_resp.url().clone();
+            let media_text = media_resp.text().await.map_err(reqwest::Error::without_url)?;
+            let pl = crate::hls::media_playlist(&media_base, &media_text)?;
+            (pl.segments, (pl.duration * 1000.0).round() as u64)
+        };
+        let loudness_db = crate::innertube::loudness(&resp, &Value::Null);
+        log::info!(
+            "web safari: {video_id} native HLS ({}, {} segments)",
+            if transport_stream { "muxed TS" } else { "audio-only AAC" },
+            segments.len()
+        );
+        Ok(SafariHls {
+            segments,
+            duration_ms,
+            loudness_db,
+            transport_stream,
+            user_agent: SAFARI_UA.to_owned(),
+        })
     }
 
     /// The stream `pick_format` takes for `want`.
@@ -456,6 +538,48 @@ impl Session {
 pub enum Audio {
     YouTube(Stream),
     Feed(Feed),
+}
+
+pub struct SafariHls {
+    pub segments: Vec<(f64, String)>,
+    pub duration_ms: u64,
+    pub loudness_db: Option<f32>,
+    pub transport_stream: bool,
+    pub user_agent: String,
+}
+
+/// Pick the best audio media playlist from a Safari HLS master manifest:
+/// prefers audio-only AAC-LC (`GROUP-ID="234"`), else lowest-bandwidth muxed TS variant.
+fn pick_safari_hls_playlist(base: &Url, master: &str) -> Option<(String, bool)> {
+    let resolve = |uri: &str| base.join(uri).map(String::from).unwrap_or_else(|_| uri.to_owned());
+    let audio_uri = |group: Option<&str>| -> Option<String> {
+        let line = master.lines().find(|l| {
+            l.starts_with("#EXT-X-MEDIA:")
+                && l.contains("TYPE=AUDIO")
+                && l.contains("URI=\"")
+                && group.is_none_or(|g| l.contains(&format!("GROUP-ID=\"{g}\"")))
+        })?;
+        let rest = &line[line.find("URI=\"")? + 5..];
+        let uri = &rest[..rest.find('"')?];
+        (!uri.is_empty()).then(|| resolve(uri))
+    };
+    if let Some(u) = audio_uri(Some("234")).or_else(|| audio_uri(None)) {
+        return Some((u, false));
+    }
+    let mut best: Option<(u64, String)> = None;
+    let mut lines = master.lines().map(str::trim);
+    while let Some(line) = lines.next() {
+        let Some(attrs) = line.strip_prefix("#EXT-X-STREAM-INF:") else { continue };
+        let Some(uri) = lines.find(|l| !l.is_empty() && !l.starts_with('#')) else { break };
+        let bw = attrs
+            .split(',')
+            .find_map(|kv| kv.trim().strip_prefix("BANDWIDTH=")?.parse::<u64>().ok())
+            .unwrap_or(u64::MAX);
+        if best.as_ref().is_none_or(|(b, _)| bw < *b) {
+            best = Some((bw, resolve(uri)));
+        }
+    }
+    best.map(|(_, u)| (u, true))
 }
 
 /// An episode of a podcast YouTube Music took from an RSS feed: the feed's own file
@@ -516,6 +640,21 @@ fn is_opus(format: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn safari_hls_prefers_audio_only_else_smallest_muxed_variant() {
+        let base = reqwest::Url::parse("https://manifest.googlevideo.com/api/manifest/hls_variant/").unwrap();
+        let with_audio = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"234\",NAME=\"Original\",URI=\"https://cdn.example/audio234.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=500000\nhttps://cdn.example/v360.m3u8\n";
+        assert_eq!(
+            super::pick_safari_hls_playlist(&base, with_audio),
+            Some(("https://cdn.example/audio234.m3u8".into(), false))
+        );
+        let muxed_only = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200000\nhttps://cdn.example/v720.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=260000\nhttps://cdn.example/v144.m3u8\n";
+        assert_eq!(
+            super::pick_safari_hls_playlist(&base, muxed_only),
+            Some(("https://cdn.example/v144.m3u8".into(), true))
+        );
+    }
+
     #[test]
     fn a_conflict_reads_as_already_uploaded() {
         assert!(already_uploaded(&status_error(reqwest::StatusCode::CONFLICT, "")));

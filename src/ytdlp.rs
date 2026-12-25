@@ -100,6 +100,8 @@ fn wait_for(available_at: Option<f64>, now: f64) -> anyhow::Result<Duration> {
 /// release of GitHub's `repo` if it's missing or older than `max_age`. When a newer one
 /// can't be fetched, the one there goes on being used, and the next song tries again.
 async fn ensure(http: &reqwest::Client, data_dir: &Path, name: &str, repo: &str, asset: &str, max_age: Duration) -> anyhow::Result<PathBuf> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = LOCK.lock().await;
     let bin = data_dir.join(name);
     let fresh = std::fs::metadata(&bin)
         .and_then(|m| m.modified())

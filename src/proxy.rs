@@ -576,7 +576,7 @@ pub async fn test(s: &Setting) -> anyhow::Result<Duration> {
     // Reaching YouTube isn't enough: where the proxy comes out, YouTube Music must be offered.
     if !crate::ytmapi::offered_through(&http).await {
         let tor = s.resolve().is_some_and(|p| p.scheme().starts_with("socks") && p.username().is_empty());
-        anyhow::ensure!(tor, "it connects, but YouTube Music isn't available where this proxy comes out. Try a server in another country.");
+        anyhow::ensure!(tor, "it connects, but Muziz isn't available where this proxy comes out. Try a server in another country.");
         log::info!("proxy test: this exit isn't offered YouTube Music; the app switches exits by itself");
     }
     Ok(took)

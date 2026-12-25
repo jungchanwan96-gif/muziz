@@ -4,9 +4,9 @@ transfer-current-pick = Текущий вариант
 
 transfer-title = Перенос из Spotify
 transfer-back-settings = Назад в настройки
-transfer-intro = Перенесите понравившиеся треки или любой плейлист в YouTube Music. Перенос идёт в фоне, музыку можно слушать дальше.
-transfer-youtube-sign-in = Сначала войдите в YouTube Music
-transfer-youtube-account = Треки будут добавлены в ваш аккаунт YouTube Music.
+transfer-intro = Перенесите понравившиеся треки или любой плейлист в Muziz. Перенос идёт в фоне, музыку можно слушать дальше.
+transfer-youtube-sign-in = Сначала войдите в Muziz
+transfer-youtube-account = Треки будут добавлены в ваш аккаунт Muziz.
 transfer-go-settings = Открыть настройки
 transfer-pick-up = Продолжить перенос «{ $name }»
 transfer-discard = Отбросить
@@ -27,7 +27,7 @@ transfer-liked-songs = Понравившиеся треки
 # The steps' headings, shown in capitals after their number.
 transfer-step-what = Что копировать
 transfer-step-where = Куда их сохранить?
-transfer-step-new-playlist = Новый плейлист YouTube Music
+transfer-step-new-playlist = Новый плейлист Muziz
 transfer-spotify-account = Аккаунт Spotify
 transfer-signed-in-plan = Вход выполнен · работает с Free и Premium
 transfer-signed-in-as = Вы вошли как { $name }
@@ -37,7 +37,7 @@ transfer-checking-sign-in = Проверка входа…
 transfer-private-sign-in = Вход нужен для понравившихся треков и приватных плейлистов. Публичные доступны без входа.
 transfer-sign-in-spotify = Войти в Spotify
 transfer-dest-liked = Добавить в понравившиеся
-transfer-dest-liked-desc = Ставит лайки в YouTube Music в порядке Spotify. Уже поставленные лайки сохраняются.
+transfer-dest-liked-desc = Ставит лайки в Muziz в порядке Spotify. Уже поставленные лайки сохраняются.
 transfer-dest-new = Создать плейлист
 transfer-private-playlist = Приватный плейлист с этими треками.
 transfer-name-hint = Как в Spotify
@@ -49,9 +49,9 @@ transfer-copying-name = Копирование «{ $name }»
 transfer-review-ready = Поиск всех треков завершён. Посмотрите результаты и проверьте спорные совпадения.
 transfer-progress-background = Продолжайте слушать или переходите на другие страницы. Прогресс переноса виден на боковой панели.
 transfer-check-count = Проверить треки ({ $count })
-transfer-rate-limited = YouTube Music ограничивает запросы. Перенос скоро продолжится.
+transfer-rate-limited = Muziz ограничивает запросы. Перенос скоро продолжится.
 transfer-read-from-spotify = Получение данных из Spotify
-transfer-search-youtube = Поиск в YouTube Music
+transfer-search-youtube = Поиск в Muziz
 transfer-check-doubtful = Проверка спорных совпадений
 transfer-create-playlist = Создать плейлист
 transfer-matched = Найдены
@@ -72,7 +72,7 @@ transfer-all-songs = Все треки
 transfer-back-matches = Назад ко всем совпадениям
 transfer-find-yourself = Нет в списке? Найдите вручную
 transfer-searching-versions = Поиск других версий…
-transfer-no-match = В YouTube Music не нашлось похожего трека.
+transfer-no-match = В Muziz не нашлось похожего трека.
 transfer-skip-song = Пропустить трек
 transfer-skip-tip = Пропущенные треки будут в конце списка
 transfer-use-selected = Использовать выбранное
@@ -87,7 +87,7 @@ transfer-liked = Понравились
 transfer-added = Добавлено
 transfer-already-liked = Уже понравились
 transfer-skipped-review = Пропущено при проверке
-transfer-not-on-youtube = Нет в YouTube Music
+transfer-not-on-youtube = Нет в Muziz
 transfer-copy-list = Скопировать список
 transfer-list-copied = Список скопирован
 transfer-stopped = Перенос остановлен
@@ -108,7 +108,7 @@ transfer-from-spotify = { $name } из Spotify
 transfer-progress-of = из { $count } · { $state }
 transfer-remaining = осталось около { $time }
 transfer-readding = Повторное добавление
-transfer-readding-reason = Повторное добавление: YouTube Music не сохранил лайки
+transfer-readding-reason = Повторное добавление: Muziz не сохранил лайки
 # Beside the progress while it looks over Liked Music for likes YouTube Music dropped.
 transfer-checking-liked = проверка понравившейся музыки
 # In place of the progress, while likes or unlikes made in the app are still being sent.
@@ -116,7 +116,7 @@ transfer-waiting-for-likes = ожидание завершения измене�
 transfer-adding = Добавление
 transfer-local-file = локальный файл
 transfer-on-spotify-index = В Spotify · { $current } из { $total }
-transfer-pick-youtube-match = Выберите правильный трек в YouTube Music
+transfer-pick-youtube-match = Выберите правильный трек в Muziz
 transfer-choosing-for = Подбор совпадения для
 transfer-views = Просмотры: { $count }
 transfer-complete = Перенос завершён
@@ -140,20 +140,20 @@ transfer-review-kept = Оставлен
 transfer-error-save-sign-in = Не удалось сохранить вход в Spotify: { $error }
 transfer-error-read-library = Не удалось прочитать библиотеку Spotify: { $error }
 transfer-error-progress-saved = { $error }. Прогресс сохранён; попробуйте снова, чтобы продолжить с места остановки.
-transfer-error-account-changed = Остановлено: изменился аккаунт или канал YouTube Music
+transfer-error-account-changed = Остановлено: изменился аккаунт или канал Muziz
 transfer-error-liked-signed-out = Войдите в Spotify, чтобы скопировать понравившиеся треки
 transfer-error-not-searched = { $count ->
-    [one] Не удалось найти { $count } трек (нет соединения или YouTube Music ограничивает запросы)
-    [few] Не удалось найти { $count } трека (нет соединения или YouTube Music ограничивает запросы)
-    [many] Не удалось найти { $count } треков (нет соединения или YouTube Music ограничивает запросы)
-   *[other] Не удалось найти { $count } трека (нет соединения или YouTube Music ограничивает запросы)
+    [one] Не удалось найти { $count } трек (нет соединения или Muziz ограничивает запросы)
+    [few] Не удалось найти { $count } трека (нет соединения или Muziz ограничивает запросы)
+    [many] Не удалось найти { $count } треков (нет соединения или Muziz ограничивает запросы)
+   *[other] Не удалось найти { $count } трека (нет соединения или Muziz ограничивает запросы)
 }
-transfer-error-none-found = Ни один из треков не найден в YouTube Music
-transfer-error-signed-out = YouTube Music завершил ваш сеанс; войдите снова и повторите попытку
+transfer-error-none-found = Ни один из треков не найден в Muziz
+transfer-error-signed-out = Muziz завершил ваш сеанс; войдите снова и повторите попытку
 transfer-error-create = Не удалось создать плейлист
 transfer-error-add = Не удалось добавить треки в плейлист
 transfer-error-read-liked = Не удалось прочитать понравившуюся музыку
-transfer-error-not-answering = Не удалось поставить лайки: YouTube Music перестал отвечать
+transfer-error-not-answering = Не удалось поставить лайки: Muziz перестал отвечать
 transfer-error-like = Не удалось поставить лайки трекам
 transfer-error-not-spotify-link = Это не ссылка open.spotify.com
 transfer-error-not-playlist-link = Это не ссылка на плейлист

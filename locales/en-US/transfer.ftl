@@ -4,9 +4,9 @@ transfer-current-pick = Current pick
 
 transfer-title = Transfer from Spotify
 transfer-back-settings = Back to Settings
-transfer-intro = Copy your Liked Songs or any playlist into YouTube Music. It runs in the background, so you can keep listening.
-transfer-youtube-sign-in = Sign in to YouTube Music first
-transfer-youtube-account = The songs go into your YouTube Music account.
+transfer-intro = Copy your Liked Songs or any playlist into Muziz. It runs in the background, so you can keep listening.
+transfer-youtube-sign-in = Sign in to Muziz first
+transfer-youtube-account = The songs go into your Muziz account.
 transfer-go-settings = Go to Settings
 transfer-pick-up = Pick up “{ $name }” where it stopped
 transfer-discard = Discard
@@ -22,7 +22,7 @@ transfer-estimate = Search time for { $count } tracks: about { $time }. You can 
 transfer-listen-while-running = You can keep listening while it runs.
 transfer-pick-playlist = Select playlists to copy, or paste a Spotify playlist link.
 transfer-start-batch = Start { $count } transfers
-transfer-batch-destination = Each playlist gets a separate private playlist. Spotify Liked Songs goes to YouTube Music Liked Music.
+transfer-batch-destination = Each playlist gets a separate private playlist. Spotify Liked Songs goes to Muziz Liked Music.
 transfer-batch-sequence = Transfers run one at a time and pause when a match needs review.
 transfer-batch-pending = { $count ->
     [one] 1 transfer queued
@@ -34,7 +34,7 @@ transfer-liked-songs = Liked Songs
 # The steps' headings, shown in capitals after their number.
 transfer-step-what = What to copy
 transfer-step-where = Where should they go?
-transfer-step-new-playlist = New YouTube Music playlist
+transfer-step-new-playlist = New Muziz playlist
 transfer-spotify-account = Spotify account
 transfer-signed-in-plan = Signed in · works with Free and Premium
 transfer-signed-in-as = Signed in as { $name }
@@ -48,7 +48,7 @@ transfer-paste-sp-dc = Paste sp_dc cookie
 transfer-sp-dc-instructions = Open open.spotify.com in your browser and open the developer tools (F12, or ⌥⌘I on a Mac). Under Application (Storage in Firefox) › Cookies, copy the sp_dc value.
 transfer-sp-dc-hint = sp_dc cookie value
 transfer-dest-liked = Add to your Liked Music
-transfer-dest-liked-desc = Likes each song on YouTube Music, in Spotify's order. Songs you already like stay as they are.
+transfer-dest-liked-desc = Likes each song on Muziz, in Spotify's order. Songs you already like stay as they are.
 transfer-dest-new = Make a new playlist
 transfer-private-playlist = A private playlist with these songs.
 transfer-name-hint = Same as on Spotify
@@ -60,9 +60,9 @@ transfer-copying-name = Copying { $name }
 transfer-review-ready = Every song's been searched. Look over the matches below, then check the ones that need a look.
 transfer-progress-background = Keep listening or browse anywhere. This keeps running, and the sidebar shows its progress.
 transfer-check-count = Check tracks ({ $count })
-transfer-rate-limited = YouTube Music is limiting requests; carrying on in a moment
+transfer-rate-limited = Muziz is limiting requests; carrying on in a moment
 transfer-read-from-spotify = Read from Spotify
-transfer-search-youtube = Search YouTube Music
+transfer-search-youtube = Search Muziz
 transfer-check-doubtful = Check doubtful songs
 transfer-create-playlist = Create playlist
 transfer-matched = Matched
@@ -83,7 +83,7 @@ transfer-all-songs = All songs
 transfer-back-matches = Back to the full list of matches
 transfer-find-yourself = Not in the list? Find it yourself
 transfer-searching-versions = Finding other versions…
-transfer-no-match = Nothing on YouTube Music looks like this song.
+transfer-no-match = Nothing on Muziz looks like this song.
 transfer-skip-song = Skip this song
 transfer-skip-tip = Skipped songs are listed at the end
 transfer-use-selected = Use selected
@@ -99,7 +99,7 @@ transfer-liked = Liked
 transfer-added = Added
 transfer-already-liked = Already liked
 transfer-skipped-review = Skipped in review
-transfer-not-on-youtube = Not on YouTube Music
+transfer-not-on-youtube = Not on Muziz
 transfer-copy-list = Copy list
 transfer-list-copied = Copied the list
 transfer-stopped = Transfer stopped
@@ -120,7 +120,7 @@ transfer-from-spotify = { $name } from Spotify
 transfer-progress-of = of { $count } · { $state }
 transfer-remaining = about { $time } left
 transfer-readding = Re-adding
-transfer-readding-reason = Liking again: YouTube Music dropped these likes
+transfer-readding-reason = Liking again: Muziz dropped these likes
 # Beside the progress while it looks over Liked Music for likes YouTube Music dropped.
 transfer-checking-liked = checking Liked Music
 # In place of the progress, while likes or unlikes made in the app are still being sent.
@@ -128,7 +128,7 @@ transfer-waiting-for-likes = waiting for the likes being changed in the app to f
 transfer-adding = Adding
 transfer-local-file = local file
 transfer-on-spotify-index = On Spotify · { $current } of { $total }
-transfer-pick-youtube-match = Pick the right one on YouTube Music
+transfer-pick-youtube-match = Pick the right one on Muziz
 transfer-choosing-for = Choosing a match for
 transfer-views = Views: { $count }
 transfer-complete = Transfer complete
@@ -153,18 +153,18 @@ transfer-review-kept = Kept
 transfer-error-save-sign-in = Couldn't save the Spotify sign-in: { $error }
 transfer-error-read-library = Couldn't read your Spotify library: { $error }
 transfer-error-progress-saved = { $error }. Your progress is saved; try again to pick up where it stopped.
-transfer-error-account-changed = Stopped: the YouTube Music account or channel changed
+transfer-error-account-changed = Stopped: the Muziz account or channel changed
 transfer-error-liked-signed-out = Sign in to Spotify to copy your Liked Songs
 transfer-error-not-searched = { $count ->
-    [one] { $count } song couldn't be searched (no connection, or YouTube Music is limiting requests)
-   *[other] { $count } songs couldn't be searched (no connection, or YouTube Music is limiting requests)
+    [one] { $count } song couldn't be searched (no connection, or Muziz is limiting requests)
+   *[other] { $count } songs couldn't be searched (no connection, or Muziz is limiting requests)
 }
-transfer-error-none-found = None of the songs were found on YouTube Music
-transfer-error-signed-out = YouTube Music signed you out; sign in again and try again
+transfer-error-none-found = None of the songs were found on Muziz
+transfer-error-signed-out = Muziz signed you out; sign in again and try again
 transfer-error-create = Creating the playlist failed
 transfer-error-add = Adding songs to the playlist failed
 transfer-error-read-liked = Reading your Liked Music failed
-transfer-error-not-answering = Liking songs failed: YouTube Music stopped answering
+transfer-error-not-answering = Liking songs failed: Muziz stopped answering
 transfer-error-like = Liking songs failed
 transfer-error-not-spotify-link = That isn't an open.spotify.com link
 transfer-error-not-playlist-link = That isn't a playlist link
@@ -184,7 +184,7 @@ sync-open-playlist = Open the playlist
 sync-stop = Stop syncing
 sync-review = Review
 sync-use-sign-in = Use this sign-in
-sync-other-sign-in = Made with another YouTube Music sign-in
+sync-other-sign-in = Made with another Muziz sign-in
 sync-checking = Checking Spotify…
 sync-up-to-date = Up to date
 sync-never-checked = not checked yet
@@ -207,10 +207,10 @@ sync-to-review = { $count ->
    *[other] { $count } new songs need a look
 }
 sync-nothing-to-review = No songs are waiting for a review
-sync-error-other-account = This playlist was synced with another YouTube Music sign-in
+sync-error-other-account = This playlist was synced with another Muziz sign-in
 sync-paused-sign-in = Paused · sign in to Spotify again
 sync-unreadable = Can't be read: the Spotify playlist was deleted or made private
-sync-playlist-gone = The YouTube Music playlist was deleted
+sync-playlist-gone = The Muziz playlist was deleted
 sync-needs-you = Needs a look
 sync-notice = { $count ->
     [one] Added 1 song to { $name }
@@ -231,5 +231,5 @@ sync-notice-removed = { $count ->
    *[other] Removed { $count } songs from { $name }
 }
 sync-error-empty = Spotify returned an empty playlist, so nothing was removed
-sync-error-remove = Couldn't remove songs from the YouTube Music playlist
+sync-error-remove = Couldn't remove songs from the Muziz playlist
 sync-tag = Synced from Spotify

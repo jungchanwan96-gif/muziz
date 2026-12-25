@@ -1,6 +1,6 @@
 ### App interface.
 
-status-upload-complete = اكتمل الرفع ({ $count }). قد يستغرق YouTube Music دقيقة لمعالجة المقاطع الصوتية.
+status-upload-complete = اكتمل الرفع ({ $count }). قد يستغرق Muziz دقيقة لمعالجة المقاطع الصوتية.
 status-upload-failed = فشل الرفع: { $details }
 status-upload-partial = تم الرفع: { $count }. فشل: { $details }
 status-upload-duplicate = { $name } (موجود بالفعل في ملفاتك المرفوعة)
@@ -14,15 +14,15 @@ status-playlist-updated = تم تحديث قائمة التشغيل
 status-picture-unreadable = تعذّرت قراءة تلك الصورة. جرّب JPEG أو PNG أو WebP.
 status-playlist-sorted = تم فرز قائمة التشغيل
 status-playlist-sort-failed = تعذّر فرز قائمة التشغيل
-status-playlist-move-failed = لم يقبل YouTube Music هذا النقل
+status-playlist-move-failed = لم يقبل Muziz هذا النقل
 status-library-saved = تم الحفظ في المكتبة
 status-library-removed = تمت الإزالة من المكتبة
 status-unsubscribed = تم إلغاء الاشتراك
 status-subscribe-failed = تعذّر الاشتراك
 status-unsubscribe-failed = تعذّر إلغاء الاشتراك
 status-like-success = الإعجابات المضافة: { $count }
-status-like-refused = لم يقبل YouTube Music هذا التغيير. حاول مرة أخرى بعد قليل.
-status-refused-count = رفض YouTube Music: { $count }
+status-like-refused = لم يقبل Muziz هذا التغيير. حاول مرة أخرى بعد قليل.
+status-refused-count = رفض Muziz: { $count }
 status-removed-liked = تمت الإزالة من الأغاني التي أعجبتك
 status-download-batch = جارٍ تنزيل المقاطع الصوتية: { $count }
 status-download-collection = جارٍ التنزيل من «{ $title }»: { $count }
@@ -32,7 +32,7 @@ status-download-name-already = «{ $title }» منزّل مسبقاً
 status-download-done = تم تنزيل{ $name }: { $songs }
 status-download-already-count = { $count } موجودة مسبقاً
 status-download-fail-count = تعذّر تنزيل { $count } ({ $details })
-status-play-premium = يتطلب «{ $title }» اشتراك YouTube Music Premium
+status-play-premium = يتطلب «{ $title }» اشتراك Muziz Premium
 status-play-sign-in = سجّل الدخول لتشغيل «{ $title }»
 status-age-restricted = المحتوى مقيّد بفئة عمرية
 status-songs = { $count ->

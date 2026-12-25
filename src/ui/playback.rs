@@ -643,6 +643,16 @@ impl App {
         self.choose_video(video);
         if video {
             self.prefetch_upcoming_music_video();
+            // When opening the Video tab on a restored paused session after cold launch,
+            // pre-warm the audio stream in the background so pressing Play starts instantly
+            // (and resolves any stalled CDN host before Play is even clicked).
+            if self.resume_at.is_some()
+                && let Some(t) = self.current().cloned()
+            {
+                let song_of = if self.playing_as().is_some() { None } else { self.song_of_current(&t) };
+                let id = self.playing_as().map_or(t.id.clone(), |p| p.id.clone());
+                self.backend.request(Req::Prefetch { video_id: id, song_of });
+            }
         }
     }
 
@@ -878,7 +888,13 @@ impl App {
         if do_handoff && self.crossfade {
             self.mascot.on_crossfade_transition();
         }
-        self.audio.send(if do_handoff { AudioCmd::Handoff } else { AudioCmd::Stop });
+        self.audio.send(if do_handoff {
+            AudioCmd::Handoff
+        } else if from.is_zero() {
+            AudioCmd::Stop
+        } else {
+            AudioCmd::StopAt(from)
+        });
         self.audio.send(AudioCmd::Warm);
         self.buffering = true;
         self.seek_drag = None;
@@ -1399,10 +1415,12 @@ impl App {
 
     /// Fetch whatever plays after the current track so skipping is instant.
     pub(super) fn prefetch_next(&mut self) {
-        if let Some(t) = self.queue.upcoming()
-            && self.staged.as_ref().is_none_or(|s| s.track.id != t.id)
-        {
-            self.backend.request(Req::Prefetch { video_id: t.id.clone(), song_of: self.song_of(t) });
+        if let Some(t) = self.queue.upcoming().cloned() {
+            if self.staged.as_ref().is_none_or(|s| s.track.id != t.id) {
+                self.backend.request(Req::Prefetch { video_id: t.id.clone(), song_of: self.song_of(&t) });
+            }
+            // Warm upcoming track's lyrics in the background so Next / auto-advance shows lyrics in 0 ms.
+            self.backend.request(Req::PrefetchLyrics(t));
         }
         self.prefetch_upcoming_music_video();
     }

@@ -1,6 +1,6 @@
 ### App interface.
 
-status-upload-complete = Upload klaar ({ $count }). YouTube Music kan een minuut nodig hebben om de nummers te verwerken.
+status-upload-complete = Upload klaar ({ $count }). Muziz kan een minuut nodig hebben om de nummers te verwerken.
 status-upload-failed = Upload mislukt: { $details }
 status-upload-partial = Geüpload: { $count }. Mislukt: { $details }
 status-upload-duplicate = { $name } (al in je uploads)
@@ -14,15 +14,15 @@ status-playlist-updated = Afspeellijst bijgewerkt
 status-picture-unreadable = Kan die afbeelding niet lezen. Probeer een JPEG, PNG of WebP.
 status-playlist-sorted = Afspeellijst gesorteerd
 status-playlist-sort-failed = Afspeellijst sorteren mislukt
-status-playlist-move-failed = YouTube Music heeft de verplaatsing niet opgeslagen
+status-playlist-move-failed = Muziz heeft de verplaatsing niet opgeslagen
 status-library-saved = Opgeslagen in bibliotheek
 status-library-removed = Uit bibliotheek verwijderd
 status-unsubscribed = Abonnement opgezegd
 status-subscribe-failed = Abonneren is mislukt
 status-unsubscribe-failed = Abonnement opzeggen is mislukt
 status-like-success = Likes toegevoegd: { $count }
-status-like-refused = YouTube Music heeft de wijziging geweigerd. Probeer het later opnieuw.
-status-refused-count = Geweigerd door YouTube Music: { $count }
+status-like-refused = Muziz heeft de wijziging geweigerd. Probeer het later opnieuw.
+status-refused-count = Geweigerd door Muziz: { $count }
 status-removed-liked = Uit gelikete nummers verwijderd
 status-download-batch = Nummers downloaden: { $count }
 status-download-collection = Downloaden uit ‘{ $title }’: { $count }
@@ -32,7 +32,7 @@ status-download-name-already = ‘{ $title }’ is al gedownload
 status-download-done = Gedownload{ $name }: { $songs }
 status-download-already-count = { $count } al aanwezig
 status-download-fail-count = { $count } konden niet worden gedownload ({ $details })
-status-play-premium = ‘{ $title }’ vereist YouTube Music Premium
+status-play-premium = ‘{ $title }’ vereist Muziz Premium
 status-play-sign-in = Log in om ‘{ $title }’ af te spelen
 status-age-restricted = heeft een leeftijdsbeperking
 status-songs = { $count ->

@@ -1784,7 +1784,8 @@ fn top_result(ui: &mut Ui, c: &Card, liked: bool, pick: bool, acts: &mut Vec<Act
             widgets::paint_interactive_poster(&pui, img, &c.thumbs, poster_r, false, 1.0, &top_pose, true);
         }
         let x = rect.left() + pad;
-        widgets::text_at(ui, pos2(x, img.bottom() + 16.0), &c.title, theme::bold(26.0), theme::text(), rect.width() - pad * 2.0);
+        let top_title = widgets::rebrand_text(&c.title);
+        widgets::text_at(ui, pos2(x, img.bottom() + 16.0), &top_title, theme::bold(26.0), theme::text(), rect.width() - pad * 2.0);
         widgets::linked_text(ui, pos2(x, img.bottom() + 52.0), &c.subtitle, &c.links, theme::regular(14.0), theme::text_dim(), rect.width() - pad * 2.0, acts);
         // Hover-only play button centered on the poster itself.
         let active = widgets::active_state(ui, &c.target);
@@ -1943,7 +1944,8 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                         ui.label(RichText::new(kind.to_uppercase()).font(theme::semibold(12.0)).color(theme::text_dim()));
                     }
                 }
-                ui.label(RichText::new(&c.title).font(theme::weighted(look.app.header_title_weight, look.app.header_title_px)).color(theme::text()));
+                let hdr_title = widgets::rebrand_text(&c.title);
+                ui.label(RichText::new(hdr_title.as_ref()).font(theme::weighted(look.app.header_title_weight, look.app.header_title_px)).color(theme::text()));
                 ui.add_space(2.0);
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
                 widgets::linked_text(ui, r.min, &c.byline(), &c.artists, theme::regular(15.0), theme::text_dim(), r.width(), acts);
@@ -1955,12 +1957,12 @@ fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                 }
                 if let Some(d) = c.description.as_deref().filter(|d| !d.trim().is_empty()) {
                     ui.add_space(6.0);
-                    let trimmed = d.trim();
-                    let g = widgets::galley_wrapped(ui, trimmed, theme::regular(13.5), theme::text_dim(), ui.available_width(), 2);
+                    let trimmed = widgets::rebrand_text(d.trim());
+                    let g = widgets::galley_wrapped(ui, &trimmed, theme::regular(13.5), theme::text_dim(), ui.available_width(), 2);
                     ui.label(g.clone());
                     // The rest opens in a dialog: the header stays the same height.
-                    if widgets::is_elided(&g, trimmed) && more_link(ui, crate::tr!("player-more")) {
-                        acts.push(Action::Description(c.title.clone(), trimmed.to_owned()));
+                    if widgets::is_elided(&g, &trimmed) && more_link(ui, crate::tr!("player-more")) {
+                        acts.push(Action::Description(hdr_title.into_owned(), trimmed.into_owned()));
                     }
                 }
             });
@@ -2516,14 +2518,14 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
             if app.opened(id).is_none() {
                 if is_liked_tab && !syncing_liked {
                     ui.horizontal(|ui| {
-                        if pill(ui, "Đồng bộ YouTube Music", Some(icon::REPEAT), false).clicked() {
+                        if pill(ui, "Đồng bộ Muziz", Some(icon::REPEAT), false).clicked() {
                             if app.logged_in {
                                 app.settle();
                                 app.ratings.refresh();
                                 app.request_liked(true);
-                                app.toast("Đang đồng bộ Bài hát đã thích từ YouTube Music...");
+                                app.toast("Đang đồng bộ Bài hát đã thích từ Muziz...");
                             } else {
-                                app.toast("Hãy đăng nhập YouTube Music trong Cài đặt để đồng bộ");
+                                app.toast("Hãy đăng nhập Muziz trong Cài đặt để đồng bộ");
                             }
                         }
                     });
@@ -2553,7 +2555,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                             select_pill(ui, &mut app.selection, &app.page);
                         }
                         if is_liked_tab {
-                            let label = if syncing_liked { "Đang đồng bộ..." } else { "Đồng bộ YouTube Music" };
+                            let label = if syncing_liked { "Đang đồng bộ..." } else { "Đồng bộ Muziz" };
                             if pill(ui, label, Some(icon::REPEAT), false).clicked() && !syncing_liked {
                                 sync_ytm = true;
                             }
@@ -2580,15 +2582,15 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                     frame.show(ui, |ui| {
                         ui.set_max_width(ui.available_width().min(680.0));
                         ui.label(
-                            RichText::new("Đồng bộ bài hát đã thích từ YouTube Music")
+                            RichText::new("Đồng bộ bài hát đã thích từ Muziz")
                                 .font(theme::semibold(13.5))
                                 .color(theme::text()),
                         );
                         ui.add_space(4.0);
                         let desc = if server_liked_empty {
-                            "YouTube Music hiện chưa trả về các bài/MV bạn từng thích trên YouTube (có thể mục \"Hiển thị nhạc bạn đã thích trên YouTube\" trong Cài đặt YouTube Music đang tắt). Nếu bạn vừa bấm thích bài hát mới trên YouTube Music, hãy bấm Đồng bộ ngay."
+                            "Tài khoản hiện chưa trả về các bài/MV bạn từng thích trên YouTube (có thể mục \"Hiển thị nhạc bạn đã thích trên YouTube\" trong Cài đặt tài khoản đang tắt). Nếu bạn vừa bấm thích bài hát mới, hãy bấm Đồng bộ ngay."
                         } else {
-                            "Nếu bạn vừa bấm thích bài hát mới trên YouTube hoặc YouTube Music nhưng chưa thấy xuất hiện tại đây, hãy bấm Đồng bộ ngay để cập nhật lại danh sách."
+                            "Nếu bạn vừa bấm thích bài hát mới nhưng chưa thấy xuất hiện tại đây, hãy bấm Đồng bộ ngay để cập nhật lại danh sách."
                         };
                         ui.label(
                             RichText::new(desc)
@@ -2601,7 +2603,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                             if pill(ui, sync_label, Some(icon::REPEAT), true).clicked() && !syncing_liked {
                                 sync_ytm = true;
                             }
-                            if pill(ui, "Mở Cài đặt YouTube Music", Some(icon::LINK), false).clicked() {
+                            if pill(ui, "Mở Cài đặt Muziz", Some(icon::LINK), false).clicked() {
                                 open_ytm = true;
                             }
                         });
@@ -2616,9 +2618,9 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
                     app.settle();
                     app.ratings.refresh();
                     app.request_liked(true);
-                    app.toast("Đang đồng bộ Bài hát đã thích từ YouTube Music...");
+                    app.toast("Đang đồng bộ Bài hát đã thích từ Muziz...");
                 } else {
-                    app.toast("Hãy đăng nhập YouTube Music trong Cài đặt để đồng bộ");
+                    app.toast("Hãy đăng nhập Muziz trong Cài đặt để đồng bộ");
                 }
             }
             if more {
@@ -3311,7 +3313,7 @@ fn settings_account_card(app: &mut App, ui: &mut Ui) {
     let light = theme::light();
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::click());
     let name = if app.logged_in {
-        app.account_name.clone().unwrap_or_else(|| "YouTube Music".to_owned())
+        app.account_name.clone().unwrap_or_else(|| "Muziz".to_owned())
     } else {
         tr!("settings-not-signed-in").to_owned()
     };
@@ -3408,7 +3410,7 @@ fn settings_hero(app: &App, ui: &mut Ui, tab: SettingsTab) {
     let tx = av_r.right() + 16.0;
     let room = (row.right() - tx).max(80.0);
     let name = if app.logged_in {
-        app.account_name.clone().unwrap_or_else(|| "YouTube Music".to_owned())
+        app.account_name.clone().unwrap_or_else(|| "Muziz".to_owned())
     } else {
         tr!("settings-not-signed-in").to_owned()
     };
@@ -3418,8 +3420,8 @@ fn settings_hero(app: &App, ui: &mut Ui, tab: SettingsTab) {
         .and_then(|c| c.list.iter().find(|l| l.page_id == c.current).and_then(|l| l.handle.as_deref()));
     let sub = if app.logged_in {
         match handle {
-            Some(h) => format!("{h} · YouTube Music"),
-            None => "YouTube Music".to_owned(),
+            Some(h) => format!("{h} · Muziz"),
+            None => "Muziz".to_owned(),
         }
     } else {
         tr!("settings-not-signed-in-desc").to_owned()

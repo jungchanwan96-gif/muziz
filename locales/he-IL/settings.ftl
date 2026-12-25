@@ -103,11 +103,11 @@ settings-ratings-list-icons-desc = מציג דירוגים לצד משך השי�
 settings-ratings-dim-disliked = עמעום שירים עם דיסלייק
 settings-ratings-dim-disliked-desc = מציג שירים עם דיסלייק בצבעים עמומים ברשימות שירים.
 settings-ratings-skip-disliked = דיסלייק מדלג לרצועה הבאה
-settings-ratings-skip-disliked-desc = ממשיך לשיר הבא אחרי ש-YouTube Music מאשר את הדיסלייק. אורחים בהאזנה משותפת עוקבים אחרי ההשמעה של המארח.
+settings-ratings-skip-disliked-desc = ממשיך לשיר הבא אחרי ש-Muziz מאשר את הדיסלייק. אורחים בהאזנה משותפת עוקבים אחרי ההשמעה של המארח.
 settings-ratings-dislike-notices = התראות דיסלייק
 settings-ratings-dislike-notices-desc = מציג הודעה כשדיסלייק נשמר או מוסר.
 settings-ratings-unlike-notices = התראות הסרת לייק
-settings-ratings-unlike-notices-desc = מציג כפתור ביטול לפני שליחת ההסרה אל YouTube Music.
+settings-ratings-unlike-notices-desc = מציג כפתור ביטול לפני שליחת ההסרה אל Muziz.
 settings-ratings-safe-likes = הגנה על שירים שאהבתי
 settings-ratings-safe-likes-desc = יש להחזיק את כפתור הלייק כדי להסיר לייק.
 settings-ratings-hold-to-remove = החזקה להסרת לייק
@@ -134,7 +134,7 @@ settings-windows-default = ברירת המחדל של Windows
 settings-system-default = ברירת המחדל של המערכת
 settings-not-connected = { $name } (לא מחובר)
 settings-normalization-off-desc = שירים מתנגנים בעוצמה שבה נוצרו. רגיל מביא את כולם לאותה רמה, ושקט לאותה רמה נמוכה יותר.
-settings-normalization-normal-desc = שירים מתנגנים באותה רמה: חזקים מונמכים, כמו ב-YouTube Music, ושקטים מוגברים עד 6 dB.
+settings-normalization-normal-desc = שירים מתנגנים באותה רמה: חזקים מונמכים, כמו ב-Muziz, ושקטים מוגברים עד 6 dB.
 settings-normalization-quiet-desc = שירים מתנגנים באותה רמה נמוכה יותר: חזקים מונמכים עוד יותר, כך ששקטים כמעט לא צריכים הגברה.
 # After the level's description, while a song plays: what normalization does to it. { $db } is a number of decibels, such as 3.2.
 settings-normalization-song-no-figure = השיר הזה: אין נתון עוצמה מ-YouTube, ולכן מתנגן כמו שהוא.
@@ -182,7 +182,7 @@ settings-playback-speed-jam-note = חוזר לרגיל בזמן האזנה מש�
 
 settings-music-videos = קליפים
 settings-songs-not-videos = הפעלת שירים, לא קליפים
-settings-songs-not-videos-desc = קליפ רשמי מתנגן כשיר שלו, הקלטת האלבום, כש-YouTube Music מכיל אותה: בלי פתיחים, סקיצות או עריכות שקיימות רק בסרטון. הרשימות עדיין מציגות את מה שיש בהן.
+settings-songs-not-videos-desc = קליפ רשמי מתנגן כשיר שלו, הקלטת האלבום, כש-Muziz מכיל אותה: בלי פתיחים, סקיצות או עריכות שקיימות רק בסרטון. הרשימות עדיין מציגות את מה שיש בהן.
 settings-show-music-videos = הצגת קליפים
 settings-show-music-videos-desc = קליפים מתנגנים כווידאו נע, עם השמע שלהם וללא מילים. כשהאפשרות כבויה והשירים מתנגנים במקומם, לשירים אין מתג שיר וסרטון במסך מתנגן עכשיו; לקליפים המתג נשאר.
 settings-video-quality = איכות וידאו
@@ -381,14 +381,14 @@ settings-listenbrainz-not-a-server = כתובת השרת הזו לא מגיבה 
 # { $language } is the system's language, in its own name.
 settings-language-system = מערכת ({ $language })
 settings-language = שפה
-settings-language-desc = המילים של האפליקציה עצמה. שמות שירים, שמות אומנים והמדפים של YouTube Music מגיעים בשפת פרטי השיר שלמטה.
+settings-language-desc = המילים של האפליקציה עצמה. שמות שירים, שמות אומנים והמדפים של Muziz מגיעים בשפת פרטי השיר שלמטה.
 settings-language-restart-desc = שפת האפליקציה תשתנה מההפעלה הבאה.
 
 ## Song info: the language and country YouTube Music answers in. Separate from Language above.
 
 settings-song-info = פרטי שיר
 settings-song-info-language = שפת פרטי השיר
-settings-song-info-language-desc = השפה שבה מגיעים שמות שירים, שמות אומנים ואלבומים והמדפים של YouTube Music, כשהם זמינים ב-YouTube Music בשפה הזו.
+settings-song-info-language-desc = השפה שבה מגיעים שמות שירים, שמות אומנים ואלבומים והמדפים של Muziz, כשהם זמינים ב-Muziz בשפה הזו.
 settings-song-info-country = מדינת פרטי השיר
 settings-song-info-country-desc = המדינה שעבורה מוצגים המצעדים וההמלצות.
 
@@ -493,10 +493,10 @@ settings-save = שמירה
 settings-proxy-password-note = סיסמה בכתובת נשמרת ב-Windows Credential Manager.
 settings-proxy-password-note-system = סיסמה בכתובת נשמרת ב-keyring של המערכת, ואם אי אפשר להשתמש בו, בקובץ שרק לך יש הרשאה לקרוא.
 settings-checking = בודק…
-settings-proxy-test-desc = בודק ש-YouTube Music מגיב דרך ההגדרה הזו.
+settings-proxy-test-desc = בודק ש-Muziz מגיב דרך ההגדרה הזו.
 settings-test-connection = בדיקת חיבור
 settings-test = בדיקה
-settings-test-working = עובד: YouTube Music הגיב תוך { $ms } ms.
+settings-test-working = עובד: Muziz הגיב תוך { $ms } ms.
 settings-test-failed = לא התחבר: { $error }
 # Under the proxy address, when it isn't one.
 settings-proxy-not-an-address = זו לא כתובת פרוקסי, כמו http://127.0.0.1:8080
@@ -564,7 +564,7 @@ settings-another-copy-arch = חבילת Arch
 settings-another-copy-rpm = ה-.rpm
 ## About
 
-settings-about-tagline = לקוח YouTube Music מהיר ונייטיב.
+settings-about-tagline = לקוח Muziz מהיר ונייטיב.
 settings-copy = העתקה
 settings-copy-version-tip = לחיצה כפולה להעתקת הגרסה
 settings-version-copied = הגרסה הועתקה

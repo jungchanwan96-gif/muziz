@@ -316,6 +316,9 @@ pub struct WindowMorphSpec {
     /// Crisp RGBA cover pixels (`width, height, rgba`) for zero-latency Hero cover flight.
     pub cover_rgba: Option<(u32, u32, Vec<u8>)>,
     pub handoff_secs: f64,
+    /// Upper bound (s) the overlay waits for the real window to settle before auto-revealing.
+    /// Normal switches use `0.48`; fullscreen-exit switches use `1.65` to cover macOS Space exit.
+    pub max_hold_secs: f64,
 }
 
 /// Union bounding box of two screen rects padded by `pad` points so drop shadow & spring overshoot never clip.
@@ -359,6 +362,19 @@ pub fn finish_window_morph_if_ready(window_settled: bool) -> bool {
         let _ = window_settled;
         false
     }
+}
+
+/// Immediately cancel any in-flight GPU morph overlay and restore `main_win` visibility.
+pub fn cancel_window_morph() {
+    #[cfg(target_os = "macos")]
+    mac::cancel_window_morph();
+}
+
+/// Keep `main_win` hidden (`alphaValue = 0`) while a GPU morph overlay is active (e.g. across
+/// macOS Fullscreen Space exit where AppKit may otherwise reveal the resizing intermediate frame).
+pub fn keep_morph_main_hidden() {
+    #[cfg(target_os = "macos")]
+    mac::keep_morph_main_hidden();
 }
 
 /// Called as soon as app shutdown begins so macOS dispatch callbacks never touch a closing window.
@@ -487,6 +503,7 @@ mod mac {
         generation: u64,
         started_at: std::time::Instant,
         handoff_secs: f64,
+        max_hold_secs: f64,
         handed_off: bool,
     }
 
@@ -649,6 +666,7 @@ mod mac {
         key_path: &str,
         from_val: *mut AnyObject,
         to_val: *mut AnyObject,
+        from_fullscreen: bool,
     ) {
         unsafe {
             let Some(spring_cls) = AnyClass::get(c"CASpringAnimation") else { return };
@@ -658,12 +676,18 @@ mod mac {
                 return;
             }
             // Apple PiP / Dynamic Island critically-damped liquid spring: zeta ~= 1.00,
-            // smooth ~0.36s deceleration with zero jittery bounce.
+            // smooth deceleration with zero jittery bounce. Slightly gentler when gliding out of
+            // macOS Fullscreen Space so the arc stays cohesive with the Space slide.
             let _: () = msg_send![anim, setMass: 1.0_f64];
-            let _: () = msg_send![anim, setStiffness: 290.0_f64];
-            let _: () = msg_send![anim, setDamping: 34.0_f64];
+            let (stiffness, damping, min_d, max_d) = if from_fullscreen {
+                (210.0_f64, 29.0_f64, 0.38_f64, 0.56_f64)
+            } else {
+                (290.0_f64, 34.0_f64, 0.30_f64, 0.46_f64)
+            };
+            let _: () = msg_send![anim, setStiffness: stiffness];
+            let _: () = msg_send![anim, setDamping: damping];
             let settling: f64 = msg_send![anim, settlingDuration];
-            let _: () = msg_send![anim, setDuration: settling.clamp(0.30, 0.46)];
+            let _: () = msg_send![anim, setDuration: settling.clamp(min_d, max_d)];
             let _: () = msg_send![anim, setFromValue: from_val];
             let _: () = msg_send![anim, setToValue: to_val];
             let _: () = msg_send![layer, addAnimation: anim, forKey: &*kp];
@@ -805,6 +829,9 @@ mod mac {
             let r_from: *mut AnyObject = msg_send![ns_num_cls, numberWithDouble: spec.from_radius];
             let r_to: *mut AnyObject = msg_send![ns_num_cls, numberWithDouble: spec.to_radius];
 
+            let max_hold = spec.max_hold_secs.clamp(0.48, 2.0);
+            let from_fs = max_hold > 0.8;
+
             let shadow_layer: *mut AnyObject = msg_send![ca_layer_cls, layer];
             if !shadow_layer.is_null() {
                 let bg_col = CGColorCreateSRGB(
@@ -829,9 +856,9 @@ mod mac {
                 let _: () = msg_send![shadow_layer, setBounds: local_bounds(to_c)];
                 let _: () = msg_send![shadow_layer, setCornerRadius: spec.to_radius];
                 let _: () = msg_send![root_layer, addSublayer: shadow_layer];
-                attach_spring_anim(shadow_layer, "position", p_from, p_to);
-                attach_spring_anim(shadow_layer, "bounds", b_from, b_to);
-                attach_spring_anim(shadow_layer, "cornerRadius", r_from, r_to);
+                attach_spring_anim(shadow_layer, "position", p_from, p_to, from_fs);
+                attach_spring_anim(shadow_layer, "bounds", b_from, b_to, from_fs);
+                attach_spring_anim(shadow_layer, "cornerRadius", r_from, r_to, from_fs);
             }
 
             let card_layer: *mut AnyObject = msg_send![ca_layer_cls, layer];
@@ -871,9 +898,9 @@ mod mac {
                 let _: () = msg_send![card_layer, setBounds: local_bounds(to_c)];
                 let _: () = msg_send![card_layer, setCornerRadius: spec.to_radius];
                 let _: () = msg_send![root_layer, addSublayer: card_layer];
-                attach_spring_anim(card_layer, "position", p_from, p_to);
-                attach_spring_anim(card_layer, "bounds", b_from, b_to);
-                attach_spring_anim(card_layer, "cornerRadius", r_from, r_to);
+                attach_spring_anim(card_layer, "position", p_from, p_to, from_fs);
+                attach_spring_anim(card_layer, "bounds", b_from, b_to, from_fs);
+                attach_spring_anim(card_layer, "cornerRadius", r_from, r_to, from_fs);
             }
 
             // 2. Shared-Element Hero cover art layer flying smoothly along the exact same spring arc.
@@ -906,9 +933,9 @@ mod mac {
                         let hb_to: *mut AnyObject = msg_send![ns_val_cls, valueWithRect: local_bounds(cover_to_c)];
                         let hr_from: *mut AnyObject = msg_send![ns_num_cls, numberWithDouble: spec.cover_from_radius];
                         let hr_to: *mut AnyObject = msg_send![ns_num_cls, numberWithDouble: spec.cover_to_radius];
-                        attach_spring_anim(hero_layer, "position", hp_from, hp_to);
-                        attach_spring_anim(hero_layer, "bounds", hb_from, hb_to);
-                        attach_spring_anim(hero_layer, "cornerRadius", hr_from, hr_to);
+                        attach_spring_anim(hero_layer, "position", hp_from, hp_to, from_fs);
+                        attach_spring_anim(hero_layer, "bounds", hb_from, hb_to, from_fs);
+                        attach_spring_anim(hero_layer, "cornerRadius", hr_from, hr_to, from_fs);
                     }
                     CGImageRelease(cg_img);
                 }
@@ -924,12 +951,14 @@ mod mac {
             *MORPH_STATE.lock().unwrap() = Some(MorphState {
                 generation: morph_gen,
                 started_at: std::time::Instant::now(),
-                handoff_secs: spec.handoff_secs.clamp(0.16, 0.36),
+                handoff_secs: spec.handoff_secs.clamp(0.16, 0.70),
+                max_hold_secs: max_hold,
                 handed_off: false,
             });
 
             // Hard safety timer guarantees main_win ALWAYS returns to alpha = 1.0 even on unexpected interrupts.
-            let when = dispatch_time(DISPATCH_TIME_NOW, 580_000_000);
+            let safety_ns = ((max_hold + 0.25) * 1_000_000_000.0) as i64;
+            let when = dispatch_time(DISPATCH_TIME_NOW, safety_ns);
             dispatch_after_f(when, &raw const _dispatch_main_q, morph_gen as usize as *mut std::ffi::c_void, morph_safety_timeout_cb);
             true
         }
@@ -937,6 +966,20 @@ mod mac {
 
     pub fn morph_active() -> bool {
         MORPH_STATE.lock().unwrap().as_ref().is_some_and(|s| !s.handed_off)
+    }
+
+    pub fn keep_morph_main_hidden() {
+        if !morph_active() {
+            return;
+        }
+        if let Some((_, main_win)) = main_window() {
+            unsafe {
+                let alpha: f64 = msg_send![&*main_win, alphaValue];
+                if alpha > 0.01 {
+                    let _: () = msg_send![&*main_win, setAlphaValue: 0.0_f64];
+                }
+            }
+        }
     }
 
     pub fn finish_window_morph_if_ready(window_settled: bool) -> bool {
@@ -947,7 +990,7 @@ mod mac {
                 return false;
             }
             let elapsed = st.started_at.elapsed().as_secs_f64();
-            if !(window_settled && elapsed >= st.handoff_secs) && elapsed < 0.48 {
+            if !(window_settled && elapsed >= st.handoff_secs) && elapsed < st.max_hold_secs {
                 return false;
             }
             st.handed_off = true;

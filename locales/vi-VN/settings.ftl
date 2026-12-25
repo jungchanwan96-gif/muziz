@@ -97,11 +97,11 @@ settings-ratings-list-icons-desc = Hiển thị xếp hạng bên cạnh thời 
 settings-ratings-dim-disliked = Dim những bài hát không thích
 settings-ratings-dim-disliked-desc = Hiển thị các bài hát không thích ở chế độ tắt tiếng trong danh sách bài hát.
 settings-ratings-skip-disliked = Không thích chuyển sang bài hát tiếp theo
-settings-ratings-skip-disliked-desc = Nâng cao sau khi YouTube Music xác nhận việc không thích. Khách trong Listen cùng nhau theo dõi quá trình phát của chủ nhà.
+settings-ratings-skip-disliked-desc = Nâng cao sau khi Muziz xác nhận việc không thích. Khách trong Listen cùng nhau theo dõi quá trình phát của chủ nhà.
 settings-ratings-dislike-notices = Thông báo không thích
 settings-ratings-dislike-notices-desc = Hiển thị thông báo khi lượt không thích được lưu hoặc xóa.
 settings-ratings-unlike-notices = Thông báo xóa lượt thích
-settings-ratings-unlike-notices-desc = Hiển thị nút Hoàn tác trước khi gửi thao tác xóa tới YouTube Music.
+settings-ratings-unlike-notices-desc = Hiển thị nút Hoàn tác trước khi gửi thao tác xóa tới Muziz.
 settings-ratings-safe-likes = Bài hát được yêu thích an toàn
 settings-ratings-safe-likes-desc = Giữ nút thích để xóa lượt thích.
 settings-ratings-hold-to-remove = Giữ để xóa lượt thích
@@ -128,7 +128,7 @@ settings-windows-default = Windows mặc định
 settings-system-default = Mặc định của hệ thống
 settings-not-connected = { $name } (không được kết nối)
 settings-normalization-off-desc = Các bài hát phát ra âm lượng lớn như khi chúng được tạo ra. Bình thường đưa tất cả chúng về cùng một cấp độ, và Im lặng ở mức tương tự, thấp hơn.
-settings-normalization-normal-desc = Các bài hát phát ở cùng mức: những bài lớn được giảm âm lượng như trên YouTube Music và những bài yên tĩnh tăng lên tới 6 dB.
+settings-normalization-normal-desc = Các bài hát phát ở cùng mức: những bài lớn được giảm âm lượng như trên Muziz và những bài yên tĩnh tăng lên tới 6 dB.
 settings-normalization-quiet-desc = Các bài hát phát ở mức tương tự, mức độ thấp hơn: những bài lớn được giảm âm lượng lớn hơn, nên những bài yên tĩnh hiếm khi cần tăng âm lượng.
 # After the level's description, while a song plays: what normalization does to it. { $db } is a number of decibels, such as 3.2.
 settings-normalization-song-no-figure = Bài hát này: không có thông số âm lượng từ YouTube nên phát nguyên bản.
@@ -183,7 +183,7 @@ settings-playback-speed-jam-note = Trở lại bình thường khi bạn đang g
 
 settings-music-videos = Video ca nhạc
 settings-songs-not-videos = Phát bài hát chứ không phải video nhạc
-settings-songs-not-videos-desc = Một video âm nhạc chính thức phát dưới dạng bài hát, bản ghi album, khi YouTube Music có một: không có phần giới thiệu, tiểu phẩm hoặc chỉ chỉnh sửa video. Danh sách vẫn hiển thị những gì họ nắm giữ.
+settings-songs-not-videos-desc = Một video âm nhạc chính thức phát dưới dạng bài hát, bản ghi album, khi Muziz có một: không có phần giới thiệu, tiểu phẩm hoặc chỉ chỉnh sửa video. Danh sách vẫn hiển thị những gì họ nắm giữ.
 settings-show-music-videos = Hiển thị video ca nhạc
 settings-show-music-videos-desc = Video nhạc phát dưới dạng video chuyển động, có âm thanh riêng và không có lời bài hát. Bị tắt khi các bài hát đang phát ở vị trí của chúng, các bài hát không có nút chuyển Bài hát và Video trong Đang phát; video âm nhạc giữ của họ.
 settings-video-quality = Chất lượng video
@@ -380,14 +380,14 @@ settings-listenbrainz-not-a-server = địa chỉ máy chủ đó không phản 
 # { $language } is the system's language, in its own name.
 settings-language-system = Theo hệ thống ({ $language })
 settings-language = Ngôn ngữ
-settings-language-desc = Ngôn ngữ giao diện ứng dụng. Tên bài hát, tên nghệ sĩ và các mục YouTube Music dùng ngôn ngữ thông tin bài hát được chọn bên dưới.
+settings-language-desc = Ngôn ngữ giao diện ứng dụng. Tên bài hát, tên nghệ sĩ và các mục Muziz dùng ngôn ngữ thông tin bài hát được chọn bên dưới.
 settings-language-restart-desc = Ngôn ngữ mới sẽ được áp dụng khi mở lại ứng dụng.
 
 ## Song info: the language and country YouTube Music answers in. Separate from Language above.
 
 settings-song-info = Thông tin bài hát
 settings-song-info-language = Ngôn ngữ thông tin bài hát
-settings-song-info-language-desc = Ngôn ngữ của tên bài hát, nghệ sĩ, album và các mục nội dung YouTube Music khi có bản dịch.
+settings-song-info-language-desc = Ngôn ngữ của tên bài hát, nghệ sĩ, album và các mục nội dung Muziz khi có bản dịch.
 settings-song-info-country = Quốc gia cho bảng xếp hạng và đề xuất
 settings-song-info-country-desc = Quốc gia dùng cho bảng xếp hạng và nội dung đề xuất.
 
@@ -488,10 +488,10 @@ settings-save = Lưu
 settings-proxy-password-note = Mật khẩu trong địa chỉ được lưu trong Trình quản lý thông tin xác thực Windows.
 settings-proxy-password-note-system = Mật khẩu trong địa chỉ được giữ trong vòng khóa của hệ thống, hoặc nếu không dùng được thì trong một tệp chỉ bạn đọc được.
 settings-checking = Đang kiểm tra…
-settings-proxy-test-desc = Kiểm tra xem YouTube Music có trả lời thông qua cài đặt này không.
+settings-proxy-test-desc = Kiểm tra xem Muziz có trả lời thông qua cài đặt này không.
 settings-test-connection = Kiểm tra kết nối
 settings-test = Kiểm tra
-settings-test-working = Đang hoạt động: YouTube Music đã trả lời sau { $ms } ms.
+settings-test-working = Đang hoạt động: Muziz đã trả lời sau { $ms } ms.
 settings-test-failed = Không kết nối: { $error }
 # Under the proxy address, when it isn't one.
 settings-proxy-not-an-address = đó không phải địa chỉ proxy, ví dụ http://127.0.0.1:8080

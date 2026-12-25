@@ -1,6 +1,6 @@
 ### App interface.
 
-status-upload-complete = Przesyłanie ukończone ({ $count }). Przetworzenie przez YouTube Music może zająć minutę.
+status-upload-complete = Przesyłanie ukończone ({ $count }). Przetworzenie przez Muziz może zająć minutę.
 status-upload-failed = Przesyłanie nieudane: { $details }
 status-upload-partial = Przesłano: { $count }. Błędy: { $details }
 status-upload-duplicate = { $name } (już w Twoich przesłanych)
@@ -14,15 +14,15 @@ status-playlist-updated = Zaktualizowano playlistę
 status-picture-unreadable = Nie udało się odczytać tego obrazu. Spróbuj JPEG, PNG lub WebP.
 status-playlist-sorted = Posortowano playlistę
 status-playlist-sort-failed = Nie udało się posortować playlisty
-status-playlist-move-failed = YouTube Music nie zapisał przeniesienia
+status-playlist-move-failed = Muziz nie zapisał przeniesienia
 status-library-saved = Zapisano w bibliotece
 status-library-removed = Usunięto z biblioteki
 status-unsubscribed = Anulowano subskrypcję
 status-subscribe-failed = Nie udało się zasubskrybować
 status-unsubscribe-failed = Nie udało się anulować subskrypcji
 status-like-success = Dodano polubienia: { $count }
-status-like-refused = YouTube Music nie przyjął zmiany. Spróbuj ponownie później.
-status-refused-count = YouTube Music odrzucił: { $count }
+status-like-refused = Muziz nie przyjął zmiany. Spróbuj ponownie później.
+status-refused-count = Muziz odrzucił: { $count }
 status-removed-liked = Usunięto z polubionych utworów
 status-download-batch = Pobieranie utworów: { $count }
 status-download-collection = Pobieranie z „{ $title }”: { $count }
@@ -32,7 +32,7 @@ status-download-name-already = „{ $title }” już pobrano
 status-download-done = Pobrano{ $name }: { $songs }
 status-download-already-count = Już pobrane: { $count }
 status-download-fail-count = Nie udało się pobrać: { $count } ({ $details })
-status-play-premium = „{ $title }” wymaga YouTube Music Premium
+status-play-premium = „{ $title }” wymaga Muziz Premium
 status-play-sign-in = Zaloguj się, aby odtworzyć „{ $title }”
 status-age-restricted = obowiązuje ograniczenie wiekowe
 status-songs = { $count ->

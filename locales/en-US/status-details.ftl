@@ -1,6 +1,6 @@
 ### App interface.
 
-status-upload-complete = Upload complete ({ $count }). YouTube Music may take a minute to process the tracks.
+status-upload-complete = Upload complete ({ $count }). Muziz may take a minute to process the tracks.
 status-upload-failed = Upload failed: { $details }
 status-upload-partial = Uploaded: { $count }. Failed: { $details }
 status-upload-duplicate = { $name } (already in your uploads)
@@ -14,7 +14,7 @@ status-playlist-updated = Playlist updated
 status-picture-unreadable = Couldn't read that picture. Try a JPEG, PNG or WebP.
 status-playlist-sorted = Playlist sorted
 status-playlist-sort-failed = Couldn't sort the playlist
-status-playlist-move-failed = YouTube Music didn't take that move
+status-playlist-move-failed = Muziz didn't take that move
 status-library-saved = Saved to library
 status-library-removed = Removed from library
 status-speed-dial-pinned = Pinned to Listen again
@@ -24,8 +24,8 @@ status-unsubscribed = Unsubscribed
 status-subscribe-failed = Couldn't subscribe
 status-unsubscribe-failed = Couldn't unsubscribe
 status-like-success = Likes added: { $count }
-status-like-refused = YouTube Music didn't accept the change. Try again in a while.
-status-refused-count = YouTube Music refused: { $count }
+status-like-refused = Muziz didn't accept the change. Try again in a while.
+status-refused-count = Muziz refused: { $count }
 status-removed-liked = Removed from liked songs
 status-download-batch = Downloading tracks: { $count }
 status-download-collection = Downloading from “{ $title }”: { $count }
@@ -35,7 +35,7 @@ status-download-name-already = “{ $title }” is downloaded already
 status-download-done = Downloaded{ $name }: { $songs }
 status-download-already-count = { $count } already there
 status-download-fail-count = { $count } couldn't be downloaded ({ $details })
-status-play-premium = “{ $title }” needs YouTube Music Premium
+status-play-premium = “{ $title }” needs Muziz Premium
 status-play-sign-in = Sign in to play “{ $title }”
 status-age-restricted = it's age-restricted
 status-songs = { $count ->

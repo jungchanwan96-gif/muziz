@@ -89,11 +89,11 @@ settings-ratings-list-icons-desc = 기간 옆에 평점을 표시합니다. 등�
 settings-ratings-dim-disliked = 싫어하는 노래 희미해
 settings-ratings-dim-disliked-desc = 노래 목록에서 싫어하는 노래를 음소거 색상으로 표시합니다.
 settings-ratings-skip-disliked = 싫어요는 다음 트랙으로 건너뜁니다.
-settings-ratings-skip-disliked-desc = YouTube Music가 싫어요를 확인한 후 진행합니다. 함께 듣기의 게스트는 호스트의 재생을 따라갑니다.
+settings-ratings-skip-disliked-desc = Muziz가 싫어요를 확인한 후 진행합니다. 함께 듣기의 게스트는 호스트의 재생을 따라갑니다.
 settings-ratings-dislike-notices = 알림을 싫어함
 settings-ratings-dislike-notices-desc = 싫어요가 저장되거나 삭제되면 메시지를 표시합니다.
 settings-ratings-unlike-notices = 삭제 알림 좋아요
-settings-ratings-unlike-notices-desc = 제거 항목을 YouTube Music로 보내기 전에 실행 취소 버튼을 표시합니다.
+settings-ratings-unlike-notices-desc = 제거 항목을 Muziz로 보내기 전에 실행 취소 버튼을 표시합니다.
 settings-ratings-safe-likes = 안전하게 좋아요를 누른 노래
 settings-ratings-safe-likes-desc = 좋아요 버튼을 길게 누르면 좋아요가 삭제됩니다.
 settings-ratings-hold-to-remove = 좋아요를 삭제하려면 길게 누르세요.
@@ -120,7 +120,7 @@ settings-windows-default = Windows 기본값
 settings-system-default = 시스템 기본값
 settings-not-connected = { $name }(연결되지 않음)
 settings-normalization-off-desc = 노래는 만들어진 만큼 크게 연주됩니다. Normal은 모든 항목을 동일한 수준으로 가져오고 Quiet은 동일하고 낮은 수준으로 가져옵니다.
-settings-normalization-normal-desc = 노래는 동일한 수준으로 재생됩니다. YouTube Music에서와 같이 큰 노래는 줄어들고 조용한 노래는 최대 6dB까지 올라갑니다.
+settings-normalization-normal-desc = 노래는 동일한 수준으로 재생됩니다. Muziz에서와 같이 큰 노래는 줄어들고 조용한 노래는 최대 6dB까지 올라갑니다.
 settings-normalization-quiet-desc = 노래는 동일하고 낮은 레벨에서 재생됩니다. 큰 노래는 더 많이 줄여서 조용한 노래는 높일 필요가 거의 없습니다.
 # After the level's description, while a song plays: what normalization does to it. { $db } is a number of decibels, such as 3.2.
 settings-normalization-song-no-figure = 이 곡: YouTube의 음량 정보가 없어 그대로 재생합니다.
@@ -168,7 +168,7 @@ settings-playback-speed-jam-note = 잼 중에도 정상으로 돌아가서 모�
 
 settings-music-videos = 뮤직 비디오
 settings-songs-not-videos = 뮤직 비디오가 아닌 노래를 재생하세요
-settings-songs-not-videos-desc = 공식 뮤직 비디오는 YouTube Music에 인트로, 촌극 또는 비디오 전용 편집이 없는 노래인 앨범 녹음으로 재생됩니다. 목록에는 여전히 보유하고 있는 내용이 표시됩니다.
+settings-songs-not-videos-desc = 공식 뮤직 비디오는 Muziz에 인트로, 촌극 또는 비디오 전용 편집이 없는 노래인 앨범 녹음으로 재생됩니다. 목록에는 여전히 보유하고 있는 내용이 표시됩니다.
 settings-show-music-videos = 뮤직 비디오 표시
 settings-show-music-videos-desc = 뮤직 비디오는 가사 없이 자체 사운드로 움직이는 비디오로 재생됩니다. 노래가 제자리에서 재생되는 동안에는 꺼져 있으며, 지금 재생 중인 노래에는 노래 및 비디오 스위치가 없습니다. 뮤직 비디오는 그대로 유지됩니다.
 settings-video-quality = 비디오 품질
@@ -365,14 +365,14 @@ settings-listenbrainz-not-a-server = 해당 서버 주소가 ListenBrainz API처
 # { $language } is the system's language, in its own name.
 settings-language-system = 시스템 언어 ({ $language })
 settings-language = 언어
-settings-language-desc = 앱 인터페이스의 언어입니다. 노래 제목, 이름, YouTube Music 콘텐츠는 아래에서 선택한 노래 정보 언어로 표시됩니다.
+settings-language-desc = 앱 인터페이스의 언어입니다. 노래 제목, 이름, Muziz 콘텐츠는 아래에서 선택한 노래 정보 언어로 표시됩니다.
 settings-language-restart-desc = 앱을 다시 시작하면 새 언어가 적용됩니다.
 
 ## Song info: the language and country YouTube Music answers in. Separate from Language above.
 
 settings-song-info = 노래 정보
 settings-song-info-language = 노래 정보 언어
-settings-song-info-language-desc = 번역이 제공되는 경우 노래 제목, 아티스트 및 앨범 이름, YouTube Music 콘텐츠에 사용할 언어입니다.
+settings-song-info-language-desc = 번역이 제공되는 경우 노래 제목, 아티스트 및 앨범 이름, Muziz 콘텐츠에 사용할 언어입니다.
 settings-song-info-country = 차트 및 추천 국가
 settings-song-info-country-desc = 차트와 추천의 기준이 되는 국가입니다.
 
@@ -471,10 +471,10 @@ settings-save = 구하다
 settings-proxy-password-note = 주소의 비밀번호는 Windows Credential Manager에 보관됩니다.
 settings-proxy-password-note-system = 주소의 비밀번호는 시스템 키링에 보관됩니다. 키링을 쓸 수 없으면 본인만 읽을 수 있는 파일에 보관됩니다.
 settings-checking = 확인 중…
-settings-proxy-test-desc = YouTube Music가 이 설정을 통해 응답하는지 확인합니다.
+settings-proxy-test-desc = Muziz가 이 설정을 통해 응답하는지 확인합니다.
 settings-test-connection = 테스트 연결
 settings-test = 시험
-settings-test-working = 작업 중: YouTube Music가 { $ms } ms로 응답했습니다.
+settings-test-working = 작업 중: Muziz가 { $ms } ms로 응답했습니다.
 settings-test-failed = 연결되지 않음: { $error }
 # Under the proxy address, when it isn't one.
 settings-proxy-not-an-address = http://127.0.0.1:8080 같은 프록시 주소가 아닙니다
@@ -539,7 +539,7 @@ settings-another-copy-arch = Arch 패키지
 settings-another-copy-rpm = .rpm 패키지
 ## About
 
-settings-about-tagline = 빠른 기본 YouTube Music 클라이언트.
+settings-about-tagline = 빠른 기본 Muziz 클라이언트.
 settings-copy = 복사
 settings-copy-version-tip = 더블클릭하여 버전 복사
 settings-version-copied = 버전이 복사되었습니다

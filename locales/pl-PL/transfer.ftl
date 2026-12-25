@@ -4,9 +4,9 @@ transfer-current-pick = Bieżący wybór
 
 transfer-title = Przenieś ze Spotify
 transfer-back-settings = Wróć do ustawień
-transfer-intro = Skopiuj polubione utwory lub dowolną playlistę do YouTube Music. Przenoszenie działa w tle.
-transfer-youtube-sign-in = Najpierw zaloguj się do YouTube Music
-transfer-youtube-account = Utwory trafią na Twoje konto YouTube Music.
+transfer-intro = Skopiuj polubione utwory lub dowolną playlistę do Muziz. Przenoszenie działa w tle.
+transfer-youtube-sign-in = Najpierw zaloguj się do Muziz
+transfer-youtube-account = Utwory trafią na Twoje konto Muziz.
 transfer-go-settings = Otwórz ustawienia
 transfer-pick-up = Wznów „{ $name }”
 transfer-discard = Odrzuć
@@ -27,7 +27,7 @@ transfer-liked-songs = Polubione utwory
 # The steps' headings, shown in capitals after their number.
 transfer-step-what = Co skopiować
 transfer-step-where = Dokąd mają trafić?
-transfer-step-new-playlist = Nowa playlista YouTube Music
+transfer-step-new-playlist = Nowa playlista Muziz
 transfer-spotify-account = Konto Spotify
 transfer-signed-in-plan = Zalogowano · działa z Free i Premium
 transfer-signed-in-as = Zalogowano jako { $name }
@@ -37,7 +37,7 @@ transfer-checking-sign-in = Sprawdzanie logowania…
 transfer-private-sign-in = Wymagane dla polubień i prywatnych playlist. Publiczne playlisty działają bez logowania.
 transfer-sign-in-spotify = Zaloguj się do Spotify
 transfer-dest-liked = Dodaj do polubionych
-transfer-dest-liked-desc = Dodaje polubienia w YouTube Music w kolejności ze Spotify. Dotychczasowe polubienia pozostają.
+transfer-dest-liked-desc = Dodaje polubienia w Muziz w kolejności ze Spotify. Dotychczasowe polubienia pozostają.
 transfer-dest-new = Utwórz playlistę
 transfer-private-playlist = Prywatna playlista z tymi utworami.
 transfer-name-hint = Taka jak w Spotify
@@ -49,9 +49,9 @@ transfer-copying-name = Kopiowanie { $name }
 transfer-review-ready = Wyszukano wszystkie utwory. Przejrzyj wyniki i sprawdź niepewne dopasowania.
 transfer-progress-background = Możesz dalej słuchać lub przeglądać. Przenoszenie trwa, a postęp widać na panelu bocznym.
 transfer-check-count = Sprawdź utwory ({ $count })
-transfer-rate-limited = YouTube Music ogranicza zapytania. Wznowienie za chwilę.
+transfer-rate-limited = Muziz ogranicza zapytania. Wznowienie za chwilę.
 transfer-read-from-spotify = Wczytaj ze Spotify
-transfer-search-youtube = Szukaj w YouTube Music
+transfer-search-youtube = Szukaj w Muziz
 transfer-check-doubtful = Sprawdź niepewne dopasowania
 transfer-create-playlist = Utwórz playlistę
 transfer-matched = Dopasowane
@@ -72,7 +72,7 @@ transfer-all-songs = Wszystkie utwory
 transfer-back-matches = Wróć do wszystkich dopasowań
 transfer-find-yourself = Brak na liście? Wyszukaj samodzielnie
 transfer-searching-versions = Wyszukiwanie innych wersji…
-transfer-no-match = Brak podobnego utworu w YouTube Music.
+transfer-no-match = Brak podobnego utworu w Muziz.
 transfer-skip-song = Pomiń utwór
 transfer-skip-tip = Pominięte utwory są na końcu
 transfer-use-selected = Użyj zaznaczonego
@@ -87,7 +87,7 @@ transfer-liked = Polubione
 transfer-added = Dodane
 transfer-already-liked = Już polubione
 transfer-skipped-review = Pominięte przy sprawdzaniu
-transfer-not-on-youtube = Brak w YouTube Music
+transfer-not-on-youtube = Brak w Muziz
 transfer-copy-list = Kopiuj listę
 transfer-list-copied = Skopiowano listę
 transfer-stopped = Przenoszenie zatrzymane
@@ -108,7 +108,7 @@ transfer-from-spotify = { $name } ze Spotify
 transfer-progress-of = z { $count } · { $state }
 transfer-remaining = pozostało około { $time }
 transfer-readding = Ponowne dodawanie
-transfer-readding-reason = Ponowne dodawanie: YouTube Music nie zapisał polubień
+transfer-readding-reason = Ponowne dodawanie: Muziz nie zapisał polubień
 # Beside the progress while it looks over Liked Music for likes YouTube Music dropped.
 transfer-checking-liked = sprawdzanie polubionej muzyki
 # In place of the progress, while likes or unlikes made in the app are still being sent.
@@ -116,7 +116,7 @@ transfer-waiting-for-likes = oczekiwanie na zakończenie zmian polubień w aplik
 transfer-adding = Dodawanie
 transfer-local-file = plik lokalny
 transfer-on-spotify-index = W Spotify · { $current } z { $total }
-transfer-pick-youtube-match = Wybierz właściwy utwór w YouTube Music
+transfer-pick-youtube-match = Wybierz właściwy utwór w Muziz
 transfer-choosing-for = Wybieranie dopasowania dla
 transfer-views = Wyświetlenia: { $count }
 transfer-complete = Przenoszenie ukończone
@@ -140,20 +140,20 @@ transfer-review-kept = Zachowano
 transfer-error-save-sign-in = Nie udało się zapisać logowania Spotify: { $error }
 transfer-error-read-library = Nie udało się odczytać Twojej biblioteki Spotify: { $error }
 transfer-error-progress-saved = { $error }. Twój postęp został zapisany; spróbuj ponownie, aby wznowić od miejsca zatrzymania.
-transfer-error-account-changed = Zatrzymano: zmieniło się konto lub kanał YouTube Music
+transfer-error-account-changed = Zatrzymano: zmieniło się konto lub kanał Muziz
 transfer-error-liked-signed-out = Zaloguj się do Spotify, aby skopiować Polubione utwory
 transfer-error-not-searched = { $count ->
-    [one] Nie udało się wyszukać { $count } utworu (brak połączenia lub YouTube Music ogranicza żądania)
-    [few] Nie udało się wyszukać { $count } utworów (brak połączenia lub YouTube Music ogranicza żądania)
-    [many] Nie udało się wyszukać { $count } utworów (brak połączenia lub YouTube Music ogranicza żądania)
-   *[other] Nie udało się wyszukać { $count } utworu (brak połączenia lub YouTube Music ogranicza żądania)
+    [one] Nie udało się wyszukać { $count } utworu (brak połączenia lub Muziz ogranicza żądania)
+    [few] Nie udało się wyszukać { $count } utworów (brak połączenia lub Muziz ogranicza żądania)
+    [many] Nie udało się wyszukać { $count } utworów (brak połączenia lub Muziz ogranicza żądania)
+   *[other] Nie udało się wyszukać { $count } utworu (brak połączenia lub Muziz ogranicza żądania)
 }
-transfer-error-none-found = Żaden z utworów nie został znaleziony w YouTube Music
-transfer-error-signed-out = YouTube Music Cię wylogowało; zaloguj się ponownie i spróbuj jeszcze raz
+transfer-error-none-found = Żaden z utworów nie został znaleziony w Muziz
+transfer-error-signed-out = Muziz Cię wylogowało; zaloguj się ponownie i spróbuj jeszcze raz
 transfer-error-create = Nie udało się utworzyć playlisty
 transfer-error-add = Nie udało się dodać utworów do playlisty
 transfer-error-read-liked = Nie udało się odczytać Twojej polubionej muzyki
-transfer-error-not-answering = Nie udało się polubić utworów: YouTube Music przestało odpowiadać
+transfer-error-not-answering = Nie udało się polubić utworów: Muziz przestało odpowiadać
 transfer-error-like = Nie udało się polubić utworów
 transfer-error-not-spotify-link = To nie jest link open.spotify.com
 transfer-error-not-playlist-link = To nie jest link do playlisty

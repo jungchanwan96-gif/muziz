@@ -910,6 +910,9 @@ pub struct Mini {
     morph_art: MorphArt,
     /// True while macOS's CoreAnimation GPU morph overlay is flying and hiding `main_window`.
     morph_in_flight: bool,
+    /// True while `morph_overlay` is bridging a macOS Fullscreen Space exit directly into Mini View,
+    /// keeping `main_window` invisible so the intermediate normal-size window never flashes.
+    fs_exit_morph: bool,
     /// True when the latest transition ran through macOS's native GPU morph overlay.
     used_gpu_morph: bool,
     /// Count of settled frames painted since `switch` ended (ensures 1 real frame renders before reveal).
@@ -993,6 +996,7 @@ impl Mini {
             ambient_bg: AmbientBgState::default(),
             morph_art: MorphArt::default(),
             morph_in_flight: false,
+            fs_exit_morph: false,
             used_gpu_morph: false,
             settled_frames: 0,
             landing_dir: vec2(0.0, 1.0),
@@ -1411,6 +1415,33 @@ impl Mini {
         }
     }
 
+    /// Launch a single-step CoreAnimation GPU morph directly from Fullscreen to the target Mini View
+    /// geometry BEFORE macOS exits Fullscreen Space, hiding `main_window` across the entire Space slide
+    /// so the user never sees the intermediate normal-size window shrink.
+    pub fn start_fullscreen_exit_morph(&mut self, ctx: &egui::Context, video: bool) -> bool {
+        if self.on || self.switch.is_some() || theme::anim_off() {
+            return false;
+        }
+        VIDEO.store(video, std::sync::atomic::Ordering::Relaxed);
+        let now_place = Place::current(ctx);
+        let full_frame = frame(ctx);
+        let hide_frame = cfg!(target_os = "macos") || pill_now();
+        let mini_frame = if hide_frame { Vec2::ZERO } else { full_frame };
+        let target = self.resolve_mini_target(ctx, now_place, mini_frame);
+        self.launch_morph_if_possible(now_place, target, true, true);
+        self.fs_exit_morph = self.morph_in_flight;
+        self.fs_exit_morph
+    }
+
+    /// Cancel a pending fullscreen-exit morph (e.g. if the user aborted entering Mini View).
+    pub fn cancel_fs_exit_morph(&mut self) {
+        if self.fs_exit_morph {
+            self.fs_exit_morph = false;
+            self.morph_in_flight = false;
+            crate::fullscreen::cancel_window_morph();
+        }
+    }
+
     /// Switch to the strip or back. The full window leaves full screen first (the caller's).
     /// `video`: going to the mini player with a video on show, which it then plays.
     pub fn toggle(&mut self, ctx: &egui::Context, now: f64, video: bool) {
@@ -1418,6 +1449,8 @@ impl Mini {
             return;
         }
         let to_mini = !self.on;
+        // Hand off ownership of any in-flight fullscreen-exit morph to this switch.
+        self.fs_exit_morph = false;
         if to_mini {
             VIDEO.store(video, std::sync::atomic::Ordering::Relaxed);
             self.lyric_auto_track = None;
@@ -1559,7 +1592,13 @@ impl Mini {
         // painted crisp real frames unseen behind the overlay.
         if self.morph_in_flight {
             super::pace::repaint_smooth(ctx);
-            if self.switch.is_none() {
+            if self.fs_exit_morph {
+                crate::fullscreen::keep_morph_main_hidden();
+                if !crate::fullscreen::morph_active() {
+                    self.fs_exit_morph = false;
+                    self.morph_in_flight = false;
+                }
+            } else if self.switch.is_none() {
                 let card_ready = !self.on || !pill_active() || !self.card || (self.grown && (self.lifted || !self.up));
                 if card_ready {
                     self.settled_frames = self.settled_frames.saturating_add(1);
@@ -1720,6 +1759,27 @@ impl Mini {
         }
     }
 
+    /// Compute the exact target `Place` for entering Mini View (shared between pre-fullscreen morph
+    /// and actual resize so the GPU overlay lands within 0.0pt of the real Mini View window).
+    fn resolve_mini_target(&self, ctx: &egui::Context, now_place: Option<Place>, frame: Vec2) -> Place {
+        match (self.place(), now_place) {
+            // Test runs stay off-screen, where they are; YTM_MINI_W tries other widths.
+            (_, Some(here)) if std::env::var_os("YTM_BACKGROUND").is_some() => {
+                let w = std::env::var("YTM_MINI_W").ok().and_then(|w| w.parse().ok()).unwrap_or(mini_size().x);
+                clamp_size(Place { w, h: mini_size().y, ..here })
+            }
+            (Some(p), _) if self.visible(p, frame) => p,
+            (_, here) => {
+                let scale = here.map_or(1.0, |h| h.scale);
+                // Not Windows: the bottom right of the full window, where the player bar was.
+                let area = (self.screens.work_area)()
+                    .or_else(|| here.map(|h| h.rect_px(frame)))
+                    .unwrap_or(Rect::from_min_size(Pos2::ZERO, SIZE * scale));
+                corner_place(area, frame, scale, ctx.zoom_factor())
+            }
+        }
+    }
+
     /// Move and size the window for the new mode; the step to wait in after.
     fn resize(&mut self, ctx: &egui::Context, to_mini: bool) -> Step {
         let now_place = Place::current(ctx);
@@ -1747,27 +1807,14 @@ impl Mini {
         }
         if to_mini {
             self.full = now_place.map(|p| (self.full_place(p, full_frame), self.was_maximized));
-            let target = match (self.place(), now_place) {
-                // Test runs stay off-screen, where they are; YTM_MINI_W tries other widths.
-                (_, Some(here)) if std::env::var_os("YTM_BACKGROUND").is_some() => {
-                    let w = std::env::var("YTM_MINI_W").ok().and_then(|w| w.parse().ok()).unwrap_or(mini_size().x);
-                    clamp_size(Place { w, h: mini_size().y, ..here })
-                }
-                (Some(p), _) if self.visible(p, frame) => p,
-                (_, here) => {
-                    let scale = here.map_or(1.0, |h| h.scale);
-                    // Not Windows: the bottom right of the full window, where the player bar was.
-                    let area = (self.screens.work_area)()
-                        .or_else(|| here.map(|h| h.rect_px(frame)))
-                        .unwrap_or(Rect::from_min_size(Pos2::ZERO, SIZE * scale));
-                    corner_place(area, frame, scale, ctx.zoom_factor())
-                }
-            };
+            let target = self.resolve_mini_target(ctx, now_place, frame);
             set_level(ctx, self.pinned);
             if let Some(sw) = &mut self.switch {
                 sw.restore_pos = Some(target);
             }
-            self.launch_morph_if_possible(now_place, target, true);
+            if !self.morph_in_flight {
+                self.launch_morph_if_possible(now_place, target, true, false);
+            }
             self.go(ctx, target, false, true)
         } else {
             if let Some(p) = now_place {
@@ -1779,7 +1826,7 @@ impl Mini {
             // Kept until the window has settled: a save meanwhile still writes it.
             match self.full {
                 Some((p, max)) if self.visible(p, frame) => {
-                    self.launch_morph_if_possible(now_place, p, false);
+                    self.launch_morph_if_possible(now_place, p, false, false);
                     self.go(ctx, p, max, false)
                 }
                 // Its monitor is gone: its size, in the middle of the strip's monitor.
@@ -1792,7 +1839,7 @@ impl Mini {
                             // Its new place is the one to save (and restore down to).
                             let target = centered(area, size, frame, here.scale, zoom);
                             self.full = Some((target, max));
-                            self.launch_morph_if_possible(now_place, target, false);
+                            self.launch_morph_if_possible(now_place, target, false, false);
                             self.go(ctx, target, max, false)
                         }
                         _ => {
@@ -1828,7 +1875,7 @@ impl Mini {
 
     /// Launch the native macOS CoreAnimation GPU Morph Overlay (and record the directional landing
     /// vector for both macOS post-handoff polish and Linux Spring Choreography).
-    fn launch_morph_if_possible(&mut self, from_place: Option<Place>, to_place: Place, to_mini: bool) {
+    fn launch_morph_if_possible(&mut self, from_place: Option<Place>, to_place: Place, to_mini: bool, from_fullscreen: bool) {
         let Some(from_p) = from_place else {
             self.used_gpu_morph = false;
             return;
@@ -1849,8 +1896,11 @@ impl Mini {
             }
             None => (1.0, self.up),
         };
-        let (from_rect, from_radius, cover_from, cover_from_radius) =
+        let (from_rect, mut from_radius, cover_from, cover_from_radius) =
             place_to_morph_geom(from_p, !to_mini, is_pill, !to_mini && self.card, self.lyrics, opens_up, alignment);
+        if from_fullscreen {
+            from_radius = 0.0;
+        }
         let (to_rect, to_radius, cover_to, cover_to_radius) =
             place_to_morph_geom(to_place, to_mini, is_pill, to_mini && self.card, self.lyrics, opens_up, alignment);
         let fc = vec2((from_rect[0] + from_rect[2] * 0.5) as f32, (from_rect[1] + from_rect[3] * 0.5) as f32);
@@ -1874,7 +1924,8 @@ impl Mini {
             accent_rgb: self.morph_art.accent_rgb,
             bg_rgba: self.morph_art.bg_rgba.clone(),
             cover_rgba: self.morph_art.cover_rgba.clone(),
-            handoff_secs: theme::secs(0.26),
+            handoff_secs: theme::secs(if from_fullscreen { 0.42 } else { 0.26 }),
+            max_hold_secs: if from_fullscreen { 1.65 } else { 0.48 },
         };
         let started = crate::fullscreen::start_window_morph(spec);
         self.morph_in_flight = started;

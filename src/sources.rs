@@ -24,7 +24,6 @@ use crate::model::{Card, Link, Shelf, ShelfAction, ShelfKind, ShelfMore, Target,
 use crate::transfer::spotify;
 
 const YT_MUSIC_CHANNEL: &str = "UC-9-kyTW8ZkZNDHQJ6FgpwQ";
-const YT_VN_TOP_100_VIDEOS: &str = "PL4fGSI1pDJn4FPCRZtojwqQro5GPY6cuV";
 const YT_WEB_VERSION: &str = "2.20261201.00.00";
 const YT_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
 
@@ -665,8 +664,89 @@ pub async fn search_external(hub: &SourcesHub, http: &reqwest::Client, data_dir:
 
 // ------------------------------------------------------------------ YouTube Music tab
 
-/// Build the `"Âm nhạc YouTube"` section from YouTube's official Music channel (`UC-9-kyTW8ZkZNDHQJ6FgpwQ`),
-/// showcasing 16:9 New Music Videos alongside featured YouTube playlists/mixes.
+fn yt_shelf_title(shelf: &Value) -> Option<String> {
+    let t = &shelf["title"];
+    if let Some(s) = t["simpleText"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(s.to_owned());
+    }
+    let joined: String = t["runs"]
+        .as_array()?
+        .iter()
+        .filter_map(|r| r["text"].as_str())
+        .collect();
+    let trimmed = joined.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn parse_youtube_music_featured_shelves(resp: &Value) -> Vec<Shelf> {
+    let rich = resp["contents"]["twoColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["richGridRenderer"]["contents"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+
+    let mut biggest_hits: Option<Shelf> = None;
+    let mut new_trending: Option<Shelf> = None;
+
+    for sec in rich {
+        let shelf = &sec["richSectionRenderer"]["content"]["richShelfRenderer"];
+        let Some(title) = yt_shelf_title(shelf) else { continue };
+        let folded = crate::recommend::fold_vi_ascii(&title);
+        let items = shelf["contents"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let mut cards = Vec::new();
+        let mut seen_ids = HashSet::new();
+        for item in items {
+            let lm = &item["richItemRenderer"]["content"]["lockupViewModel"];
+            let Some(cid) = lm["contentId"].as_str().filter(|s| !s.is_empty()) else { continue };
+            let ctype = lm["contentType"].as_str().unwrap_or_default();
+            if !seen_ids.insert(cid.to_owned()) {
+                continue;
+            }
+            if let Some(card) = parse_yt_lockup(lm, cid, ctype) {
+                cards.push(card);
+            }
+        }
+        if cards.is_empty() {
+            continue;
+        }
+        let is_hits = folded.contains("dinh dam")
+            || folded.contains("biggest hits")
+            || folded.contains("today's hits")
+            || cards.iter().any(|c| c.title.eq_ignore_ascii_case("The Hit List") || c.title.eq_ignore_ascii_case("Pop Certified"));
+        let is_new_trending = folded.contains("moi va thinh hanh")
+            || folded.contains("new & trending")
+            || folded.contains("new and trending")
+            || cards.iter().any(|c| c.title.eq_ignore_ascii_case("RELEASED"));
+
+        let make_shelf = |title: String, cards: Vec<Card>| Shelf {
+            title,
+            strapline: Some("MUZIZ".to_owned()),
+            strap_thumb: None,
+            own: false,
+            speed_dial: false,
+            more: None,
+            kind: ShelfKind::Cards(cards),
+        };
+
+        if is_hits && biggest_hits.is_none() {
+            biggest_hits = Some(make_shelf(title, cards));
+        } else if is_new_trending && new_trending.is_none() {
+            new_trending = Some(make_shelf(title, cards));
+        }
+    }
+
+    let mut out = Vec::with_capacity(2);
+    if let Some(s) = biggest_hits {
+        out.push(s);
+    }
+    if let Some(s) = new_trending {
+        out.push(s);
+    }
+    out
+}
+
+/// Build the 2 featured shelves from YouTube's official Music channel (`UC-9-kyTW8ZkZNDHQJ6FgpwQ/featured`):
+/// `"Những bản nhạc đình đám nhất hiện nay"` (Today's Biggest Hits) and
+/// `"Những bài hát mới và thịnh hành"` (New & Trending Songs).
 pub async fn youtube_music_shelf(http: &reqwest::Client, locale: Locale) -> Result<Vec<Shelf>> {
     let body = json!({
         "context": {
@@ -690,57 +770,7 @@ pub async fn youtube_music_shelf(http: &reqwest::Client, locale: Locale) -> Resu
         .json()
         .await?;
 
-    let mut videos: Vec<Card> = Vec::new();
-    let mut playlists: Vec<Card> = Vec::new();
-    let mut seen_ids = HashSet::new();
-
-    let rich = resp["contents"]["twoColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["richGridRenderer"]["contents"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-
-    for sec in rich {
-        let shelf = &sec["richSectionRenderer"]["content"]["richShelfRenderer"];
-        let items = shelf["contents"].as_array().map(Vec::as_slice).unwrap_or_default();
-        for item in items {
-            let lm = &item["richItemRenderer"]["content"]["lockupViewModel"];
-            let Some(cid) = lm["contentId"].as_str().filter(|s| !s.is_empty()) else { continue };
-            let ctype = lm["contentType"].as_str().unwrap_or_default();
-            if !seen_ids.insert(cid.to_owned()) {
-                continue;
-            }
-            if let Some(card) = parse_yt_lockup(lm, cid, ctype) {
-                if card.wide {
-                    videos.push(card);
-                } else {
-                    playlists.push(card);
-                }
-            }
-        }
-    }
-
-    // Interleave 16:9 New Music Videos first, followed by YouTube Mix / Chart playlists so the
-    // Home section visually matches the YouTube Music tab (Image 1) while remaining compact.
-    let mut cards = Vec::new();
-    cards.extend(videos.into_iter().take(12));
-    cards.extend(playlists.into_iter().take(8));
-
-    if cards.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    Ok(vec![Shelf {
-        title: crate::tr!("nav-youtube-music-tab").to_owned(),
-        strapline: Some("MUZIZ VIDEO".to_owned()),
-        strap_thumb: None,
-        own: false,
-        speed_dial: false,
-        more: Some(ShelfMore {
-            label: crate::tr!("nav-see-more").to_owned(),
-            action: ShelfAction::Open(Target::Playlist(YT_VN_TOP_100_VIDEOS.to_owned())),
-        }),
-        kind: ShelfKind::Cards(cards),
-    }])
+    Ok(parse_youtube_music_featured_shelves(&resp))
 }
 
 fn parse_yt_lockup(lm: &Value, cid: &str, ctype: &str) -> Option<Card> {
@@ -765,11 +795,17 @@ fn parse_yt_lockup(lm: &Value, cid: &str, ctype: &str) -> Option<Card> {
         .collect();
 
     let mut meta_parts: Vec<String> = Vec::new();
-    let mut duration_text: Option<String> = None;
-    if let Some(overlays) = img["thumbnailViewModel"]["overlays"].as_array() {
+    let mut badge_text: Option<String> = None;
+    let overlays = img["thumbnailViewModel"]["overlays"]
+        .as_array()
+        .or_else(|| img["collectionThumbnailViewModel"]["primaryThumbnail"]["thumbnailViewModel"]["overlays"].as_array());
+    if let Some(overlays) = overlays {
         for ov in overlays {
             if let Some(txt) = ov["thumbnailOverlayBadgeViewModel"]["thumbnailBadges"][0]["thumbnailBadgeViewModel"]["text"].as_str() {
-                duration_text = Some(txt.trim().to_owned());
+                let t = txt.trim();
+                if !t.is_empty() {
+                    badge_text = Some(t.to_owned());
+                }
             }
         }
     }
@@ -778,12 +814,22 @@ fn parse_yt_lockup(lm: &Value, cid: &str, ctype: &str) -> Option<Card> {
         for row in rows {
             if let Some(parts) = row["metadataParts"].as_array() {
                 for p in parts {
-                    if let Some(txt) = p["text"]["content"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Some(raw_txt) = p["text"]["content"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        let lower = raw_txt.to_lowercase();
+                        if lower.contains("xem toàn bộ danh sách") || lower.contains("view full playlist") || lower.contains("cập nhật") || lower.contains("updated") {
+                            continue;
+                        }
+                        let txt = raw_txt
+                            .replace("YouTube Music", "Muziz")
+                            .replace("Youtube Music", "Muziz")
+                            .replace("YOUTUBE MUSIC", "MUZIZ");
                         if first_artist.is_none() {
                             let artist_id = p["text"]["commandRuns"][0]["onTap"]["innertubeCommand"]["browseEndpoint"]["browseId"].as_str().map(str::to_owned);
-                            first_artist = Some(Link { name: txt.to_owned(), id: artist_id });
+                            first_artist = Some(Link { name: txt.clone(), id: artist_id });
                         }
-                        meta_parts.push(txt.to_owned());
+                        if !meta_parts.iter().any(|existing| existing.eq_ignore_ascii_case(&txt)) {
+                            meta_parts.push(txt);
+                        }
                     }
                 }
             }
@@ -792,6 +838,12 @@ fn parse_yt_lockup(lm: &Value, cid: &str, ctype: &str) -> Option<Card> {
 
     let is_video = ctype == "LOCKUP_CONTENT_TYPE_VIDEO";
     let is_landscape = thumbs.iter().any(|t| t.height > 0 && t.width * 4 > t.height * 5);
+    if !is_video
+        && let Some(badge) = &badge_text
+        && !meta_parts.iter().any(|p| p == badge)
+    {
+        meta_parts.push(badge.clone());
+    }
     let subtitle = if meta_parts.is_empty() {
         if is_video { crate::tr!("nav-videos").to_owned() } else { crate::tr!("nav-playlists").to_owned() }
     } else {
@@ -800,7 +852,7 @@ fn parse_yt_lockup(lm: &Value, cid: &str, ctype: &str) -> Option<Card> {
 
     if is_video {
         let artists = first_artist.into_iter().collect();
-        let duration = duration_text.as_deref().and_then(parse_mmss);
+        let duration = badge_text.as_deref().and_then(parse_mmss);
         let track = Track {
             id: cid.to_owned(),
             title: title.clone(),
@@ -2568,7 +2620,7 @@ pub fn track_source_label(id: &str) -> &'static str {
     } else if id.starts_with("sc:") {
         "SoundCloud"
     } else {
-        "YouTube Music"
+        "Muziz"
     }
 }
 
@@ -3517,6 +3569,106 @@ mod tests {
     }
 
     #[test]
+    fn parses_youtube_music_featured_hits_and_trending_shelves() {
+        let mk_item = |cid: &str, title: &str, badge: &str| {
+            json!({
+                "richItemRenderer": {
+                    "content": {
+                        "lockupViewModel": {
+                            "contentId": cid,
+                            "contentType": "LOCKUP_CONTENT_TYPE_STATION",
+                            "metadata": {
+                                "lockupMetadataViewModel": {
+                                    "title": { "content": title },
+                                    "metadata": {
+                                        "contentMetadataViewModel": {
+                                            "metadataRows": [
+                                                { "metadataParts": [{ "text": { "content": "YouTube Music" } }] },
+                                                { "metadataParts": [{ "text": { "content": "Xem toàn bộ danh sách" } }] }
+                                            ]
+                                        }
+                                    }
+                                }
+                            },
+                            "contentImage": {
+                                "collectionThumbnailViewModel": {
+                                    "primaryThumbnail": {
+                                        "thumbnailViewModel": {
+                                            "image": { "sources": [{ "url": "https://i9.ytimg.com/cover.jpg", "width": 1200, "height": 1200 }] },
+                                            "overlays": [{
+                                                "thumbnailOverlayBadgeViewModel": {
+                                                    "thumbnailBadges": [{ "thumbnailBadgeViewModel": { "text": badge } }]
+                                                }
+                                            }]
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+        };
+        let raw = json!({
+            "contents": {
+                "twoColumnBrowseResultsRenderer": {
+                    "tabs": [{
+                        "tabRenderer": {
+                            "content": {
+                                "richGridRenderer": {
+                                    "contents": [
+                                        {
+                                            "richSectionRenderer": {
+                                                "content": {
+                                                    "richShelfRenderer": {
+                                                        "title": { "runs": [{ "text": "Bảng xếp hạng" }] },
+                                                        "contents": [mk_item("PL_skip", "100 video nhạc hàng đầu tại Việt Nam", "100 video")]
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        {
+                                            "richSectionRenderer": {
+                                                "content": {
+                                                    "richShelfRenderer": {
+                                                        "title": { "runs": [{ "text": "Những bản nhạc đình đám nhất hiện nay" }] },
+                                                        "contents": [mk_item("RDCLAK5uy_hit", "The Hit List", "60 bài hát")]
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        {
+                                            "richSectionRenderer": {
+                                                "content": {
+                                                    "richShelfRenderer": {
+                                                        "title": { "runs": [{ "text": "Những bài hát mới và thịnh hành" }] },
+                                                        "contents": [mk_item("RDCLAK5uy_rel", "RELEASED", "51 bài hát")]
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }]
+                }
+            }
+        });
+        let shelves = parse_youtube_music_featured_shelves(&raw);
+        assert_eq!(shelves.len(), 2);
+        assert_eq!(shelves[0].title, "Những bản nhạc đình đám nhất hiện nay");
+        assert_eq!(shelves[1].title, "Những bài hát mới và thịnh hành");
+        let ShelfKind::Cards(c0) = &shelves[0].kind else { panic!("expected cards") };
+        assert_eq!(c0[0].title, "The Hit List");
+        assert_eq!(c0[0].subtitle, "Muziz • 60 bài hát");
+        assert!(!c0[0].wide);
+        let ShelfKind::Cards(c1) = &shelves[1].kind else { panic!("expected cards") };
+        assert_eq!(c1[0].title, "RELEASED");
+        assert_eq!(c1[0].subtitle, "Muziz • 51 bài hát");
+    }
+
+    #[test]
     fn parses_all_youtube_videos_and_prioritizes_non_music_youtube_results() {
         let raw = json!({
             "contents": {
@@ -3763,7 +3915,7 @@ mod tests {
         assert_eq!(ids, vec!["am:1", "sp:2", "yt1", "zg:1:", "dz:1", "sc:1", "am:2"]);
         assert_eq!(track_source_label("am:1"), "Apple Music");
         assert_eq!(track_source_label("sp:2"), "Spotify");
-        assert_eq!(track_source_label("yt1"), "YouTube Music");
+        assert_eq!(track_source_label("yt1"), "Muziz");
         assert_eq!(track_source_label("zg:1:"), "Zing MP3");
         assert_eq!(track_source_label("dz:1"), "Deezer");
         assert_eq!(track_source_label("sc:1"), "SoundCloud");

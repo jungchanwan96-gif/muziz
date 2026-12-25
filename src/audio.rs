@@ -43,6 +43,9 @@ pub enum AudioCmd {
     Pause,
     Resume,
     Stop,
+    /// Stop current audio while preserving the displayed/video clock at `at` (e.g. resuming
+    /// a restored session mid-song so the Video tab doesn't jump to 0:00 and re-decode twice).
+    StopAt(Duration),
     /// Another song is on its way: with crossfade on, fade this one out instead of
     /// stopping it, and fade the next one in when it starts.
     Handoff,
@@ -2407,7 +2410,11 @@ fn run(
                 status.playing.store(false, Ordering::Relaxed);
                 status.set_position(0);
             }
-            Ok(cmd @ (AudioCmd::Stop | AudioCmd::Handoff)) => {
+            Ok(cmd @ (AudioCmd::Stop | AudioCmd::StopAt(_) | AudioCmd::Handoff)) => {
+                let stop_pos_ms = match cmd {
+                    AudioCmd::StopAt(at) => at.as_millis() as u64,
+                    _ => 0,
+                };
                 clear_queued(&mut queued, &mut prepare_sent, true);
                 let cast = match &output.remote {
                     Some(destination::Stream::Chromecast(cast)) => Some(cast),
@@ -2452,7 +2459,7 @@ fn run(
                     old.cancel();
                 }
                 status.playing.store(false, Ordering::Relaxed);
-                status.set_position(0);
+                status.set_position(stop_pos_ms);
             }
             Ok(cmd @ (AudioCmd::Seek(_) | AudioCmd::SeekLive { .. })) => {
                 let (pos, live) = match cmd {

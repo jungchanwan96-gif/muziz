@@ -2910,12 +2910,20 @@ impl eframe::App for App {
             }
         }
         if let Some(since) = self.pending_mini_after_fs {
+            crate::fullscreen::keep_morph_main_hidden();
             let still_fs = self.fullscreen || ctx.input(|i| i.viewport().fullscreen == Some(true));
-            if (!still_fs && now - since >= 0.18) || now - since >= 1.25 {
+            if !still_fs && now - since >= 0.06 {
                 self.pending_mini_after_fs = None;
                 self.set_mini(ctx, true, now);
+            } else if now - since >= 1.35 {
+                self.pending_mini_after_fs = None;
+                if still_fs {
+                    self.mini.cancel_fs_exit_morph();
+                } else {
+                    self.set_mini(ctx, true, now);
+                }
             } else {
-                ctx.request_repaint_after(Duration::from_millis(32));
+                ctx.request_repaint_after(Duration::from_millis(16));
             }
         }
         if let Some(on) = self.mini.take_request() {

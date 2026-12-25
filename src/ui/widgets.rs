@@ -614,6 +614,26 @@ pub fn linked_text(
     linked_text_opts(ui, pos, text, links, font, color, width, false, acts)
 }
 
+/// Replace upstream `"YouTube Music"` branding in display text with `"Muziz"`.
+pub(super) fn rebrand_text<'a>(s: &'a str) -> std::borrow::Cow<'a, str> {
+    if !s.contains("Music") && !s.contains("MUSIC") && !s.contains("music") {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    if !(s.contains("YouTube Music")
+        || s.contains("Youtube Music")
+        || s.contains("YOUTUBE MUSIC")
+        || s.contains("youtube music"))
+    {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    std::borrow::Cow::Owned(
+        s.replace("YouTube Music", "Muziz")
+            .replace("Youtube Music", "Muziz")
+            .replace("YOUTUBE MUSIC", "MUZIZ")
+            .replace("youtube music", "Muziz"),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn linked_text_opts(
     ui: &Ui,
@@ -626,6 +646,8 @@ pub fn linked_text_opts(
     from_mini: bool,
     acts: &mut Vec<Action>,
 ) -> Rect {
+    let text_cow = rebrand_text(text);
+    let text = text_cow.as_ref();
     let g = galley(ui, text, font, color, width);
     let rect = Rect::from_min_size(pos, g.size());
     // Names are found in the text as shown: right-to-left text is reordered, its names
@@ -637,7 +659,8 @@ pub fn linked_text_opts(
         if l.name.trim().is_empty() {
             continue;
         }
-        let name = crate::bidi::visual(&l.name);
+        let rebranded_name = rebrand_text(&l.name);
+        let name = crate::bidi::visual(rebranded_name.as_ref());
         let from = if rtl { 0 } else { search_from };
         let Some(off) = shown[from..].find(name.as_ref()) else { continue };
         let start = from + off;
@@ -2573,7 +2596,8 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pin: Option<Side>, a
     let title_px = cl.title_px.clamp(13.5, 14.0);
     let title_font = theme::weighted(cl.title_weight, title_px);
     let title_pos = pos2(rect.left(), img.bottom() + theme::SPACE_SM);
-    let (title_rect, _) = hover_marquee_text(ui, title_pos, &c.title, title_font, tcolor, card_w, card_hovered, resp.id.with("card-title-mq"), now);
+    let title_text = rebrand_text(&c.title);
+    let (title_rect, _) = hover_marquee_text(ui, title_pos, &title_text, title_font, tcolor, card_w, card_hovered, resp.id.with("card-title-mq"), now);
     let title_h = title_rect.height().max(title_px * 1.25);
     let sub_y = img.bottom() + theme::SPACE_MD + title_h;
     // A playlist kept downloaded is marked at the start of its subtitle.
@@ -2584,13 +2608,14 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pin: Option<Side>, a
     let sub_w = (card_w - 36.0 - mark_w).max(16.0);
     let sub_font = theme::type_subtitle();
     let sub_col = theme::text_subtitle();
-    let sub_nat_w = ui.painter().layout_no_wrap(c.subtitle.clone(), sub_font.clone(), sub_col).size().x;
+    let sub_text = rebrand_text(&c.subtitle);
+    let sub_nat_w = ui.painter().layout_no_wrap(sub_text.clone().into_owned(), sub_font.clone(), sub_col).size().x;
     let sub_mq_id = resp.id.with("card-sub-mq");
     if card_hovered && sub_nat_w > sub_w && !theme::anim_off() {
-        hover_marquee_text(ui, pos2(rect.left() + mark_w, sub_y), &c.subtitle, sub_font, sub_col, sub_w, true, sub_mq_id, now);
+        hover_marquee_text(ui, pos2(rect.left() + mark_w, sub_y), &sub_text, sub_font, sub_col, sub_w, true, sub_mq_id, now);
     } else {
         ui.ctx().data_mut(|d| d.remove_temp::<f64>(egui::Id::unique(("hover-marquee-start", sub_mq_id))));
-        linked_text(ui, pos2(rect.left() + mark_w, sub_y), &c.subtitle, &c.links, sub_font, sub_col, sub_w, acts);
+        linked_text(ui, pos2(rect.left() + mark_w, sub_y), &sub_text, &c.links, sub_font, sub_col, sub_w, acts);
     }
     // On the subtitle line, whose width leaves room for it, so a two-line title never sits under it.
     let more_rect = Rect::from_center_size(pos2(rect.right() - 16.0, sub_y + 8.0), Vec2::splat(30.0));
@@ -4294,11 +4319,13 @@ pub fn shelf_header_action(ui: &mut Ui, title: &str, strap: Option<&str>, strap_
         ui.vertical(|ui| {
             ui.set_max_width((ui.available_width() - room).max(40.0));
             if let Some(s) = strap {
+                let s = rebrand_text(s);
                 ui.label(egui::RichText::new(s.to_uppercase()).font(theme::type_meta()).color(theme::text_meta()));
             }
             let title_px = (look.heading_px * 0.84).clamp(18.0, 20.0);
+            let title_rebranded = rebrand_text(title);
             ui.label(
-                egui::RichText::new(title.to_uppercase())
+                egui::RichText::new(title_rebranded.to_uppercase())
                     .font(theme::display(title_px))
                     .extra_letter_spacing(0.045 * title_px)
                     .line_height(Some(title_px * 1.42))

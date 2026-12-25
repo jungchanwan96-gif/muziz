@@ -1202,16 +1202,37 @@ fn run_hls(
 }
 
 async fn fetch_segment_async(http: &reqwest::Client, url: &str) -> anyhow::Result<Vec<u8>> {
+    let mut cur_url = crate::stream::prefer_healthy_host(url);
     let mut tries = 0u32;
     loop {
+        let has_backup = crate::stream::second_host(&cur_url).is_some();
+        let head_timeout = if has_backup { crate::stream::FIRST_BYTE_FAILOVER } else { Duration::from_secs(15) };
         let res = async {
-            let resp = http.get(url).header("User-Agent", crate::innertube::UA).timeout(Duration::from_secs(15)).send().await?.error_for_status()?;
-            anyhow::Ok(resp.bytes().await?.to_vec())
+            let resp = tokio::time::timeout(
+                head_timeout,
+                http.get(&cur_url).header("User-Agent", crate::innertube::UA).send(),
+            )
+            .await
+            .map_err(|_| anyhow::anyhow!("HLS segment header timeout"))??
+            .error_for_status()?;
+            let bytes = tokio::time::timeout(Duration::from_secs(15), resp.bytes())
+                .await
+                .map_err(|_| anyhow::anyhow!("HLS segment body timeout"))??;
+            anyhow::Ok(bytes.to_vec())
         }
         .await;
         match res {
             Ok(data) => return Ok(data),
             Err(e) => {
+                if let Some(next) = crate::stream::second_host(&cur_url)
+                    && !e.downcast_ref::<reqwest::Error>().is_some_and(|re| re.status().is_some_and(|s| s.is_client_error()))
+                {
+                    if let Some(h) = cur_url.split_once("://").and_then(|(_, r)| r.split(['/', ':', '?']).next()) {
+                        crate::stream::note_stalled_host(h);
+                    }
+                    cur_url = next;
+                    continue;
+                }
                 if e.downcast_ref::<reqwest::Error>().is_some_and(|re| re.status().is_some_and(|s| s.is_client_error())) {
                     return Err(e);
                 }
@@ -1265,15 +1286,27 @@ async fn fetch_range_async(http: &reqwest::Client, url: &str, from: u64, to: u64
 }
 
 fn download_segment(rt: &tokio::runtime::Runtime, http: &reqwest::Client, url: &str, cancel: impl Fn() -> bool) -> anyhow::Result<Option<Vec<u8>>> {
+    let mut cur_url = crate::stream::prefer_healthy_host(url);
     let mut tries = 0u32;
     loop {
         if cancel() {
             return Ok(None);
         }
+        let has_backup = crate::stream::second_host(&cur_url).is_some();
+        let head_timeout = if has_backup { crate::stream::FIRST_BYTE_FAILOVER } else { Duration::from_secs(15) };
         let res = rt.block_on(async {
-            let mut resp = http.get(url).header("User-Agent", crate::innertube::UA).timeout(Duration::from_secs(15)).send().await?.error_for_status()?;
+            let mut resp = tokio::time::timeout(
+                head_timeout,
+                http.get(&cur_url).header("User-Agent", crate::innertube::UA).send(),
+            )
+            .await
+            .map_err(|_| anyhow::anyhow!("HLS segment header timeout"))??
+            .error_for_status()?;
             let mut buf = resp.content_length().map(|n| Vec::with_capacity(n as usize)).unwrap_or_default();
-            while let Some(chunk) = resp.chunk().await? {
+            while let Some(chunk) = tokio::time::timeout(Duration::from_secs(15), resp.chunk())
+                .await
+                .map_err(|_| anyhow::anyhow!("HLS segment chunk timeout"))??
+            {
                 buf.extend_from_slice(&chunk);
                 if cancel() {
                     return anyhow::Ok(None);
@@ -1284,6 +1317,15 @@ fn download_segment(rt: &tokio::runtime::Runtime, http: &reqwest::Client, url: &
         match res {
             Ok(data) => return Ok(data),
             Err(e) => {
+                if let Some(next) = crate::stream::second_host(&cur_url)
+                    && !e.downcast_ref::<reqwest::Error>().is_some_and(|re| re.status().is_some_and(|s| s.is_client_error()))
+                {
+                    if let Some(h) = cur_url.split_once("://").and_then(|(_, r)| r.split(['/', ':', '?']).next()) {
+                        crate::stream::note_stalled_host(h);
+                    }
+                    cur_url = next;
+                    continue;
+                }
                 if e.downcast_ref::<reqwest::Error>().is_some_and(|re| re.status().is_some_and(|s| s.is_client_error())) {
                     return Err(e);
                 }

@@ -174,7 +174,7 @@ impl Provider {
             Provider::NeteaseWord | Provider::NeteaseSynced | Provider::NeteasePlain => "NetEase Cloud Music",
             Provider::OriginalRetimed => crate::tr!("player-lyrics-original-retimed"),
             Provider::YoutubeCaptions => "YouTube Video (CC)",
-            Provider::YoutubePlain => "YouTube Music",
+            Provider::YoutubePlain => "Muziz",
             Provider::MusixmatchSaved => "Musixmatch",
         }
     }
@@ -482,103 +482,189 @@ impl Client {
         }
     }
 
-    /// Every source's lyrics for a song: the Better Lyrics stream, Unison and `youtube`
-    /// (YouTube Music's own, from `ytm::lyrics`) together, then LRCLib directly if the
-    /// stream brought nothing from it.
-    pub async fn fetch(&self, q: &Query<'_>, youtube: impl Future<Output = anyhow::Result<Option<String>>>) -> anyhow::Result<LyricsSet> {
+    /// Fast memory + disk cache lookup for `video_id` without issuing any network requests.
+    pub async fn cached(&self, video_id: &str) -> Option<LyricsSet> {
         let netease_on = NETEASE_ENABLED.load(Ordering::Relaxed);
-        if let Some((_, _, l)) = self.recent.lock().unwrap().iter().find(|(id, on, _)| id == q.video_id && *on == netease_on) {
-            return Ok(l.clone());
+        if let Some((_, _, l)) = self.recent.lock().unwrap().iter().find(|(id, on, _)| id == video_id && *on == netease_on) {
+            return Some(l.clone());
         }
         let kept = tokio::task::spawn_blocking({
-            let (disk, id) = (self.disk.clone(), q.video_id.to_owned());
+            let (disk, id) = (self.disk.clone(), video_id.to_owned());
             move || disk.load(&id, netease_on, crate::unix_secs())
         })
         .await
         .ok()
-        .flatten();
-        if let Some(set) = kept {
-            log::info!("lyrics cache: hit for {} ({} sources)", q.video_id, set.sources.len());
-            if !set.sources.is_empty() {
-                self.remember(q.video_id, netease_on, &set);
-            }
+        .flatten()?;
+        log::info!("lyrics cache: hit for {video_id} ({} sources)", kept.sources.len());
+        if !kept.sources.is_empty() {
+            self.remember(video_id, netease_on, &kept);
+        }
+        Some(kept)
+    }
+
+    /// Update the in-memory (and optionally on-disk) cache entry for `video_id`.
+    pub fn cache_update(&self, video_id: &str, set: &LyricsSet, persist: bool) {
+        let netease_on = NETEASE_ENABLED.load(Ordering::Relaxed);
+        if !set.sources.is_empty() {
+            self.remember(video_id, netease_on, set);
+        }
+        if persist {
+            let (disk, id, keep) = (self.disk.clone(), video_id.to_owned(), set.clone());
+            tokio::task::spawn_blocking(move || disk.store(&id, netease_on, &keep, crate::unix_secs()));
+        }
+    }
+
+    /// Every source's lyrics for a song: the Better Lyrics stream, Unison, LRCLib, LyricsPlus,
+    /// Apple Music, and `youtube` together.
+    #[allow(dead_code)]
+    pub async fn fetch(&self, q: &Query<'_>, youtube: impl Future<Output = anyhow::Result<Option<String>>> + Send) -> anyhow::Result<LyricsSet> {
+        self.fetch_streaming(q, youtube, async { None }, |_| {}).await
+    }
+
+    /// Fetch lyrics from every provider concurrently from `t = 0`, invoking `on_partial`
+    /// as soon as the fastest usable source lands (typically ~0.3–0.6s) and again whenever
+    /// a higher-priority source arrives, so the UI never blocks on slow fallback timeouts.
+    pub async fn fetch_streaming<F>(
+        &self,
+        q: &Query<'_>,
+        youtube: impl Future<Output = anyhow::Result<Option<String>>> + Send,
+        captions: impl Future<Output = Option<Lyrics>> + Send,
+        mut on_partial: F,
+    ) -> anyhow::Result<LyricsSet>
+    where
+        F: FnMut(LyricsSet),
+    {
+        use futures_util::stream::{FuturesUnordered, StreamExt};
+        use std::pin::Pin;
+
+        let netease_on = NETEASE_ENABLED.load(Ordering::Relaxed);
+        if let Some(set) = self.cached(q.video_id).await {
             return Ok(set);
         }
         log::info!("lyrics cache: miss for {}", q.video_id);
-        let netease = async {
-            if netease_on { self.fetch_netease(q).await } else { Ok(vec![]) }
-        };
-        let (stream, unison, lyricsplus, apple, youtube, netease) = tokio::join!(
-            self.fetch_stream(q),
-            self.fetch_unison(q),
-            self.fetch_lyricsplus(q),
-            self.fetch_apple_music(q),
-            youtube,
-            netease,
-        );
-        let mut sources = Vec::new();
-        // Whether every source answered, a "no lyrics" included: what's kept on disk is
-        // only what nothing failed to add to.
-        let mut all_ok = true;
-        match stream {
-            Ok((s, clean)) => {
-                all_ok &= clean;
-                sources.extend(s);
-            }
-            Err(e) => {
-                all_ok = false;
-                log::warn!("better lyrics failed: {e:#}");
-            }
-        }
-        match unison {
-            Ok(s) => sources.extend(s),
-            Err(e) => {
-                all_ok = false;
-                log::info!("unison: {e:#}");
-            }
-        }
-        match lyricsplus {
-            Ok(s) => sources.extend(s),
-            Err(e) => {
-                all_ok = false;
-                log::info!("lyricsplus: {e:#}");
-            }
-        }
-        match apple {
-            Ok(s) => sources.extend(s),
-            Err(e) => {
-                all_ok = false;
-                log::info!("apple music: {e:#}");
-            }
-        }
-        match youtube {
-            Ok(text) => sources.extend(text.and_then(|t| Lyrics::new(Provider::YoutubePlain, parse_plain(&t), None, vec![]))),
-            Err(e) => {
-                all_ok = false;
-                log::info!("youtube lyrics: {e:#}");
-            }
-        }
-        match netease {
-            Ok(source) => sources.extend(source),
-            Err(err) => {
-                all_ok = false;
-                log::info!("NetEase lyrics: {err:#}");
-            }
-        }
-        // The stream asks LRCLib by YouTube's own title, which misses "Song (Official
-        // Video)" and "Artist - Song"; and when the stream fails, LRCLib still answers.
-        if !sources.iter().any(|l| matches!(l.provider, Provider::LrclibSynced | Provider::LrclibPlain)) {
-            match self.fetch_lrclib(q).await {
-                Ok(s) => sources.extend(s),
+        let started = std::time::Instant::now();
+
+        type TaskFut<'a> = Pin<Box<dyn Future<Output = (Vec<Lyrics>, bool)> + Send + 'a>>;
+        let mut futs: FuturesUnordered<TaskFut<'_>> = FuturesUnordered::new();
+
+        futs.push(Box::pin(async move {
+            match self.fetch_stream(q).await {
+                Ok((s, clean)) => (s, clean),
                 Err(e) => {
-                    all_ok = false;
+                    log::warn!("better lyrics failed: {e:#}");
+                    (Vec::new(), false)
+                }
+            }
+        }));
+        futs.push(Box::pin(async move {
+            match self.fetch_lrclib(q).await {
+                Ok(s) => (s, true),
+                Err(e) => {
                     log::info!("lrclib: {e:#}");
+                    (Vec::new(), false)
+                }
+            }
+        }));
+        futs.push(Box::pin(async move {
+            match self.fetch_lyricsplus(q).await {
+                Ok(s) => (s, true),
+                Err(e) => {
+                    log::info!("lyricsplus: {e:#}");
+                    (Vec::new(), false)
+                }
+            }
+        }));
+        futs.push(Box::pin(async move {
+            match self.fetch_unison(q).await {
+                Ok(s) => (s, true),
+                Err(e) => {
+                    log::info!("unison: {e:#}");
+                    (Vec::new(), false)
+                }
+            }
+        }));
+        futs.push(Box::pin(async move {
+            match self.fetch_apple_music(q).await {
+                Ok(s) => (s, true),
+                Err(e) => {
+                    log::info!("apple music: {e:#}");
+                    (Vec::new(), false)
+                }
+            }
+        }));
+        futs.push(Box::pin(async move {
+            match youtube.await {
+                Ok(text) => (text.and_then(|t| Lyrics::new(Provider::YoutubePlain, parse_plain(&t), None, vec![])).into_iter().collect(), true),
+                Err(e) => {
+                    log::info!("youtube lyrics: {e:#}");
+                    (Vec::new(), false)
+                }
+            }
+        }));
+        futs.push(Box::pin(async move {
+            match captions.await {
+                Some(cc) => {
+                    log::info!("lyrics: found official YouTube Video CC ({} lines) for {}", cc.lines.len(), q.video_id);
+                    (vec![cc], true)
+                }
+                None => (Vec::new(), true),
+            }
+        }));
+        if netease_on {
+            futs.push(Box::pin(async move {
+                match self.fetch_netease(q).await {
+                    Ok(s) => (s, true),
+                    Err(e) => {
+                        log::info!("NetEase lyrics: {e:#}");
+                        (Vec::new(), false)
+                    }
+                }
+            }));
+        }
+
+        let mut sources: Vec<Lyrics> = Vec::new();
+        let mut all_ok = true;
+        let mut emitted_best: Option<(bool, usize)> = None;
+
+        let rank_of = |p: Provider| Provider::ALL.iter().position(|x| *x == p).unwrap_or(usize::MAX);
+        let merge_unique = |dst: &mut Vec<Lyrics>, incoming: Vec<Lyrics>| {
+            for item in incoming {
+                if !dst.iter().any(|e| e.provider == item.provider) {
+                    dst.push(item);
+                }
+            }
+        };
+
+        while let Some((batch, ok)) = futs.next().await {
+            all_ok &= ok;
+            if batch.is_empty() {
+                continue;
+            }
+            merge_unique(&mut sources, batch);
+            let mut snap = sources.clone();
+            sanitize_sources(&mut snap, q);
+            snap.sort_by_key(|l| rank_of(l.provider));
+            if let Some(top) = snap.first() {
+                let is_synced = top.sync != Sync::None;
+                let key = (is_synced, rank_of(top.provider));
+                let improved = match emitted_best {
+                    None => is_synced || started.elapsed() >= Duration::from_millis(1200),
+                    Some((prev_synced, prev_rank)) => (is_synced && !prev_synced) || (is_synced == prev_synced && key.1 < prev_rank),
+                };
+                if improved {
+                    emitted_best = Some(key);
+                    on_partial(LyricsSet { sources: snap });
                 }
             }
         }
+
         if let Some((title, edit, duration)) = original_lookup(q, &sources) {
             match self.search_lrclib(&title, q.main_artist).await {
-                Ok(hits) => sources.extend(from_lrclib_original(&hits, &title, q.main_artist, edit, duration)),
+                Ok(hits) => {
+                    if let Some(orig) = from_lrclib_original(&hits, &title, q.main_artist, edit, duration) {
+                        merge_unique(&mut sources, vec![orig]);
+                    }
+                }
                 Err(e) => {
                     all_ok = false;
                     log::info!("lrclib original: {e:#}");
@@ -587,7 +673,7 @@ impl Client {
         }
         if !sources.iter().any(usable) {
             match self.fetch_lyrics_ovh(q).await {
-                Ok(s) => sources.extend(s),
+                Ok(s) => merge_unique(&mut sources, s),
                 Err(e) => {
                     all_ok = false;
                     log::info!("lyrics.ovh: {e:#}");
@@ -595,9 +681,12 @@ impl Client {
             }
         }
         sanitize_sources(&mut sources, q);
-        sources.sort_by_key(|l| Provider::ALL.iter().position(|p| *p == l.provider));
+        sources.sort_by_key(|l| rank_of(l.provider));
         let set = LyricsSet { sources };
-        if crate::lyrics_cache::cacheable(all_ok, q.duration) {
+        // Cache to disk when every source succeeded OR when we already secured timed/synced lyrics
+        // (so a flaky fallback like lyrics.ovh timing out doesn't force a slow cold re-fetch next time).
+        let has_synced = set.sources.iter().any(|l| l.sync != Sync::None);
+        if crate::lyrics_cache::cacheable(all_ok, q.duration) || (has_synced && q.duration.is_some_and(|d| d > 0)) {
             let (disk, id, keep) = (self.disk.clone(), q.video_id.to_owned(), set.clone());
             tokio::task::spawn_blocking(move || disk.store(&id, netease_on, &keep, crate::unix_secs()));
         } else {
@@ -611,6 +700,7 @@ impl Client {
 
     fn remember(&self, video_id: &str, netease_on: bool, set: &LyricsSet) {
         let mut recent = self.recent.lock().unwrap();
+        recent.retain(|(id, on, _)| !(id == video_id && *on == netease_on));
         if recent.len() == RECENT {
             recent.pop_front();
         }
@@ -653,7 +743,7 @@ impl Client {
             return Ok(None);
         }
         let next = if direct { "asking the API directly" } else { "no direct fallback" };
-        let sent = self.http.post(format!("{base}v2/lyrics")).header(reqwest::header::USER_AGENT, USER_AGENT).form(form).timeout(Duration::from_secs(20)).send().await;
+        let sent = self.http.post(format!("{base}v2/lyrics")).header(reqwest::header::USER_AGENT, USER_AGENT).form(form).timeout(Duration::from_secs(6)).send().await;
         let resp = match sent {
             Ok(r) => r,
             Err(e) => {
@@ -791,7 +881,7 @@ impl Client {
         }
         let mut last_err = None;
         for url in urls {
-            match self.http.get(&url).query(&params).timeout(Duration::from_secs(10)).send().await {
+            match self.http.get(&url).query(&params).timeout(Duration::from_secs(5)).send().await {
                 Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
                     crate::source_health::record_ok("unison");
                     return Ok(vec![]);
@@ -835,7 +925,7 @@ impl Client {
                 .query(&[("track_name", title), ("artist_name", artist)])
                 // LRCLib asks clients to say who they are.
                 .header(reqwest::header::USER_AGENT, concat!("Muziz/", env!("CARGO_PKG_VERSION"), " (https://github.com/jungchanwan96-gif/muziz)"))
-                .timeout(Duration::from_secs(10))
+                .timeout(Duration::from_millis(4500))
                 .send()
                 .await;
             match res {
@@ -872,7 +962,7 @@ impl Client {
         }
         let mut last_err = None;
         for url in urls {
-            match self.http.get(&url).query(&params).header(reqwest::header::USER_AGENT, USER_AGENT).timeout(Duration::from_secs(9)).send().await {
+            match self.http.get(&url).query(&params).header(reqwest::header::USER_AGENT, USER_AGENT).timeout(Duration::from_secs(5)).send().await {
                 Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
                     crate::source_health::record_ok("lyricsplus");
                     return Ok(vec![]);
@@ -906,7 +996,7 @@ impl Client {
             .get(ITUNES_SEARCH)
             .query(&[("term", term.as_str()), ("media", "music"), ("entity", "song"), ("limit", "10")])
             .header(reqwest::header::USER_AGENT, USER_AGENT)
-            .timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(4))
             .send()
             .await?
             .error_for_status()?
@@ -922,7 +1012,7 @@ impl Client {
                     .get(url)
                     .query(&[("id", id.to_string().as_str()), ("ttml", "true"), ("v", "2")])
                     .header(reqwest::header::USER_AGENT, USER_AGENT)
-                    .timeout(Duration::from_secs(6))
+                    .timeout(Duration::from_secs(4))
                     .send()
                     .await
                 {
@@ -970,7 +1060,7 @@ impl Client {
             if url.path_segments_mut().map(|mut p| { p.pop_if_empty().extend([artist, title]); }).is_err() {
                 continue;
             }
-            match self.http.get(url).header(reqwest::header::USER_AGENT, USER_AGENT).timeout(Duration::from_secs(5)).send().await {
+            match self.http.get(url).header(reqwest::header::USER_AGENT, USER_AGENT).timeout(Duration::from_millis(3500)).send().await {
                 Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => {
                     crate::source_health::record_ok("lyrics_ovh");
                     return Ok(vec![]);

@@ -869,31 +869,8 @@ impl App {
         }
     }
 
-    /// Into the mini player or back. Exit both app & OS/system fullscreen first and wait for
-    /// macOS to leave the Fullscreen Space so Mini View never lands on an empty black Space.
-    pub(super) fn set_mini(&mut self, ctx: &egui::Context, on: bool, now: f64) {
-        if on == self.mini.active() {
-            return;
-        }
-        if !on {
-            self.pending_mini_after_fs = None;
-        }
-        let os_fs = ctx.input(|i| i.viewport().fullscreen == Some(true));
-        if on && (self.fullscreen || os_fs) {
-            self.set_fullscreen(ctx, false);
-            self.pending_mini_after_fs = Some(now);
-            ctx.request_repaint_after(Duration::from_millis(32));
-            return;
-        }
-        if on && !self.pending_unlikes().is_empty() {
-            self.toast = None;
-            self.settle();
-        }
-        // With a video on show, the mini player is that video (picture in picture), even if
-        // Now Playing was collapsed to the bottom bar while keeping video mode on.
-        let video = on && self.shown_video().is_some();
-        let morph_art = self
-            .cover_colours()
+    fn build_morph_art(&self) -> super::mini::MorphArt {
+        self.cover_colours()
             .map(|art| super::mini::MorphArt {
                 bg_rgb: [art.mini_bg.deep_dark.r(), art.mini_bg.deep_dark.g(), art.mini_bg.deep_dark.b()],
                 accent_rgb: [art.accent.r(), art.accent.g(), art.accent.b()],
@@ -903,8 +880,38 @@ impl App {
             .unwrap_or_else(|| {
                 let a = self.accent_color();
                 super::mini::MorphArt { bg_rgb: [18, 18, 24], accent_rgb: [a.r(), a.g(), a.b()], bg_rgba: None, cover_rgba: None }
-            });
-        self.mini.set_morph_art(morph_art);
+            })
+    }
+
+    /// Into the mini player or back. When leaving macOS Fullscreen, start the single-step GPU
+    /// morph overlay immediately (hiding the main window across the Space slide) so the user
+    /// never sees the intermediate normal-size window shrink before landing in Mini View.
+    pub(super) fn set_mini(&mut self, ctx: &egui::Context, on: bool, now: f64) {
+        if on == self.mini.active() {
+            return;
+        }
+        if !on {
+            self.pending_mini_after_fs = None;
+            self.mini.cancel_fs_exit_morph();
+        }
+        let os_fs = ctx.input(|i| i.viewport().fullscreen == Some(true));
+        if on && (self.fullscreen || os_fs) {
+            let video = self.shown_video().is_some();
+            self.mini.set_morph_art(self.build_morph_art());
+            self.mini.start_fullscreen_exit_morph(ctx, video);
+            self.set_fullscreen(ctx, false);
+            self.pending_mini_after_fs = Some(now);
+            ctx.request_repaint_after(Duration::from_millis(16));
+            return;
+        }
+        if on && !self.pending_unlikes().is_empty() {
+            self.toast = None;
+            self.settle();
+        }
+        // With a video on show, the mini player is that video (picture in picture), even if
+        // Now Playing was collapsed to the bottom bar while keeping video mode on.
+        let video = on && self.shown_video().is_some();
+        self.mini.set_morph_art(self.build_morph_art());
         self.mini.toggle(ctx, now, video);
     }
 

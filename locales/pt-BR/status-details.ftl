@@ -1,6 +1,6 @@
 ### App interface.
 
-status-upload-complete = Envio concluído ({ $count }). O YouTube Music pode levar um minuto para processar as faixas.
+status-upload-complete = Envio concluído ({ $count }). O Muziz pode levar um minuto para processar as faixas.
 status-upload-failed = Falha no envio: { $details }
 status-upload-partial = Enviadas: { $count }. Falhas: { $details }
 status-upload-duplicate = { $name } (já está nos seus envios)
@@ -14,15 +14,15 @@ status-playlist-updated = Playlist atualizada
 status-picture-unreadable = Não foi possível ler essa imagem. Tente JPEG, PNG ou WebP.
 status-playlist-sorted = Playlist ordenada
 status-playlist-sort-failed = Não foi possível ordenar a playlist
-status-playlist-move-failed = O YouTube Music não salvou a mudança de ordem
+status-playlist-move-failed = O Muziz não salvou a mudança de ordem
 status-library-saved = Salvo na biblioteca
 status-library-removed = Removido da biblioteca
 status-unsubscribed = Inscrição cancelada
 status-subscribe-failed = Não foi possível se inscrever
 status-unsubscribe-failed = Não foi possível cancelar a inscrição
 status-like-success = Curtidas adicionadas: { $count }
-status-like-refused = O YouTube Music não aceitou a alteração. Tente novamente mais tarde.
-status-refused-count = Recusadas pelo YouTube Music: { $count }
+status-like-refused = O Muziz não aceitou a alteração. Tente novamente mais tarde.
+status-refused-count = Recusadas pelo Muziz: { $count }
 status-removed-liked = Removido das faixas curtidas
 status-download-batch = Baixando faixas: { $count }
 status-download-collection = Baixando de “{ $title }”: { $count }
@@ -32,7 +32,7 @@ status-download-name-already = “{ $title }” já foi baixado
 status-download-done = Baixado{ $name }: { $songs }
 status-download-already-count = { $count } já estavam lá
 status-download-fail-count = Não foi possível baixar { $count } ({ $details })
-status-play-premium = “{ $title }” requer YouTube Music Premium
+status-play-premium = “{ $title }” requer Muziz Premium
 status-play-sign-in = Entre para tocar “{ $title }”
 status-age-restricted = tem restrição de idade
 status-songs = { $count ->

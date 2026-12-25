@@ -503,17 +503,22 @@ impl App {
             }
             Resp::Lyrics { video_id, lyrics } => {
                 if self.playing_id() == Some(video_id.as_str()) {
+                    let prev_sig = self.lyrics.as_ref().filter(|(id, _)| *id == video_id).map(|(_, old)| {
+                        (self.lyric_prefs.choose(&video_id, old), old.sources.len())
+                    });
                     let available = self.lyric_prefs.available(&lyrics);
                     let shown = self.lyric_prefs.choose(&video_id, &lyrics);
-                    let missing: Vec<&str> = self.lyric_prefs.order.iter().filter(|(p, on)| *on && !available.contains(p)).map(|(p, _)| p.key()).collect();
-                    log::info!(
-                        "lyrics: showing {} ({}/{}); available: {}; no lyrics from: {}",
-                        shown.map_or("nothing", |p| p.key()),
-                        shown.and_then(|p| available.iter().position(|x| *x == p)).map_or(0, |i| i + 1),
-                        available.len(),
-                        available.iter().map(|p| p.key()).collect::<Vec<_>>().join(", "),
-                        missing.join(", ")
-                    );
+                    if prev_sig != Some((shown, lyrics.sources.len())) {
+                        let missing: Vec<&str> = self.lyric_prefs.order.iter().filter(|(p, on)| *on && !available.contains(p)).map(|(p, _)| p.key()).collect();
+                        log::info!(
+                            "lyrics: showing {} ({}/{}); available: {}; no lyrics from: {}",
+                            shown.map_or("nothing", |p| p.key()),
+                            shown.and_then(|p| available.iter().position(|x| *x == p)).map_or(0, |i| i + 1),
+                            available.len(),
+                            available.iter().map(|p| p.key()).collect::<Vec<_>>().join(", "),
+                            missing.join(", ")
+                        );
+                    }
                     self.lyrics = Some((video_id, lyrics));
                 }
             }

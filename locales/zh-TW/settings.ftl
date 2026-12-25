@@ -89,11 +89,11 @@ settings-ratings-list-icons-desc = 在時間長度旁顯示評分。停在還沒
 settings-ratings-dim-disliked = 調暗不喜歡的歌
 settings-ratings-dim-disliked-desc = 在歌曲清單裡用比較淡的顏色顯示不喜歡的歌。
 settings-ratings-skip-disliked = 按不喜歡就跳下一首
-settings-ratings-skip-disliked-desc = YouTube Music 確認不喜歡後就往前跳。一起聽裡的來賓會跟著主持人的播放。
+settings-ratings-skip-disliked-desc = Muziz 確認不喜歡後就往前跳。一起聽裡的來賓會跟著主持人的播放。
 settings-ratings-dislike-notices = 不喜歡通知
 settings-ratings-dislike-notices-desc = 存下或移除不喜歡時顯示訊息。
 settings-ratings-unlike-notices = 移除喜歡通知
-settings-ratings-unlike-notices-desc = 在將移除同步到 YouTube Music 之前，先顯示復原按鈕。
+settings-ratings-unlike-notices-desc = 在將移除同步到 Muziz 之前，先顯示復原按鈕。
 settings-ratings-safe-likes = 保護喜歡的歌
 settings-ratings-safe-likes-desc = 要按住喜歡按鈕才會移除喜歡。
 settings-ratings-hold-to-remove = 按住以移除喜歡
@@ -120,7 +120,7 @@ settings-windows-default = Windows 預設
 settings-system-default = 系統預設
 settings-not-connected = { $name }（未連線）
 settings-normalization-off-desc = 歌曲照做好時的大小聲播。「一般」把它們拉到同一響度，「安靜」拉到同一個比較小聲的響度。
-settings-normalization-normal-desc = 歌曲都用同樣響度播：太大聲的轉小（和 YouTube Music 一樣），太小聲的最多轉大 6 dB。
+settings-normalization-normal-desc = 歌曲都用同樣響度播：太大聲的轉小（和 Muziz 一樣），太小聲的最多轉大 6 dB。
 settings-normalization-quiet-desc = 歌曲都用同一個比較小聲的響度播：大聲的再往下壓，小聲的就很少需要轉大了。
 # After the level's description, while a song plays: what normalization does to it. { $db } is a number of decibels, such as 3.2.
 settings-normalization-song-no-figure = 這首歌：YouTube 沒有給響度資訊，照原樣播。
@@ -365,14 +365,14 @@ settings-listenbrainz-not-a-server = 該伺服器位址未以 ListenBrainz API �
 # { $language } is the system's language, in its own name.
 settings-language-system = 跟隨系統（{ $language }）
 settings-language = 語言
-settings-language-desc = 應用程式自己的文字。歌名、人名和 YouTube Music 的內容區塊用下面的歌曲資訊語言。
+settings-language-desc = 應用程式自己的文字。歌名、人名和 Muziz 的內容區塊用下面的歌曲資訊語言。
 settings-language-restart-desc = 下次啟動時應用程式才換語言。
 
 ## Song info: the language and country YouTube Music answers in. Separate from Language above.
 
 settings-song-info = 歌曲資訊
 settings-song-info-language = 歌曲資訊語言
-settings-song-info-language-desc = 歌名、藝人和專輯名，還有 YouTube Music 內容區塊的語言，有那個語言的翻譯才會用。
+settings-song-info-language-desc = 歌名、藝人和專輯名，還有 Muziz 內容區塊的語言，有那個語言的翻譯才會用。
 settings-song-info-country = 歌曲資訊地區
 settings-song-info-country-desc = 排行榜和推薦要用的地區。
 
@@ -471,10 +471,10 @@ settings-save = 儲存
 settings-proxy-password-note = 位址裡的密碼存在 Windows 認證管理員裡。
 settings-proxy-password-note-system = 位址裡的密碼存在系統鑰匙圈裡；不能用時，就存在只有你能讀的檔案裡。
 settings-checking = 檢查中…
-settings-proxy-test-desc = 檢查 YouTube Music 透過這個設定回不回應。
+settings-proxy-test-desc = 檢查 Muziz 透過這個設定回不回應。
 settings-test-connection = 測試連線
 settings-test = 測試
-settings-test-working = 可以用：YouTube Music 在 { $ms } 毫秒內回應了。
+settings-test-working = 可以用：Muziz 在 { $ms } 毫秒內回應了。
 settings-test-failed = 連不上：{ $error }
 # Under the proxy address, when it isn't one.
 settings-proxy-not-an-address = 那不是 Proxy 位址，例如 http://127.0.0.1:8080
@@ -539,7 +539,7 @@ settings-another-copy-arch = Arch 套件那份
 settings-another-copy-rpm = .rpm 那份
 ## About
 
-settings-about-tagline = 又快又原生的 YouTube Music 客戶端。
+settings-about-tagline = 又快又原生的 Muziz 客戶端。
 settings-copy = 複製
 settings-copy-version-tip = 按兩下複製版本
 settings-version-copied = 已複製版本

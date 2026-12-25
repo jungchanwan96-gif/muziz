@@ -89,11 +89,11 @@ settings-ratings-list-icons-desc = Tampilkan penilaian di samping durasi. Arahka
 settings-ratings-dim-disliked = Redupkan lagu yang tidak disuka
 settings-ratings-dim-disliked-desc = Lagu yang tidak Anda sukai ditampilkan dengan warna pudar di daftar lagu.
 settings-ratings-skip-disliked = Tidak suka langsung lompat ke lagu berikutnya
-settings-ratings-skip-disliked-desc = Lanjut ke lagu berikutnya setelah YouTube Music mengonfirmasi tidak suka. Tamu di Mendengarkan bersama mengikuti pemutaran host.
+settings-ratings-skip-disliked-desc = Lanjut ke lagu berikutnya setelah Muziz mengonfirmasi tidak suka. Tamu di Mendengarkan bersama mengikuti pemutaran host.
 settings-ratings-dislike-notices = Notifikasi tidak suka
 settings-ratings-dislike-notices-desc = Munculkan pesan saat "tidak suka" disimpan atau dibatalkan.
 settings-ratings-unlike-notices = Notifikasi hapus suka
-settings-ratings-unlike-notices-desc = Tampilkan tombol Urungkan sebelum penghapusan dikirim ke YouTube Music.
+settings-ratings-unlike-notices-desc = Tampilkan tombol Urungkan sebelum penghapusan dikirim ke Muziz.
 settings-ratings-safe-likes = Perlindungan suka
 settings-ratings-safe-likes-desc = Tahan tombol suka untuk menghapus suka.
 settings-ratings-hold-to-remove = Tahan untuk menghapus suka
@@ -120,7 +120,7 @@ settings-windows-default = Default Windows
 settings-system-default = Default sistem
 settings-not-connected = { $name } (tidak tersambung)
 settings-normalization-off-desc = Lagu diputar dengan volume aslinya. Normal menyamakan semua lagu ke level yang sama, dan Pelan ke level yang sama tapi lebih rendah.
-settings-normalization-normal-desc = Semua lagu diputar di tingkat volume yang sama: lagu yang keras diturunkan seperti di YouTube Music, dan lagu yang pelan dinaikkan hingga 6 dB.
+settings-normalization-normal-desc = Semua lagu diputar di tingkat volume yang sama: lagu yang keras diturunkan seperti di Muziz, dan lagu yang pelan dinaikkan hingga 6 dB.
 settings-normalization-quiet-desc = Semua lagu diputar di tingkat volume yang sama tetapi lebih rendah: lagu yang keras diturunkan lebih jauh, sehingga lagu yang pelan jarang perlu dinaikkan.
 # After the level's description, while a song plays: what normalization does to it. { $db } is a number of decibels, such as 3.2.
 settings-normalization-song-no-figure = Lagu ini: tidak ada data kenyaringan dari YouTube, sehingga diputar apa adanya.
@@ -168,7 +168,7 @@ settings-playback-speed-jam-note = Kembali ke normal selama Anda berada di sesi 
 
 settings-music-videos = Video musik
 settings-songs-not-videos = Putar lagu, bukan video musik
-settings-songs-not-videos-desc = Jika rekaman album tersedia di YouTube Music, rekaman tersebut diputar sebagai pengganti video musik resmi, tanpa intro, skit, atau suntingan khusus video. Isi daftar tetap ditampilkan seperti semula.
+settings-songs-not-videos-desc = Jika rekaman album tersedia di Muziz, rekaman tersebut diputar sebagai pengganti video musik resmi, tanpa intro, skit, atau suntingan khusus video. Isi daftar tetap ditampilkan seperti semula.
 settings-show-music-videos = Tampilkan video musik
 settings-show-music-videos-desc = Video musik diputar dengan gambar bergerak dan suara aslinya, tanpa lirik. Jika pengaturan ini dinonaktifkan dan versi lagu diputar sebagai gantinya, tombol untuk beralih antara Lagu dan Video tidak muncul di layar Sedang diputar. Tombol itu tetap tersedia untuk video musik.
 settings-video-quality = Kualitas video
@@ -365,14 +365,14 @@ settings-listenbrainz-not-a-server = alamat server itu tidak menjawab seperti AP
 # { $language } is the system's language, in its own name.
 settings-language-system = Sistem ({ $language })
 settings-language = Bahasa
-settings-language-desc = Teks di dalam aplikasi. Judul lagu, nama, dan rak YouTube Music tampil dalam bahasa Info lagu di bawah.
+settings-language-desc = Teks di dalam aplikasi. Judul lagu, nama, dan rak Muziz tampil dalam bahasa Info lagu di bawah.
 settings-language-restart-desc = Bahasa aplikasi berubah mulai dari peluncuran berikutnya.
 
 ## Song info: the language and country YouTube Music answers in. Separate from Language above.
 
 settings-song-info = Info lagu
 settings-song-info-language = Bahasa info lagu
-settings-song-info-language-desc = Bahasa yang digunakan untuk judul lagu, nama artis dan album, serta rak YouTube Music, selama YouTube Music menyediakannya.
+settings-song-info-language-desc = Bahasa yang digunakan untuk judul lagu, nama artis dan album, serta rak Muziz, selama Muziz menyediakannya.
 settings-song-info-country = Negara info lagu
 settings-song-info-country-desc = Negara yang jadi acuan tangga lagu dan rekomendasi.
 
@@ -471,10 +471,10 @@ settings-save = Simpan
 settings-proxy-password-note = Kata sandi di dalam alamat disimpan di Windows Credential Manager.
 settings-proxy-password-note-system = Kata sandi di dalam alamat disimpan pada keyring sistem, atau jika tidak tersedia, disimpan dalam file yang hanya dapat dibaca oleh Anda.
 settings-checking = Lagi ngecek…
-settings-proxy-test-desc = Cek apakah YouTube Music merespons lewat pengaturan ini.
+settings-proxy-test-desc = Cek apakah Muziz merespons lewat pengaturan ini.
 settings-test-connection = Tes koneksi
 settings-test = Tes
-settings-test-working = Berhasil: YouTube Music merespons dalam { $ms } ms.
+settings-test-working = Berhasil: Muziz merespons dalam { $ms } ms.
 settings-test-failed = Tidak dapat terhubung: { $error }
 # Under the proxy address, when it isn't one.
 settings-proxy-not-an-address = alamat tersebut bukan alamat proxy, contoh: http://127.0.0.1:8080
@@ -539,7 +539,7 @@ settings-another-copy-arch = paket Arch
 settings-another-copy-rpm = paket .rpm
 ## About
 
-settings-about-tagline = Klien YouTube Music native yang cepat dan ringan.
+settings-about-tagline = Klien Muziz native yang cepat dan ringan.
 settings-copy = Salin
 settings-copy-version-tip = Klik ganda untuk menyalin versi
 settings-version-copied = Versi disalin

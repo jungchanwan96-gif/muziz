@@ -1,6 +1,6 @@
 ### App interface.
 
-status-upload-complete = Tải lên hoàn tất ({ $count }). YouTube Music có thể mất một phút để xử lý các bản nhạc.
+status-upload-complete = Tải lên hoàn tất ({ $count }). Muziz có thể mất một phút để xử lý các bản nhạc.
 status-upload-failed = Tải lên không thành công: { $details }
 status-upload-partial = Đã tải lên: { $count }. Không thành công: { $details }
 status-upload-duplicate = { $name } (đã có trong mục tải lên của bạn)
@@ -14,15 +14,15 @@ status-playlist-updated = Đã cập nhật danh sách phát
 status-picture-unreadable = Không thể đọc hình ảnh đó. Hãy thử JPEG, PNG hoặc WebP.
 status-playlist-sorted = Danh sách phát được sắp xếp
 status-playlist-sort-failed = Không thể sắp xếp danh sách phát
-status-playlist-move-failed = YouTube Music đã không thực hiện động thái đó
+status-playlist-move-failed = Muziz đã không thực hiện động thái đó
 status-library-saved = Đã lưu vào thư viện
 status-library-removed = Đã xóa khỏi thư viện
 status-unsubscribed = Hủy đăng ký
 status-subscribe-failed = Không thể đăng ký
 status-unsubscribe-failed = Không thể hủy đăng ký
 status-like-success = Đã thêm lượt thích: { $count }
-status-like-refused = YouTube Music không chấp nhận thay đổi. Hãy thử lại sau một thời gian.
-status-refused-count = YouTube Music từ chối: { $count }
+status-like-refused = Muziz không chấp nhận thay đổi. Hãy thử lại sau một thời gian.
+status-refused-count = Muziz từ chối: { $count }
 status-removed-liked = Đã xóa khỏi bài hát đã thích
 status-download-batch = Đang tải xuống bản nhạc: { $count }
 status-download-collection = Đang tải xuống từ “{ $title }”: { $count }
@@ -32,7 +32,7 @@ status-download-name-already = “{ $title }” đã được tải xuống rồ
 status-download-done = Đã tải xuống{ $name }: { $songs }
 status-download-already-count = { $count } đã có rồi
 status-download-fail-count = Không thể tải xuống { $count } ({ $details })
-status-play-premium = “{ $title }” cần YouTube Music Premium
+status-play-premium = “{ $title }” cần Muziz Premium
 status-play-sign-in = Đăng nhập để chơi “{ $title }”
 status-age-restricted = nó bị giới hạn độ tuổi
 status-songs = { $count } bài hát

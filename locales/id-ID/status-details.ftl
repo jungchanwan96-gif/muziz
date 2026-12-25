@@ -1,6 +1,6 @@
 ### App interface.
 
-status-upload-complete = Unggahan selesai ({ $count }). YouTube Music mungkin memerlukan waktu sekitar satu menit untuk memproses lagu.
+status-upload-complete = Unggahan selesai ({ $count }). Muziz mungkin memerlukan waktu sekitar satu menit untuk memproses lagu.
 status-upload-failed = Gagal mengunggah: { $details }
 status-upload-partial = Berhasil diunggah: { $count }. Gagal: { $details }
 status-upload-duplicate = { $name } (sudah ada di unggahan Anda)
@@ -14,15 +14,15 @@ status-playlist-updated = Playlist diperbarui
 status-picture-unreadable = Tidak dapat membaca gambar tersebut. Coba format JPEG, PNG, atau WebP.
 status-playlist-sorted = Playlist diurutkan
 status-playlist-sort-failed = Gagal mengurutkan playlist
-status-playlist-move-failed = YouTube Music tidak menerima pemindahan tersebut
+status-playlist-move-failed = Muziz tidak menerima pemindahan tersebut
 status-library-saved = Disimpan ke koleksi
 status-library-removed = Dihapus dari koleksi
 status-unsubscribed = Unsubscribe
 status-subscribe-failed = Gagal subscribe
 status-unsubscribe-failed = Gagal unsubscribe
 status-like-success = Suka ditambahkan: { $count }
-status-like-refused = YouTube Music tidak menerima perubahan tersebut. Coba lagi nanti.
-status-refused-count = Ditolak YouTube Music: { $count }
+status-like-refused = Muziz tidak menerima perubahan tersebut. Coba lagi nanti.
+status-refused-count = Ditolak Muziz: { $count }
 status-removed-liked = Dihapus dari lagu yang disukai
 status-download-batch = Mengunduh lagu: { $count }
 status-download-collection = Mengunduh dari “{ $title }”: { $count }
@@ -32,7 +32,7 @@ status-download-name-already = “{ $title }” sudah diunduh
 status-download-done = Unduhan{ $name } selesai: { $songs }
 status-download-already-count = { $count } sudah ada
 status-download-fail-count = { $count } gagal diunduh ({ $details })
-status-play-premium = “{ $title }” memerlukan YouTube Music Premium
+status-play-premium = “{ $title }” memerlukan Muziz Premium
 status-play-sign-in = Masuk untuk memutar “{ $title }”
 status-age-restricted = dibatasi usia
 status-songs = { $count ->

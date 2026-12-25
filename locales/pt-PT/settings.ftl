@@ -89,11 +89,11 @@ settings-ratings-list-icons-desc = Mostra as avaliações ao lado da duração. 
 settings-ratings-dim-disliked = Atenuar músicas com «Não gosto»
 settings-ratings-dim-disliked-desc = Mostra as músicas com «Não gosto» em cores suaves nas listas.
 settings-ratings-skip-disliked = «Não gosto» salta para a seguinte
-settings-ratings-skip-disliked-desc = Avança depois que o YouTube Music confirma o «Não gosto». Convidados em Ouvir juntos seguem a reprodução do anfitrião.
+settings-ratings-skip-disliked-desc = Avança depois que o Muziz confirma o «Não gosto». Convidados em Ouvir juntos seguem a reprodução do anfitrião.
 settings-ratings-dislike-notices = Notificações de «Não gosto»
 settings-ratings-dislike-notices-desc = Mostra uma mensagem quando um «Não gosto» é guardado ou removido.
 settings-ratings-unlike-notices = Notificações ao remover «Gosto»
-settings-ratings-unlike-notices-desc = Mostra um botão Desfazer antes de enviar a remoção ao YouTube Music.
+settings-ratings-unlike-notices-desc = Mostra um botão Desfazer antes de enviar a remoção ao Muziz.
 settings-ratings-safe-likes = «Gosto» protegido
 settings-ratings-safe-likes-desc = Segure o botão Gosto para remover um «Gosto».
 settings-ratings-hold-to-remove = Segure para remover o «Gosto»
@@ -120,7 +120,7 @@ settings-windows-default = Padrão do Windows
 settings-system-default = Padrão do sistema
 settings-not-connected = { $name } (não ligado)
 settings-normalization-off-desc = As músicas tocam no volume original. Normal as deixa no mesmo nível, e Baixo no mesmo nível, mais baixo.
-settings-normalization-normal-desc = As músicas tocam no mesmo nível: as altas baixam, como no YouTube Music, e as baixas sobem até 6 dB.
+settings-normalization-normal-desc = As músicas tocam no mesmo nível: as altas baixam, como no Muziz, e as baixas sobem até 6 dB.
 settings-normalization-quiet-desc = As músicas tocam no mesmo nível, mais baixo: as altas baixam mais, para que as baixas quase nunca precisem subir.
 # After the level's description, while a song plays: what normalization does to it. { $db } is a number of decibels, such as 3.2.
 settings-normalization-song-no-figure = Esta música: sem valor de volume do YouTube, pelo que é reproduzida tal como está.
@@ -168,7 +168,7 @@ settings-playback-speed-jam-note = Volta ao normal enquanto está num jam, para 
 
 settings-music-videos = Videoclipes
 settings-songs-not-videos = Tocar músicas, não videoclipes
-settings-songs-not-videos-desc = Um videoclipe oficial toca como a música, a gravação do álbum, quando o YouTube Music tem uma: sem intros, esquetes ou edições só do vídeo. As listas ainda mostram o que têm.
+settings-songs-not-videos-desc = Um videoclipe oficial toca como a música, a gravação do álbum, quando o Muziz tem uma: sem intros, esquetes ou edições só do vídeo. As listas ainda mostram o que têm.
 settings-show-music-videos = Mostrar videoclipes
 settings-show-music-videos-desc = Os videoclipes tocam como vídeo em movimento, com o próprio som e sem letras. Desligado enquanto as músicas tocam no lugar, as músicas não têm chave Música e Vídeo em A reproduzir; os videoclipes mantêm a tua.
 settings-video-quality = Qualidade do vídeo
@@ -365,14 +365,14 @@ settings-listenbrainz-not-a-server = esse endereço de servidor não responde co
 # { $language } is the system's language, in its own name.
 settings-language-system = Sistema ({ $language })
 settings-language = Idioma
-settings-language-desc = As palavras do próprio app. Títulos de músicas, nomes e secções do YouTube Music vêm como o YouTube Music envia.
+settings-language-desc = As palavras do próprio app. Títulos de músicas, nomes e secções do Muziz vêm como o Muziz envia.
 settings-language-restart-desc = A aplicação muda de idioma no seguinte início.
 
 ## Song info: the language and country YouTube Music answers in. Separate from Language above.
 
 settings-song-info = Informações das músicas
 settings-song-info-language = Idioma das informações das músicas
-settings-song-info-language-desc = Idioma dos títulos de músicas, nomes de artistas e álbuns e secções do YouTube Music, quando houver tradução disponível.
+settings-song-info-language-desc = Idioma dos títulos de músicas, nomes de artistas e álbuns e secções do Muziz, quando houver tradução disponível.
 settings-song-info-country = País das paradas e recomendações
 settings-song-info-country-desc = País usado nas paradas e recomendações.
 
@@ -471,10 +471,10 @@ settings-save = Guardar
 settings-proxy-password-note = Uma palavra-passe no endereço fica no Gestor de Credenciais do Windows.
 settings-proxy-password-note-system = Uma palavra-passe no endereço fica no porta-chaves do sistema ou, se não puder ser usado, num ficheiro que só tu podes ler.
 settings-checking = A verificar…
-settings-proxy-test-desc = Verifica se o YouTube Music responde com esta definição.
+settings-proxy-test-desc = Verifica se o Muziz responde com esta definição.
 settings-test-connection = Testar ligação
 settings-test = Testar
-settings-test-working = A funcionar: o YouTube Music respondeu em { $ms } ms.
+settings-test-working = A funcionar: o Muziz respondeu em { $ms } ms.
 settings-test-failed = Não conectou: { $error }
 # Under the proxy address, when it isn't one.
 settings-proxy-not-an-address = isso não é um endereço de proxy, como http://127.0.0.1:8080
@@ -539,7 +539,7 @@ settings-another-copy-arch = o pacote do Arch
 settings-another-copy-rpm = o .rpm
 ## About
 
-settings-about-tagline = Um cliente nativo e rápido do YouTube Music.
+settings-about-tagline = Um cliente nativo e rápido do Muziz.
 settings-copy = Copiar
 settings-copy-version-tip = Faça duplo clique para copiar a versão
 settings-version-copied = Versão copiada

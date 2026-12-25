@@ -4,9 +4,9 @@ transfer-current-pick = הבחירה הנוכחית
 
 transfer-title = העברה מ-Spotify
 transfer-back-settings = חזרה להגדרות
-transfer-intro = אפשר להעתיק את השירים שאהבתם או כל פלייליסט אל YouTube Music. התהליך רץ ברקע, כך שאפשר להמשיך להאזין.
-transfer-youtube-sign-in = קודם יש להתחבר ל-YouTube Music
-transfer-youtube-account = השירים יתווספו לחשבון YouTube Music שלך.
+transfer-intro = אפשר להעתיק את השירים שאהבתם או כל פלייליסט אל Muziz. התהליך רץ ברקע, כך שאפשר להמשיך להאזין.
+transfer-youtube-sign-in = קודם יש להתחבר ל-Muziz
+transfer-youtube-account = השירים יתווספו לחשבון Muziz שלך.
 transfer-go-settings = מעבר להגדרות
 transfer-pick-up = המשך של ״{ $name }״ מהנקודה שבה נעצר
 transfer-discard = השלכה
@@ -27,7 +27,7 @@ transfer-liked-songs = שירים שאהבתי
 # The steps' headings, shown in capitals after their number.
 transfer-step-what = מה להעתיק
 transfer-step-where = לאן להעביר?
-transfer-step-new-playlist = פלייליסט חדש ב-YouTube Music
+transfer-step-new-playlist = פלייליסט חדש ב-Muziz
 transfer-spotify-account = חשבון Spotify
 transfer-signed-in-plan = מחובר · עובד עם Free ועם Premium
 transfer-signed-in-as = מחובר בתור { $name }
@@ -41,7 +41,7 @@ transfer-paste-sp-dc = הדבקת עוגיית sp_dc
 transfer-sp-dc-instructions = יש לפתוח את open.spotify.com בדפדפן ולפתוח את כלי הפיתוח (F12, או ⌥⌘I ב-Mac). תחת Application (או Storage ב-Firefox) › Cookies יש להעתיק את הערך של sp_dc.
 transfer-sp-dc-hint = ערך עוגיית sp_dc
 transfer-dest-liked = הוספה לשירים שאהבתי
-transfer-dest-liked-desc = נותן לייק לכל שיר ב-YouTube Music, לפי הסדר ב-Spotify. שירים שכבר קיבלו לייק נשארים כמות שהם.
+transfer-dest-liked-desc = נותן לייק לכל שיר ב-Muziz, לפי הסדר ב-Spotify. שירים שכבר קיבלו לייק נשארים כמות שהם.
 transfer-dest-new = יצירת פלייליסט חדש
 transfer-private-playlist = פלייליסט פרטי עם השירים האלה.
 transfer-name-hint = כמו ב-Spotify
@@ -53,9 +53,9 @@ transfer-copying-name = מעתיק את { $name }
 transfer-review-ready = כל השירים נחפשו. יש לעבור על ההתאמות למטה, ואז לבדוק את אלה שדורשות בדיקה.
 transfer-progress-background = אפשר להמשיך להאזין או לגלוש בכל מקום. התהליך ממשיך לרוץ, והתקדמותו מוצגת בסרגל הצד.
 transfer-check-count = בדיקת רצועות ({ $count })
-transfer-rate-limited = YouTube Music מגביל את מספר הבקשות; ממשיכים בעוד רגע
+transfer-rate-limited = Muziz מגביל את מספר הבקשות; ממשיכים בעוד רגע
 transfer-read-from-spotify = קריאה מ-Spotify
-transfer-search-youtube = חיפוש ב-YouTube Music
+transfer-search-youtube = חיפוש ב-Muziz
 transfer-check-doubtful = בדיקת שירים מסופקים
 transfer-create-playlist = יצירת פלייליסט
 transfer-matched = הותאמו
@@ -76,7 +76,7 @@ transfer-all-songs = כל השירים
 transfer-back-matches = חזרה לרשימה המלאה של ההתאמות
 transfer-find-yourself = לא ברשימה? אפשר לחפש בעצמך
 transfer-searching-versions = מחפש גרסאות אחרות…
-transfer-no-match = אין ב-YouTube Music משהו שנראה כמו השיר הזה.
+transfer-no-match = אין ב-Muziz משהו שנראה כמו השיר הזה.
 transfer-skip-song = דילוג על השיר
 transfer-skip-tip = שירים שדולגו מופיעים בסוף הרשימה
 transfer-use-selected = שימוש בנבחר
@@ -91,7 +91,7 @@ transfer-liked = קיבלו לייק
 transfer-added = נוספו
 transfer-already-liked = כבר עם לייק
 transfer-skipped-review = דולגו בבדיקה
-transfer-not-on-youtube = לא ב-YouTube Music
+transfer-not-on-youtube = לא ב-Muziz
 transfer-copy-list = העתקת הרשימה
 transfer-list-copied = הרשימה הועתקה
 transfer-stopped = ההעברה נעצרה
@@ -112,7 +112,7 @@ transfer-from-spotify = { $name } מ-Spotify
 transfer-progress-of = מתוך { $count } · { $state }
 transfer-remaining = נותרו כ-{ $time }
 transfer-readding = מוסיף מחדש
-transfer-readding-reason = נותן לייק שוב: YouTube Music הסיר את הלייקים האלה
+transfer-readding-reason = נותן לייק שוב: Muziz הסיר את הלייקים האלה
 # Beside the progress while it looks over Liked Music for likes YouTube Music dropped.
 transfer-checking-liked = בודק את השירים שאהבתי
 # In place of the progress, while likes or unlikes made in the app are still being sent.
@@ -120,7 +120,7 @@ transfer-waiting-for-likes = ממתין לסיום הלייקים שנשלחים
 transfer-adding = מוסיף
 transfer-local-file = קובץ מקומי
 transfer-on-spotify-index = ב-Spotify · { $current } מתוך { $total }
-transfer-pick-youtube-match = יש לבחור את ההתאמה הנכונה ב-YouTube Music
+transfer-pick-youtube-match = יש לבחור את ההתאמה הנכונה ב-Muziz
 transfer-choosing-for = בוחר התאמה עבור
 transfer-views = צפיות: { $count }
 transfer-complete = ההעברה הושלמה
@@ -144,19 +144,19 @@ transfer-review-kept = נשארו
 transfer-error-save-sign-in = לא ניתן לשמור את ההתחברות ל-Spotify: { $error }
 transfer-error-read-library = לא ניתן לקרוא את הספרייה שלך ב-Spotify: { $error }
 transfer-error-progress-saved = { $error }. ההתקדמות נשמרה; אפשר לנסות שוב כדי להמשיך מהנקודה שבה נעצר.
-transfer-error-account-changed = נעצר: חשבון או ערוץ YouTube Music השתנו
+transfer-error-account-changed = נעצר: חשבון או ערוץ Muziz השתנו
 transfer-error-liked-signed-out = יש להתחבר ל-Spotify כדי להעתיק את השירים שאהבת
 transfer-error-not-searched = { $count ->
-    [one] לא ניתן היה לחפש שיר אחד (אין חיבור, או ש-YouTube Music מגביל את מספר הבקשות)
-    [two] לא ניתן היה לחפש שני שירים (אין חיבור, או ש-YouTube Music מגביל את מספר הבקשות)
-   *[other] לא ניתן היה לחפש { $count } שירים (אין חיבור, או ש-YouTube Music מגביל את מספר הבקשות)
+    [one] לא ניתן היה לחפש שיר אחד (אין חיבור, או ש-Muziz מגביל את מספר הבקשות)
+    [two] לא ניתן היה לחפש שני שירים (אין חיבור, או ש-Muziz מגביל את מספר הבקשות)
+   *[other] לא ניתן היה לחפש { $count } שירים (אין חיבור, או ש-Muziz מגביל את מספר הבקשות)
 }
-transfer-error-none-found = אף אחד מהשירים לא נמצא ב-YouTube Music
-transfer-error-signed-out = YouTube Music ניתק אותך; יש להתחבר שוב ולנסות שוב
+transfer-error-none-found = אף אחד מהשירים לא נמצא ב-Muziz
+transfer-error-signed-out = Muziz ניתק אותך; יש להתחבר שוב ולנסות שוב
 transfer-error-create = יצירת הפלייליסט נכשלה
 transfer-error-add = הוספת השירים לפלייליסט נכשלה
 transfer-error-read-liked = קריאת השירים שאהבת נכשלה
-transfer-error-not-answering = מתן הלייקים נכשל: YouTube Music הפסיק להגיב
+transfer-error-not-answering = מתן הלייקים נכשל: Muziz הפסיק להגיב
 transfer-error-like = מתן הלייקים נכשל
 transfer-error-not-spotify-link = זה לא קישור של open.spotify.com
 transfer-error-not-playlist-link = זה לא קישור לפלייליסט

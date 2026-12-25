@@ -89,11 +89,11 @@ settings-ratings-list-icons-desc = Affiche les évaluations à côté de la dur�
 settings-ratings-dim-disliked = Estomper les titres non aimés
 settings-ratings-dim-disliked-desc = Affiche les titres non aimés dans des couleurs atténuées dans les listes.
 settings-ratings-skip-disliked = Passer au titre suivant après un avis négatif
-settings-ratings-skip-disliked-desc = Passe au titre suivant après confirmation par YouTube Music. En écoute collective, les invités suivent la lecture de l’hôte.
+settings-ratings-skip-disliked-desc = Passe au titre suivant après confirmation par Muziz. En écoute collective, les invités suivent la lecture de l’hôte.
 settings-ratings-dislike-notices = Notifications d’avis négatif
 settings-ratings-dislike-notices-desc = Affiche un message lorsqu’un avis négatif est enregistré ou retiré.
 settings-ratings-unlike-notices = Notifications de retrait d’un « J’aime »
-settings-ratings-unlike-notices-desc = Propose d’annuler avant d’envoyer le retrait à YouTube Music.
+settings-ratings-unlike-notices-desc = Propose d’annuler avant d’envoyer le retrait à Muziz.
 settings-ratings-safe-likes = Protéger les « J’aime »
 settings-ratings-safe-likes-desc = Maintenez le bouton « J’aime » enfoncé pour retirer l’évaluation.
 settings-ratings-hold-to-remove = Maintenir pour retirer le « J’aime »
@@ -120,7 +120,7 @@ settings-windows-default = Par défaut (Windows)
 settings-system-default = Par défaut (système)
 settings-not-connected = { $name } (non connecté)
 settings-normalization-off-desc = Les titres gardent leur volume d’origine. Normal les égalise, et Faible les égalise à un niveau inférieur.
-settings-normalization-normal-desc = Les titres ont le même volume. Les plus forts sont atténués, comme sur YouTube Music, et les plus faibles sont amplifiés jusqu’à 6 dB.
+settings-normalization-normal-desc = Les titres ont le même volume. Les plus forts sont atténués, comme sur Muziz, et les plus faibles sont amplifiés jusqu’à 6 dB.
 settings-normalization-quiet-desc = Les titres ont le même volume, à un niveau plus faible. Les titres forts sont davantage atténués, et les plus faibles ont rarement besoin d’être amplifiés.
 # After the level's description, while a song plays: what normalization does to it. { $db } is a number of decibels, such as 3.2.
 settings-normalization-song-no-figure = Ce titre : aucune donnée d’intensité sonore de YouTube, il est donc lu tel quel.
@@ -168,7 +168,7 @@ settings-playback-speed-jam-note = En écoute collective, la vitesse redevient n
 
 settings-music-videos = Clips musicaux
 settings-songs-not-videos = Privilégier les titres audio
-settings-songs-not-videos-desc = Si YouTube Music dispose de l’enregistrement d’album, il remplace le clip officiel, sans ses intros, interludes ni montages exclusifs. Les entrées des listes restent les mêmes.
+settings-songs-not-videos-desc = Si Muziz dispose de l’enregistrement d’album, il remplace le clip officiel, sans ses intros, interludes ni montages exclusifs. Les entrées des listes restent les mêmes.
 settings-show-music-videos = Afficher les clips musicaux
 settings-show-music-videos-desc = Les clips sont lus avec leur image, leur propre son et sans paroles. Si l’option est désactivée et que les titres audio sont privilégiés, seuls les clips conservent le bouton Titre / Vidéo dans la lecture en cours.
 settings-video-quality = Qualité vidéo
@@ -365,14 +365,14 @@ settings-listenbrainz-not-a-server = cette adresse de serveur ne répond pas com
 # { $language } is the system's language, in its own name.
 settings-language-system = Système ({ $language })
 settings-language = Langue
-settings-language-desc = Langue de l'interface. Les titres, noms et rubriques de YouTube Music utilisent la langue des informations sur les titres choisie ci-dessous.
+settings-language-desc = Langue de l'interface. Les titres, noms et rubriques de Muziz utilisent la langue des informations sur les titres choisie ci-dessous.
 settings-language-restart-desc = La langue changera au prochain démarrage.
 
 ## Song info: the language and country YouTube Music answers in. Separate from Language above.
 
 settings-song-info = Informations sur les titres
 settings-song-info-language = Langue des informations sur les titres
-settings-song-info-language-desc = Langue des titres de chansons, noms d'artistes et d'albums et rubriques de YouTube Music, lorsqu'une traduction est disponible.
+settings-song-info-language-desc = Langue des titres de chansons, noms d'artistes et d'albums et rubriques de Muziz, lorsqu'une traduction est disponible.
 settings-song-info-country = Pays des classements et recommandations
 settings-song-info-country-desc = Pays auquel correspondent les classements et les recommandations.
 
@@ -471,10 +471,10 @@ settings-save = Enregistrer
 settings-proxy-password-note = Si l’adresse contient un mot de passe, il est conservé dans le Gestionnaire d’identification Windows.
 settings-proxy-password-note-system = Si l’adresse contient un mot de passe, il est conservé dans le trousseau du système ou, s’il ne peut pas être utilisé, dans un fichier que vous seul pouvez lire.
 settings-checking = Vérification…
-settings-proxy-test-desc = Vérifie que YouTube Music répond avec ce réglage.
+settings-proxy-test-desc = Vérifie que Muziz répond avec ce réglage.
 settings-test-connection = Tester la connexion
 settings-test = Tester
-settings-test-working = Connexion établie. YouTube Music a répondu en { $ms } ms.
+settings-test-working = Connexion établie. Muziz a répondu en { $ms } ms.
 settings-test-failed = Échec de la connexion : { $error }
 # Under the proxy address, when it isn't one.
 settings-proxy-not-an-address = ce n’est pas une adresse de proxy, comme http://127.0.0.1:8080
@@ -539,7 +539,7 @@ settings-another-copy-arch = le paquet Arch
 settings-another-copy-rpm = le paquet .rpm
 ## About
 
-settings-about-tagline = Un client natif et rapide pour YouTube Music.
+settings-about-tagline = Un client natif et rapide pour Muziz.
 settings-copy = Copier
 settings-copy-version-tip = Double-cliquez pour copier la version
 settings-version-copied = Version copiée

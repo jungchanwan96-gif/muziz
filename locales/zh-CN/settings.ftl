@@ -89,11 +89,11 @@ settings-ratings-list-icons-desc = 在持续时间旁边显示评分。将鼠标
 settings-ratings-dim-disliked = 昏暗不喜欢的歌曲
 settings-ratings-dim-disliked-desc = 在歌曲列表中以柔和的颜色显示不喜欢的歌曲。
 settings-ratings-skip-disliked = 不喜欢跳到下一首
-settings-ratings-skip-disliked-desc = YouTube Music确认不喜欢后前进。 Listen中的嘉宾一起跟随主持人的播放。
+settings-ratings-skip-disliked-desc = Muziz确认不喜欢后前进。 Listen中的嘉宾一起跟随主持人的播放。
 settings-ratings-dislike-notices = 不喜欢通知
 settings-ratings-dislike-notices-desc = 保存或删除不喜欢的内容时显示消息。
 settings-ratings-unlike-notices = 喜欢删除通知
-settings-ratings-unlike-notices-desc = 在将删除发送到 YouTube Music 之前显示撤消按钮。
+settings-ratings-unlike-notices-desc = 在将删除发送到 Muziz 之前显示撤消按钮。
 settings-ratings-safe-likes = 安全喜欢的歌曲
 settings-ratings-safe-likes-desc = 按住“赞”按钮可删除“赞”。
 settings-ratings-hold-to-remove = 按住可删除类似
@@ -120,7 +120,7 @@ settings-windows-default = Windows 默认
 settings-system-default = 系统默认
 settings-not-connected = { $name }（未连接）
 settings-normalization-off-desc = 歌曲播放时的声音与制作时一样大声。 “正常”使它们全部达到同一水平，而“安静”则使它们达到相同的较低水平。
-settings-normalization-normal-desc = 歌曲以相同的音量播放：大声的歌曲被调低，如 YouTube Music，而安静的歌曲则调高 6 dB。
+settings-normalization-normal-desc = 歌曲以相同的音量播放：大声的歌曲被调低，如 Muziz，而安静的歌曲则调高 6 dB。
 settings-normalization-quiet-desc = 歌曲以相同的较低音量播放：大声的歌曲进一步降低，因此安静的歌曲很少需要调高。
 # After the level's description, while a song plays: what normalization does to it. { $db } is a number of decibels, such as 3.2.
 settings-normalization-song-no-figure = 此歌曲：YouTube 未提供响度数据，将按原样播放。
@@ -168,7 +168,7 @@ settings-playback-speed-jam-note = 当你陷入困境时恢复正常，这样每
 
 settings-music-videos = 音乐视频
 settings-songs-not-videos = 播放歌曲，而不是音乐视频
-settings-songs-not-videos-desc = 当 YouTube Music 有一个官方音乐视频时，它会播放其歌曲（专辑录音）：没有前奏、小品或纯视频编辑。列表仍然显示它们所持有的内容。
+settings-songs-not-videos-desc = 当 Muziz 有一个官方音乐视频时，它会播放其歌曲（专辑录音）：没有前奏、小品或纯视频编辑。列表仍然显示它们所持有的内容。
 settings-show-music-videos = 显示音乐视频
 settings-show-music-videos-desc = 音乐视频作为移动视频播放，有自己的声音，没有歌词。歌曲原位播放时关闭，歌曲在播放时没有歌曲和视频开关；音乐视频保留他们的。
 settings-video-quality = 视频质量
@@ -365,14 +365,14 @@ settings-listenbrainz-not-a-server = 该服务器地址未按 ListenBrainz API �
 # { $language } is the system's language, in its own name.
 settings-language-system = 跟随系统（{ $language }）
 settings-language = 语言
-settings-language-desc = 应用界面的语言。歌曲标题、名称和 YouTube Music 内容分区使用下方选择的歌曲信息语言。
+settings-language-desc = 应用界面的语言。歌曲标题、名称和 Muziz 内容分区使用下方选择的歌曲信息语言。
 settings-language-restart-desc = 下次打开应用时将使用新的语言。
 
 ## Song info: the language and country YouTube Music answers in. Separate from Language above.
 
 settings-song-info = 歌曲信息
 settings-song-info-language = 歌曲信息语言
-settings-song-info-language-desc = 歌曲标题、歌手和专辑名称以及 YouTube Music 内容分区的语言，取决于是否有相应翻译。
+settings-song-info-language-desc = 歌曲标题、歌手和专辑名称以及 Muziz 内容分区的语言，取决于是否有相应翻译。
 settings-song-info-country = 排行榜和推荐的国家/地区
 settings-song-info-country-desc = 排行榜和推荐内容所面向的国家/地区。
 
@@ -471,10 +471,10 @@ settings-save = 保存
 settings-proxy-password-note = 地址中的密码保存在 Windows 凭证管理器中。
 settings-proxy-password-note-system = 地址中的密码保存在系统密钥环中；如果用不了，就保存在只有你能读取的文件里。
 settings-checking = 正在检查……
-settings-proxy-test-desc = 检查 YouTube Music 是否通过此设置应答。
+settings-proxy-test-desc = 检查 Muziz 是否通过此设置应答。
 settings-test-connection = 测试连接
 settings-test = 测试
-settings-test-working = 工作：YouTube Music 在 { $ms } 毫秒内应答。
+settings-test-working = 工作：Muziz 在 { $ms } 毫秒内应答。
 settings-test-failed = 未连接：{ $error }
 # Under the proxy address, when it isn't one.
 settings-proxy-not-an-address = 这不是代理地址，例如 http://127.0.0.1:8080
@@ -539,7 +539,7 @@ settings-another-copy-arch = Arch 包
 settings-another-copy-rpm = .rpm 包
 ## About
 
-settings-about-tagline = 快速、本机 YouTube Music 客户端。
+settings-about-tagline = 快速、本机 Muziz 客户端。
 settings-copy = 复制
 settings-copy-version-tip = 双击以复制版本
 settings-version-copied = 已复制版本

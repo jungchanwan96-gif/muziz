@@ -1,6 +1,6 @@
 ### App interface.
 
-status-upload-complete = ההעלאה הושלמה ({ $count }). ייתכן ש-YouTube Music ייקח דקה לעבד את הרצועות.
+status-upload-complete = ההעלאה הושלמה ({ $count }). ייתכן ש-Muziz ייקח דקה לעבד את הרצועות.
 status-upload-failed = ההעלאה נכשלה: { $details }
 status-upload-partial = הועלו: { $count }. נכשלו: { $details }
 status-upload-duplicate = { $name } (כבר בהעלאות שלך)
@@ -14,15 +14,15 @@ status-playlist-updated = הפלייליסט עודכן
 status-picture-unreadable = לא ניתן לקרוא את התמונה. אפשר לנסות JPEG, PNG או WebP.
 status-playlist-sorted = הפלייליסט מוין
 status-playlist-sort-failed = לא ניתן למיין את הפלייליסט
-status-playlist-move-failed = YouTube Music לא קיבל את ההעברה הזו
+status-playlist-move-failed = Muziz לא קיבל את ההעברה הזו
 status-library-saved = נשמר בספרייה
 status-library-removed = הוסר מהספרייה
 status-unsubscribed = ההרשמה בוטלה
 status-subscribe-failed = לא ניתן להירשם
 status-unsubscribe-failed = לא ניתן לבטל את ההרשמה
 status-like-success = לייקים שנוספו: { $count }
-status-like-refused = YouTube Music לא אישר את השינוי. אפשר לנסות שוב בעוד זמן מה.
-status-refused-count = YouTube Music סירב: { $count }
+status-like-refused = Muziz לא אישר את השינוי. אפשר לנסות שוב בעוד זמן מה.
+status-refused-count = Muziz סירב: { $count }
 status-removed-liked = הוסר מהשירים שאהבתי
 status-download-batch = רצועות בהורדה: { $count }
 status-download-collection = מוריד מתוך “{ $title }”: { $count }
@@ -32,7 +32,7 @@ status-download-name-already = “{ $title }” כבר הורד
 status-download-done = ההורדה{ $name } הסתיימה: { $songs }
 status-download-already-count = { $count } כבר קיימים
 status-download-fail-count = לא ניתן להוריד { $count } ({ $details })
-status-play-premium = “{ $title }” דורש YouTube Music Premium
+status-play-premium = “{ $title }” דורש Muziz Premium
 status-play-sign-in = יש להתחבר כדי להפעיל את “{ $title }”
 status-age-restricted = מוגבל לפי גיל
 status-songs = { $count ->

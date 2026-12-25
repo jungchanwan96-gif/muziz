@@ -89,11 +89,11 @@ settings-ratings-list-icons-desc = แสดงการให้คะแนน
 settings-ratings-dim-disliked = เพลงที่ไม่ชอบติ่มซำ
 settings-ratings-dim-disliked-desc = แสดงเพลงที่ไม่ชอบด้วยสีที่ไม่ออกเสียงในรายการเพลง
 settings-ratings-skip-disliked = ไม่ชอบ ข้ามไปยังเพลงถัดไป
-settings-ratings-skip-disliked-desc = ก้าวหน้าหลังจาก YouTube Music ยืนยันการไม่ชอบ แขกรับเชิญใน Listen จะติดตามการเล่นของผู้จัดด้วยกัน
+settings-ratings-skip-disliked-desc = ก้าวหน้าหลังจาก Muziz ยืนยันการไม่ชอบ แขกรับเชิญใน Listen จะติดตามการเล่นของผู้จัดด้วยกัน
 settings-ratings-dislike-notices = ไม่ชอบการแจ้งเตือน
 settings-ratings-dislike-notices-desc = แสดงข้อความเมื่อมีการบันทึกหรือลบการไม่ชอบ
 settings-ratings-unlike-notices = ชอบการแจ้งเตือนการลบ
-settings-ratings-unlike-notices-desc = แสดงปุ่มเลิกทำก่อนที่จะส่งการลบไปที่ YouTube Music
+settings-ratings-unlike-notices-desc = แสดงปุ่มเลิกทำก่อนที่จะส่งการลบไปที่ Muziz
 settings-ratings-safe-likes = เพลงที่ชอบแบบปลอดภัย
 settings-ratings-safe-likes-desc = กดปุ่มถูกใจค้างไว้เพื่อลบการถูกใจ
 settings-ratings-hold-to-remove = กดค้างไว้เพื่อลบไลค์
@@ -120,7 +120,7 @@ settings-windows-default = ค่าเริ่มต้นของ Windows
 settings-system-default = ค่าเริ่มต้นของระบบ
 settings-not-connected = { $name } (ไม่ได้เชื่อมต่อ)
 settings-normalization-off-desc = เพลงเล่นดังเท่าที่ทำ ปกติจะนำทั้งหมดมาสู่ระดับเดียวกัน และเงียบไปในระดับเดียวกันและต่ำกว่า
-settings-normalization-normal-desc = เพลงเล่นในระดับเดียวกัน: เพลงที่ดังลงดังเช่น YouTube Music และเพลงที่เบาขึ้นมากถึง 6 dB
+settings-normalization-normal-desc = เพลงเล่นในระดับเดียวกัน: เพลงที่ดังลงดังเช่น Muziz และเพลงที่เบาขึ้นมากถึง 6 dB
 settings-normalization-quiet-desc = เพลงเล่นในระดับเดียวกัน ระดับที่ต่ำกว่า: เพลงที่ดังลดลงอีก เพลงที่เงียบจึงแทบไม่ต้องเปิดเพลง
 # After the level's description, while a song plays: what normalization does to it. { $db } is a number of decibels, such as 3.2.
 settings-normalization-song-no-figure = เพลงนี้: ไม่มีค่าความดังจาก YouTube จึงเล่นตามเดิม
@@ -168,7 +168,7 @@ settings-playback-speed-jam-note = กลับมาเป็นปกติใ
 
 settings-music-videos = มิวสิควิดีโอ
 settings-songs-not-videos = เล่นเพลง ไม่ใช่มิวสิควิดีโอ
-settings-songs-not-videos-desc = มิวสิกวิดีโออย่างเป็นทางการจะเล่นเป็นเพลง ซึ่งเป็นการบันทึกอัลบั้ม เมื่อ YouTube Music มีอย่างใดอย่างหนึ่ง: ไม่มีอินโทร การละเล่น หรือการแก้ไขเฉพาะวิดีโอเท่านั้น รายการยังคงแสดงสิ่งที่พวกเขาถืออยู่
+settings-songs-not-videos-desc = มิวสิกวิดีโออย่างเป็นทางการจะเล่นเป็นเพลง ซึ่งเป็นการบันทึกอัลบั้ม เมื่อ Muziz มีอย่างใดอย่างหนึ่ง: ไม่มีอินโทร การละเล่น หรือการแก้ไขเฉพาะวิดีโอเท่านั้น รายการยังคงแสดงสิ่งที่พวกเขาถืออยู่
 settings-show-music-videos = แสดงมิวสิควิดีโอ
 settings-show-music-videos-desc = มิวสิกวิดีโอเล่นเป็นวิดีโอที่เคลื่อนไหว โดยมีเสียงของตัวเองและไม่มีเนื้อเพลง ปิดในขณะที่เล่นเพลงแทน เพลงไม่มีสวิตช์เพลงและวิดีโอในกำลังเล่น มิวสิควิดีโอเก็บไว้
 settings-video-quality = คุณภาพวิดีโอ
@@ -365,14 +365,14 @@ settings-listenbrainz-not-a-server = ที่อยู่เซิร์ฟเ�
 # { $language } is the system's language, in its own name.
 settings-language-system = ตามระบบ ({ $language })
 settings-language = ภาษา
-settings-language-desc = ภาษาของแอป ชื่อเพลง ชื่อศิลปิน และหมวดหมู่ YouTube Music ใช้ภาษาของข้อมูลเพลงที่เลือกด้านล่าง
+settings-language-desc = ภาษาของแอป ชื่อเพลง ชื่อศิลปิน และหมวดหมู่ Muziz ใช้ภาษาของข้อมูลเพลงที่เลือกด้านล่าง
 settings-language-restart-desc = ภาษาจะเปลี่ยนเมื่อเปิดแอปครั้งถัดไป
 
 ## Song info: the language and country YouTube Music answers in. Separate from Language above.
 
 settings-song-info = ข้อมูลเพลง
 settings-song-info-language = ภาษาของข้อมูลเพลง
-settings-song-info-language-desc = ภาษาของชื่อเพลง ชื่อศิลปิน ชื่ออัลบั้ม และหมวดหมู่ YouTube Music เมื่อมีคำแปล
+settings-song-info-language-desc = ภาษาของชื่อเพลง ชื่อศิลปิน ชื่ออัลบั้ม และหมวดหมู่ Muziz เมื่อมีคำแปล
 settings-song-info-country = ประเทศสำหรับชาร์ตและเพลงแนะนำ
 settings-song-info-country-desc = ประเทศที่ใช้สำหรับชาร์ตและเพลงแนะนำ
 
@@ -471,10 +471,10 @@ settings-save = บันทึก
 settings-proxy-password-note = รหัสผ่านในที่อยู่จะถูกเก็บไว้ใน Windows Credential Manager
 settings-proxy-password-note-system = รหัสผ่านในที่อยู่จะถูกเก็บในพวงกุญแจของระบบ หรือถ้าใช้ไม่ได้ ก็ในไฟล์ที่มีแต่คุณที่อ่านได้
 settings-checking = กำลังตรวจสอบ...
-settings-proxy-test-desc = ตรวจสอบว่า YouTube Music ตอบผ่านการตั้งค่านี้
+settings-proxy-test-desc = ตรวจสอบว่า Muziz ตอบผ่านการตั้งค่านี้
 settings-test-connection = ทดสอบการเชื่อมต่อ
 settings-test = ทดสอบ
-settings-test-working = ทำงาน: YouTube Music ตอบเป็น { $ms } ms
+settings-test-working = ทำงาน: Muziz ตอบเป็น { $ms } ms
 settings-test-failed = ไม่ได้เชื่อมต่อ: { $error }
 # Under the proxy address, when it isn't one.
 settings-proxy-not-an-address = นั่นไม่ใช่ที่อยู่พร็อกซี เช่น http://127.0.0.1:8080
@@ -539,7 +539,7 @@ settings-another-copy-arch = แพ็กเกจ Arch
 settings-another-copy-rpm = แพ็กเกจ .rpm
 ## About
 
-settings-about-tagline = ไคลเอ็นต์ YouTube Music ที่รวดเร็วและเนทีฟ
+settings-about-tagline = ไคลเอ็นต์ Muziz ที่รวดเร็วและเนทีฟ
 settings-copy = คัดลอก
 settings-copy-version-tip = ดับเบิลคลิกเพื่อคัดลอกเวอร์ชัน
 settings-version-copied = คัดลอกเวอร์ชันแล้ว

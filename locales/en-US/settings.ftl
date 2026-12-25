@@ -107,11 +107,11 @@ settings-ratings-list-icons-desc = Show ratings beside the duration. Hover over 
 settings-ratings-dim-disliked = Dim disliked songs
 settings-ratings-dim-disliked-desc = Show disliked songs in muted colors in song lists.
 settings-ratings-skip-disliked = Dislike skips to the next track
-settings-ratings-skip-disliked-desc = Advance after YouTube Music confirms the dislike. Guests in Listen together follow the host’s playback.
+settings-ratings-skip-disliked-desc = Advance after Muziz confirms the dislike. Guests in Listen together follow the host’s playback.
 settings-ratings-dislike-notices = Dislike notifications
 settings-ratings-dislike-notices-desc = Show a message when a dislike is saved or removed.
 settings-ratings-unlike-notices = Like removal notifications
-settings-ratings-unlike-notices-desc = Show an Undo button before sending the removal to YouTube Music.
+settings-ratings-unlike-notices-desc = Show an Undo button before sending the removal to Muziz.
 settings-ratings-safe-likes = Safe liked songs
 settings-ratings-safe-likes-desc = Hold the like button to remove a like.
 settings-ratings-hold-to-remove = Hold to remove like
@@ -138,7 +138,7 @@ settings-windows-default = Windows default
 settings-system-default = System default
 settings-not-connected = { $name } (not connected)
 settings-normalization-off-desc = Songs play as loud as they were made. Normal brings them all to the same level, and Quiet to the same, lower one.
-settings-normalization-normal-desc = Songs play at the same level: loud ones turned down, as on YouTube Music, and quiet ones up by as much as 6 dB.
+settings-normalization-normal-desc = Songs play at the same level: loud ones turned down, as on Muziz, and quiet ones up by as much as 6 dB.
 settings-normalization-quiet-desc = Songs play at the same, lower level: loud ones turned down further, so quiet ones rarely need turning up.
 # After the level's description, while a song plays: what normalization does to it. { $db } is a number of decibels, such as 3.2.
 settings-normalization-song-no-figure = This song: no loudness figure from YouTube, so it plays as it is.
@@ -193,7 +193,7 @@ settings-playback-speed-jam-note = Back to normal while you're in a jam, so ever
 
 settings-music-videos = Music videos
 settings-songs-not-videos = Play songs, not music videos
-settings-songs-not-videos-desc = An official music video plays as its song, the album recording, when YouTube Music has one: no intros, skits or video-only edits. Lists still show what they hold.
+settings-songs-not-videos-desc = An official music video plays as its song, the album recording, when Muziz has one: no intros, skits or video-only edits. Lists still show what they hold.
 settings-show-music-videos = Show music videos
 settings-show-music-videos-desc = Music videos play as moving video, with their own sound and no lyrics. Turned off while songs play in their place, songs have no Song and Video switch in Now playing; music videos keep theirs.
 settings-video-quality = Video quality
@@ -400,14 +400,14 @@ settings-listenbrainz-not-a-server = that server address doesn't answer like the
 # { $language } is the system's language, in its own name.
 settings-language-system = System ({ $language })
 settings-language = Language
-settings-language-desc = The app's own words. Song titles, names and YouTube Music's shelves come in the Song info language below.
+settings-language-desc = The app's own words. Song titles, names and Muziz's shelves come in the Song info language below.
 settings-language-restart-desc = The app changes language from the next start.
 
 ## Song info: the language and country YouTube Music answers in. Separate from Language above.
 
 settings-song-info = Song info
 settings-song-info-language = Song info language
-settings-song-info-language-desc = The language song titles, artist and album names and YouTube Music's shelves come in, where YouTube Music has them in it.
+settings-song-info-language-desc = The language song titles, artist and album names and Muziz's shelves come in, where Muziz has them in it.
 settings-song-info-country = Song info country
 settings-song-info-country-desc = The country charts and recommendations are for.
 
@@ -525,10 +525,10 @@ settings-save = Save
 settings-proxy-password-note = A password in the address is kept in Windows Credential Manager.
 settings-proxy-password-note-system = A password in the address is kept in the system's keyring, or, if it can't be used, in a file only you can read.
 settings-checking = Checking…
-settings-proxy-test-desc = Checks that YouTube Music answers through this setting.
+settings-proxy-test-desc = Checks that Muziz answers through this setting.
 settings-test-connection = Test connection
 settings-test = Test
-settings-test-working = Working: YouTube Music answered in { $ms } ms.
+settings-test-working = Working: Muziz answered in { $ms } ms.
 settings-test-failed = Didn't connect: { $error }
 # Under the proxy address, when it isn't one.
 settings-proxy-not-an-address = that isn't a proxy address, like http://127.0.0.1:8080

@@ -90,6 +90,8 @@ pub enum Req {
     /// for them alone that none lists any more go off disk.
     KeptListed { kept: Vec<String>, lists: Vec<(String, Vec<String>)> },
     Lyrics(Track),
+    /// Warm lyrics cache in the background for the upcoming queue track (sends no UI response).
+    PrefetchLyrics(Track),
     /// SponsorBlock's parts of a video to skip.
     Segments { video_id: String },
     /// An artist's picture, for the badge on Discord's card: `id`'s, looked up by `name`.
@@ -206,7 +208,7 @@ impl Req {
             Req::Upload(_) => crate::tr!("nav-upload-music"),
             Req::Download { .. } | Req::DownloadMany { .. } => crate::tr!("settings-download"),
             Req::Delete { .. } | Req::KeptListed { .. } => crate::tr!("widget-delete-download"),
-            Req::Lyrics(_) => crate::tr!("settings-lyrics"),
+            Req::Lyrics(_) | Req::PrefetchLyrics(_) => crate::tr!("settings-lyrics"),
             Req::Segments { .. } => "SponsorBlock",
             Req::SyncMvOffset { .. } | Req::SyncPairOffset { .. } => "MV Audio Sync",
             Req::ArtistPicture { .. } => crate::tr!("discord-artist-photo"),
@@ -248,7 +250,7 @@ impl Req {
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::SongRating { .. } | Req::Art { .. } | Req::Radio { smart: true, .. } | Req::Prefetch { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::Segments { .. } | Req::SyncMvOffset { .. } | Req::SyncPairOffset { .. } | Req::ArtistPicture { .. } | Req::MusicVideo(_) | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::Related { .. } | Req::Reachable | Req::KeptListed { .. })
+        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::SongRating { .. } | Req::Art { .. } | Req::Radio { smart: true, .. } | Req::Prefetch { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::PrefetchLyrics(_) | Req::Segments { .. } | Req::SyncMvOffset { .. } | Req::SyncPairOffset { .. } | Req::ArtistPicture { .. } | Req::MusicVideo(_) | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::Related { .. } | Req::Reachable | Req::KeptListed { .. })
     }
 }
 
@@ -1253,6 +1255,9 @@ pub struct Backend {
     /// The visionOS player's file URLs were refused past 1 MiB this session (YouTube
     /// wants a PO token for them on this network): songs play from its HLS segments.
     visionos_hls: Arc<std::sync::atomic::AtomicBool>,
+    /// Unix timestamp until which anonymous `VISIONOS` is skipped for signed-in playback
+    /// after hitting YouTube's IP bot-check (`LOGIN_REQUIRED: Sign in to confirm you're not a bot`).
+    visionos_bot_until: Arc<std::sync::atomic::AtomicU64>,
     /// Sources whose stream of a song was refused lately: it reopens from the next one.
     refusals: Arc<Refusals>,
     /// Song versions of music videos looked up this session (`None`: there's none), by
@@ -1298,7 +1303,7 @@ impl Backend {
         }
         let taste = Arc::new(std::sync::Mutex::new(crate::recommend::TasteProfile::load(&data_dir)));
         let mv_offsets = Arc::new(std::sync::Mutex::new(load_mv_offsets(&data_dir)));
-        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), staged: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), backup_stream: Default::default(), clean: Default::default(), visionos_hls: Default::default(), refusals: Default::default(), songs: Default::default(), batch: Default::default(), new_playlists: Default::default(), sources: Arc::new(crate::sources::SourcesHub::new()), taste, segments: Default::default(), mv_offsets };
+        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), staged: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), backup_stream: Default::default(), clean: Default::default(), visionos_hls: Default::default(), visionos_bot_until: Default::default(), refusals: Default::default(), songs: Default::default(), batch: Default::default(), new_playlists: Default::default(), sources: Arc::new(crate::sources::SourcesHub::new()), taste, segments: Default::default(), mv_offsets };
         backend.keep_signed_in();
         Ok(backend)
     }
@@ -1929,7 +1934,11 @@ impl Backend {
                 Req::Upload(files) => self.upload(&files).await?,
                 Req::Lyrics(track) => {
                     let video_id = track.id.clone();
-                    Resp::Lyrics { lyrics: self.lyrics_for(&track).await, video_id }
+                    Resp::Lyrics { lyrics: self.lyrics_for(&track, true).await, video_id }
+                }
+                Req::PrefetchLyrics(track) => {
+                    let _ = self.lyrics_for(&track, false).await;
+                    return Ok(None);
                 }
                 Req::Comments { video_id } => {
                     let page = if model::is_external_id(&video_id) {
@@ -2114,7 +2123,7 @@ impl Backend {
                     // Its lyrics too, for offline; the download is done without waiting for them.
                     let (this, song) = (self.clone(), t.clone());
                     tokio::spawn(async move {
-                        let found = this.lyrics_for(&song).await.sources.len();
+                        let found = this.lyrics_for(&song, false).await.sources.len();
                         log::info!("download {}: lyrics from {found} source(s) kept", song.id);
                     });
                     Resp::Downloaded { title: t.title, path }
@@ -2673,9 +2682,9 @@ impl Backend {
 
     /// A song's lyrics. A downloaded song's are kept: shown at once from what was saved
     /// (offline too), and saved again from a fresh look in the background.
-    async fn lyrics_for(&self, t: &Track) -> LyricsSet {
+    async fn lyrics_for(&self, t: &Track, emit_partial: bool) -> LyricsSet {
         if crate::downloads::path(&t.id).is_none() {
-            return self.fetch_lyrics(t).await;
+            return self.fetch_lyrics(t, emit_partial).await;
         }
         let saved = tokio::task::spawn_blocking({
             let id = t.id.clone();
@@ -2693,7 +2702,7 @@ impl Backend {
             {
                 crate::downloads::set_plays(&t.id, plays);
             }
-            let set = this.fetch_lyrics(&t).await;
+            let set = this.fetch_lyrics(&t, emit_partial).await;
             let keep = set.clone();
             let _ = tokio::task::spawn_blocking(move || crate::downloads::save_lyrics(&t.id, &keep)).await;
             set
@@ -2741,7 +2750,43 @@ impl Backend {
         Ok(segs)
     }
 
-    async fn fetch_lyrics(&self, t: &Track) -> LyricsSet {
+    async fn fetch_lyrics(&self, t: &Track, emit_partial: bool) -> LyricsSet {
+        // Fast path: return RAM/disk cached lyrics IMMEDIATELY (0 ms) without waiting for
+        // SponsorBlock or YouTube TimedText network roundtrips.
+        if let Some(mut cached) = self.lyrics.cached(&t.id).await {
+            if emit_partial
+                && t.has_video()
+                && !model::is_external_id(&t.id)
+                && !cached.sources.iter().any(|l| l.provider == crate::lyrics::Provider::YoutubeCaptions)
+            {
+                let this = self.clone();
+                let id = t.id.clone();
+                let base = cached.clone();
+                self.rt.spawn(async move {
+                    let Some(vd) = this.api.visitor_data(false).await.ok() else { return };
+                    let Ok(Ok(Some(cc))) = tokio::time::timeout(
+                        std::time::Duration::from_secs(4),
+                        innertube::timedtext_captions(&this.http(), &id, &vd),
+                    )
+                    .await
+                    else {
+                        return;
+                    };
+                    log::info!("lyrics: found official YouTube Video CC ({} lines) for {id}", cc.lines.len());
+                    let mut merged = base;
+                    merged.sources.push(cc);
+                    merged.sources.sort_by_key(|l| crate::lyrics::Provider::ALL.iter().position(|p| *p == l.provider));
+                    this.lyrics.cache_update(&id, &merged, true);
+                    let _ = this.tx.send(Resp::Lyrics { video_id: id, lyrics: merged });
+                    (this.wake)();
+                });
+            }
+            if let Ok(fail) = std::env::var("YTM_LYRICS_FAIL") {
+                cached.sources.retain(|l| !fail.split(',').any(|k| k.trim() == l.provider.key()));
+            }
+            return cached;
+        }
+
         let artist = t.artist_line();
         let (bare_song, main_artist) = ytm::lyrics_names(t);
         let raw_duration = match t.duration.or_else(|| crate::downloads::duration(&t.id)) {
@@ -2749,12 +2794,13 @@ impl Backend {
             None => self.stream_duration(&t.id).await,
         };
         // For music videos with non-music intros/outros (e.g. STAY 158s MV vs 138s song),
-        // pass the real music duration so studio lyric providers match the official cut.
+        // pass the real music duration so studio lyric providers match the official cut,
+        // bounded to 600 ms so SponsorBlock never stalls lyrics startup.
         let duration = if let Some(raw) = raw_duration
             && t.has_video()
             && !model::is_external_id(&t.id)
         {
-            match tokio::time::timeout(std::time::Duration::from_millis(2500), self.sponsorblock_segments(&t.id)).await {
+            match tokio::time::timeout(std::time::Duration::from_millis(600), self.sponsorblock_segments(&t.id)).await {
                 Ok(Ok(segs)) => {
                     let adj = crate::sponsorblock::music_duration_secs(&segs, raw);
                     if adj != raw {
@@ -2782,7 +2828,7 @@ impl Backend {
             }
             let vd = self.api.visitor_data(false).await.ok()?;
             tokio::time::timeout(
-                std::time::Duration::from_secs(6),
+                std::time::Duration::from_secs(4),
                 innertube::timedtext_captions(&self.http(), &t.id, &vd),
             )
             .await
@@ -2790,25 +2836,30 @@ impl Backend {
             .and_then(Result::ok)
             .flatten()
         };
-        let lyrics_fut = async {
-            if model::is_external_id(&t.id) {
-                self.lyrics.fetch(&query, async { Ok(None) }).await
-            } else {
-                self.lyrics.fetch(&query, ytm::lyrics(&self.api, &t.id)).await
+        let tx = self.tx.clone();
+        let wake = self.wake.clone();
+        let vid = t.id.clone();
+        let on_partial = move |mut partial: LyricsSet| {
+            if !emit_partial {
+                return;
             }
-            .unwrap_or_else(|e| {
-                log::warn!("lyrics failed: {e:#}");
-                LyricsSet::default()
-            })
+            if let Ok(fail) = std::env::var("YTM_LYRICS_FAIL") {
+                partial.sources.retain(|l| !fail.split(',').any(|k| k.trim() == l.provider.key()));
+            }
+            if !partial.sources.is_empty() {
+                let _ = tx.send(Resp::Lyrics { video_id: vid.clone(), lyrics: partial });
+                (wake)();
+            }
         };
-        let (mut set, yt_captions) = tokio::join!(lyrics_fut, captions_fut);
-        if let Some(cc) = yt_captions
-            && !set.sources.iter().any(|l| l.provider == crate::lyrics::Provider::YoutubeCaptions)
-        {
-            log::info!("lyrics: found official YouTube Video CC ({} lines) for {}", cc.lines.len(), t.id);
-            set.sources.push(cc);
-            set.sources.sort_by_key(|l| crate::lyrics::Provider::ALL.iter().position(|p| *p == l.provider));
+        let mut set = if model::is_external_id(&t.id) {
+            self.lyrics.fetch_streaming(&query, async { Ok(None) }, captions_fut, on_partial).await
+        } else {
+            self.lyrics.fetch_streaming(&query, ytm::lyrics(&self.api, &t.id), captions_fut, on_partial).await
         }
+        .unwrap_or_else(|e| {
+            log::warn!("lyrics failed: {e:#}");
+            LyricsSet::default()
+        });
         // Dev hook: YTM_LYRICS_FAIL=<source key>[,<key>…] makes those sources come back empty.
         if let Ok(fail) = std::env::var("YTM_LYRICS_FAIL") {
             set.sources.retain(|l| !fail.split(',').any(|k| k.trim() == l.provider.key()));
@@ -3836,7 +3887,7 @@ impl Backend {
             return Ok(None);
         }
         // Its lyrics too, for offline: before the next song, so a long run doesn't pile them up.
-        let found = self.lyrics_for(&song).await.sources.len();
+        let found = self.lyrics_for(&song, false).await.sources.len();
         log::info!("download {}: lyrics from {found} source(s) kept", song.id);
         Ok(Some(Saved { id: song.id, path, new }))
     }
@@ -3926,6 +3977,12 @@ impl Backend {
             }
         }
         // Downloads stay on the file stream: they're saved as the file it is.
+        if !best
+            && self.visionos_bot_until.load(Ordering::Relaxed) > crate::unix_secs()
+            && let Some(session) = self.api.account()
+        {
+            return self.signed_in(&session, video_id, want, true).await;
+        }
         if !best && self.visionos_hls.load(Ordering::Relaxed) && !self.refused(video_id, Source::VisionOsHls) {
             match self.resolve_from(Source::VisionOsHls, video_id, Want::Aac).await {
                 Ok(s) => return Ok((Source::VisionOsHls, s)),
@@ -3950,9 +4007,14 @@ impl Backend {
             Ok(s) => Ok((Source::VisionOs, s)),
             // Age-restricted or Premium-only: only signed-in web players get it.
             Err(e) if needs_account(&e) => {
+                let is_bot = bot_check(&e);
                 log::info!("{video_id} needs a signed-in player ({e:#})");
                 let session = self.api.account().ok_or_else(|| anyhow::anyhow!("sign in to play this song"))?;
-                self.signed_in(&session, video_id, want, bot_check(&e)).await
+                if is_bot {
+                    // Skip redundant anonymous VISIONOS calls for 5 minutes while this IP is bot-checked.
+                    self.visionos_bot_until.store(crate::unix_secs() + 300, Ordering::Relaxed);
+                }
+                self.signed_in(&session, video_id, want, is_bot).await
             }
             // visionOS answers the same for a video that's gone, one blocked where the
             // user is (#373), a Made for Kids song (#497), and an episode of a podcast added
@@ -4016,7 +4078,9 @@ impl Backend {
         for source in signed_in_order(premium, safari, blocked, |s| self.refused(video_id, s)) {
             // Should visionOS ask to sign in for an episode of a podcast added by RSS
             // (it says those aren't available too), the web player has its file.
-            if source != Source::WebMusic
+            // Skip this extra roundtrip before playback when `blocked` (IP bot-check on regular songs).
+            if !blocked
+                && source != Source::WebMusic
                 && !std::mem::replace(&mut feed_asked, true)
                 && let Some(s) = self.rss_episode(session, video_id).await?
             {
@@ -4090,6 +4154,33 @@ impl Backend {
             }
             Source::YtDlp | Source::YtDlpAfterBotCheck | Source::SafariHls => {
                 let session = self.api.account().ok_or_else(|| anyhow::anyhow!("sign in to play this song"))?;
+                // Fast native Rust Safari HLS path (~0.4-0.7s vs ~10s spawning Python yt-dlp + 3.5s sleep):
+                // used first for streaming playback on SafariHls or after bot-check, falling back cleanly
+                // to yt-dlp if native Safari HLS isn't available for this track.
+                if want == Want::Play && matches!(source, Source::SafariHls | Source::YtDlpAfterBotCheck) {
+                    match session.safari_hls(&self.http(), &self.jsc, video_id).await {
+                        Ok(s) => {
+                            let replaced = session.take_replaced();
+                            if !replaced.is_empty() {
+                                self.api.keep(&session, replaced.iter().map(String::as_str));
+                            }
+                            let (starts, urls) = s.segments.into_iter().unzip();
+                            let media = if s.transport_stream { stream::Media::TransportStream(urls) } else { stream::Media::Segments(urls) };
+                            return Ok(ResolvedStream {
+                                media,
+                                starts: Some(starts),
+                                size: 0,
+                                duration_ms: s.duration_ms,
+                                user_agent: s.user_agent,
+                                loudness_db: s.loudness_db,
+                                opus: false,
+                            });
+                        }
+                        Err(e) => {
+                            log::info!("{video_id}: native Safari HLS unavailable ({e:#}); falling back to yt-dlp");
+                        }
+                    }
+                }
                 let format = match (source, want) {
                     (Source::SafariHls, _) => ytdlp::Format::SafariHls,
                     (_, Want::Opus) => ytdlp::Format::Opus,
@@ -4126,16 +4217,15 @@ impl Backend {
         })
     }
 
-    /// Get the signed-in playback path ready in the background, so the first Premium-only
-    /// or age-restricted song doesn't wait for the Premium check or the solver setup that
-    /// each new YouTube player version needs (~5 s, every few days).
+    /// Get the signed-in playback path ready in the background, so the first signed-in
+    /// or bot-checked song doesn't wait for the Premium check or player `sts` setup (~3-5 s
+    /// once per YouTube player version).
     pub fn warm_signed_in(&self) {
         let this = self.clone();
         self.rt.spawn(async move {
             let Some(session) = this.api.account() else { return };
-            if this.is_premium(&session).await
-                && let Err(e) = this.jsc.warm(&this.http()).await
-            {
+            let _ = this.is_premium(&session).await;
+            if let Err(e) = this.jsc.warm(&this.http()).await {
                 log::warn!("solver warm-up failed: {e:#}");
             }
         });

@@ -89,11 +89,11 @@ settings-ratings-list-icons-desc = Toont beoordelingen naast de speelduur. Wijs 
 settings-ratings-dim-disliked = Negatief beoordeelde nummers dimmen
 settings-ratings-dim-disliked-desc = Toont negatief beoordeelde nummers in lijsten met gedempte kleuren.
 settings-ratings-skip-disliked = Overslaan bij ‘Vind ik niet leuk’
-settings-ratings-skip-disliked-desc = Gaat verder zodra YouTube Music de beoordeling bevestigt. Gasten bij Samen luisteren volgen de weergave van de host.
+settings-ratings-skip-disliked-desc = Gaat verder zodra Muziz de beoordeling bevestigt. Gasten bij Samen luisteren volgen de weergave van de host.
 settings-ratings-dislike-notices = Meldingen voor ‘Vind ik niet leuk’
 settings-ratings-dislike-notices-desc = Toont een melding wanneer je ‘Vind ik niet leuk’ opslaat of intrekt.
 settings-ratings-unlike-notices = Meldingen bij het intrekken van een like
-settings-ratings-unlike-notices-desc = Toont de knop Ongedaan maken voordat de intrekking naar YouTube Music gaat.
+settings-ratings-unlike-notices-desc = Toont de knop Ongedaan maken voordat de intrekking naar Muziz gaat.
 settings-ratings-safe-likes = Likes beveiligen
 settings-ratings-safe-likes-desc = Houd de likeknop ingedrukt om de like te verwijderen.
 settings-ratings-hold-to-remove = Houd ingedrukt om de like te verwijderen
@@ -120,7 +120,7 @@ settings-windows-default = Windows-standaard
 settings-system-default = Systeemstandaard
 settings-not-connected = { $name } (niet verbonden)
 settings-normalization-off-desc = Nummers behouden hun oorspronkelijke volume. Normaal maakt ze even luid, Stil doet dat op een lager volume.
-settings-normalization-normal-desc = Nummers klinken even luid. Luide nummers worden zachter zoals bij YouTube Music, zachte nummers tot 6 dB harder.
+settings-normalization-normal-desc = Nummers klinken even luid. Luide nummers worden zachter zoals bij Muziz, zachte nummers tot 6 dB harder.
 settings-normalization-quiet-desc = Nummers klinken even luid op een lager niveau. Luide nummers worden verder gedempt, zodat zachte nummers zelden harder hoeven.
 # After the level's description, while a song plays: what normalization does to it. { $db } is a number of decibels, such as 3.2.
 settings-normalization-song-no-figure = Dit nummer: geen luidheidswaarde van YouTube, dus het speelt af zoals het is.
@@ -168,7 +168,7 @@ settings-playback-speed-jam-note = Bij Samen luisteren geldt de normale snelheid
 
 settings-music-videos = Muziekvideo’s
 settings-songs-not-videos = Nummers boven muziekvideo’s verkiezen
-settings-songs-not-videos-desc = Als YouTube Music de albumopname heeft, speelt die in plaats van de officiële video, zonder intro’s, sketches of videomontage. De lijsten houden hun eigen inhoud.
+settings-songs-not-videos-desc = Als Muziz de albumopname heeft, speelt die in plaats van de officiële video, zonder intro’s, sketches of videomontage. De lijsten houden hun eigen inhoud.
 settings-show-music-videos = Muziekvideo’s tonen
 settings-show-music-videos-desc = Muziekvideo’s spelen als bewegend beeld met hun eigen geluid en zonder songtekst. Staat dit uit en geef je nummers voorrang, dan hebben alleen muziekvideo’s in Speelt nu nog een schakelaar Nummer / Video.
 settings-video-quality = Videokwaliteit
@@ -365,14 +365,14 @@ settings-listenbrainz-not-a-server = dat serveradres antwoordt niet als de Liste
 # { $language } is the system's language, in its own name.
 settings-language-system = Systeem ({ $language })
 settings-language = Taal
-settings-language-desc = Taal van de app. Titels, namen en secties van YouTube Music gebruiken de hieronder gekozen taal voor nummerinformatie.
+settings-language-desc = Taal van de app. Titels, namen en secties van Muziz gebruiken de hieronder gekozen taal voor nummerinformatie.
 settings-language-restart-desc = De taal verandert de volgende keer dat je de app opent.
 
 ## Song info: the language and country YouTube Music answers in. Separate from Language above.
 
 settings-song-info = Nummerinformatie
 settings-song-info-language = Taal van de nummerinformatie
-settings-song-info-language-desc = Taal voor titels van nummers, namen van artiesten en albums en secties van YouTube Music, voor zover vertalingen beschikbaar zijn.
+settings-song-info-language-desc = Taal voor titels van nummers, namen van artiesten en albums en secties van Muziz, voor zover vertalingen beschikbaar zijn.
 settings-song-info-country = Land voor hitlijsten en aanbevelingen
 settings-song-info-country-desc = Het land waarop de hitlijsten en aanbevelingen zijn gebaseerd.
 
@@ -471,10 +471,10 @@ settings-save = Opslaan
 settings-proxy-password-note = Een wachtwoord in het adres wordt opgeslagen in Windows Referentiebeheer.
 settings-proxy-password-note-system = Een wachtwoord in het adres wordt bewaard in de sleutelbos van het systeem of, als die niet te gebruiken is, in een bestand dat alleen jij kunt lezen.
 settings-checking = Controleren…
-settings-proxy-test-desc = Controleert of YouTube Music met deze instelling antwoordt.
+settings-proxy-test-desc = Controleert of Muziz met deze instelling antwoordt.
 settings-test-connection = Verbinding testen
 settings-test = Testen
-settings-test-working = Verbinding gelukt. YouTube Music antwoordde binnen { $ms } ms.
+settings-test-working = Verbinding gelukt. Muziz antwoordde binnen { $ms } ms.
 settings-test-failed = Verbinding mislukt: { $error }
 # Under the proxy address, when it isn't one.
 settings-proxy-not-an-address = dat is geen proxyadres, zoals http://127.0.0.1:8080
@@ -539,7 +539,7 @@ settings-another-copy-arch = het Arch-pakket
 settings-another-copy-rpm = het .rpm-pakket
 ## About
 
-settings-about-tagline = Een snelle, native client voor YouTube Music.
+settings-about-tagline = Een snelle, native client voor Muziz.
 settings-copy = Kopiëren
 settings-copy-version-tip = Dubbelklik om de versie te kopiëren
 settings-version-copied = Versie gekopieerd
