@@ -1,0 +1,15 @@
+[package]
+name = "muziz-core"
+version = "1.1.0"
+edition = "2021"
+description = "Shared Rust music engine for Muziz Android TV (and future mobile targets)"
+
+[dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "json"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha1 = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+url = "2.5"

@@ -2245,6 +2245,13 @@ pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
     }
     let edge_pad = ((r.height() - DOCK_TR_H) * 0.5).max(0.0);
     let play_cx = r.right() - edge_pad - DOCK_TR_SIDE - DOCK_TR_GAP - DOCK_TR_PLAY_W * 0.5;
+    let lyrics_open = app.np_open && app.np_tab == super::NpTab::Lyrics;
+    paint_mascot_at(app, ui, pos2(play_cx, r.top() + 1.5), lyrics_open, 1.0, now);
+}
+
+/// Shared live-audio, lyrics, and song-color Mochi renderer used by both the main toolbar dock
+/// (`scale_mult = 1.0`) and the floating Mini View pill/card (`scale_mult = 0.5`).
+pub(super) fn paint_mascot_at(app: &mut App, ui: &mut Ui, anchor_bottom_center: Pos2, lyrics_open: bool, scale_mult: f32, now: f64) {
     let playing_now = app.playing() && app.current().is_some();
     let raw_spec = if playing_now { app.audio.status.spectrum() } else { [0.0; crate::audio::spectrum::BARS] };
     // 24 logarithmic bands (40 Hz..16 kHz): [0..5] Sub-Bass/Kick, [6..13] Vocal Mid, [14..24] High/Air.
@@ -2310,18 +2317,19 @@ pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
             ));
         (i.focused, interacted)
     });
-    let poster_rim = if app.mascot_follow_poster && app.current().is_some() {
+    let song_accent = if app.current().is_some() {
         Some(theme::legible_accent(theme::poster_accent(ui.ctx())))
     } else {
         None
     };
+    let poster_rim = if app.mascot_follow_poster { song_accent } else { None };
     let sig = super::mascot::Signals {
         playing: playing_now,
         buffering: app.buffering,
         offline: app.offline,
         searching,
         shazam_listening: app.recognize.busy(),
-        lyrics_open: app.np_open && app.np_tab == super::NpTab::Lyrics,
+        lyrics_open,
         spatial_or_ai: app.spatial.enabled || app.ai_sound.enabled,
         sleep_timer_on: app.sleep.is_some(),
         track_id_hash,
@@ -2334,8 +2342,9 @@ pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
         window_focused,
         user_interacted,
         poster_rim,
+        song_accent,
     };
-    super::mascot::paint_on_toolbar(&mut app.mascot, ui, pos2(play_cx, r.top() + 1.5), ui.ctx().content_rect(), sig, now);
+    super::mascot::paint_on_toolbar_scaled(&mut app.mascot, ui, anchor_bottom_center, ui.ctx().content_rect(), sig, now, scale_mult);
 }
 
 /// Paint Figma's frosted Liquid Glass pill/circle transport button (`4137:3462`/`3467`/`3472`):

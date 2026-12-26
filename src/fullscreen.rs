@@ -66,6 +66,16 @@ pub fn set_window_shape(shape: Option<(i32, i32, i32, i32, i32)>) -> bool {
     }
 }
 
+/// Optional secondary clickable region on macOS transparent shaped windows (e.g. Mochi perched
+/// above the Mini View pill, or an open popup) so clicks on Mochi work while transparent space
+/// beside Mochi stays click-through to desktop apps underneath.
+pub fn set_window_extra_shape(extra: Option<(i32, i32, i32, i32, i32)>) {
+    #[cfg(target_os = "macos")]
+    mac::set_window_extra_shape(extra);
+    #[cfg(not(target_os = "macos"))]
+    let _ = extra;
+}
+
 /// Hide the window from the screen without hiding it from Windows (no taskbar blink, no
 /// lost focus), or show it again. Nothing where windows can't be cloaked.
 pub fn set_cloaked(on: bool) {
@@ -519,6 +529,7 @@ mod mac {
     static VIEW: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
     static SHUTDOWN: AtomicBool = AtomicBool::new(false);
     static LAST_SHAPE: Mutex<Option<(i32, i32, i32, i32, i32)>> = Mutex::new(None);
+    static LAST_EXTRA_SHAPE: Mutex<Option<(i32, i32, i32, i32, i32)>> = Mutex::new(None);
     /// Cocoa screen-point offset `(mouse.x - top_left.x, mouse.y - top_left.y)` during active PiP drag.
     static DRAG_OFFSET: Mutex<Option<(f64, f64)>> = Mutex::new(None);
     static PENDING_RESIZE: Mutex<Option<PendingResize>> = Mutex::new(None);
@@ -609,6 +620,7 @@ mod mac {
         SHUTDOWN.store(true, Ordering::SeqCst);
         VIEW.store(std::ptr::null_mut(), Ordering::SeqCst);
         *LAST_SHAPE.lock().unwrap() = None;
+        *LAST_EXTRA_SHAPE.lock().unwrap() = None;
         *PENDING_RESIZE.lock().unwrap() = None;
         *DRAG_OFFSET.lock().unwrap() = None;
     }
@@ -1306,7 +1318,9 @@ mod mac {
         let scale = window.backingScaleFactor().max(1.0);
         let mx_px = (mouse.x - frame.origin.x) * scale;
         let my_px = ((frame.origin.y + frame.size.height) - mouse.y) * scale;
-        let inside = super::point_in_rounded_region(mx_px, my_px, shape);
+        let extra = *LAST_EXTRA_SHAPE.lock().unwrap();
+        let inside = super::point_in_rounded_region(mx_px, my_px, shape)
+            || extra.is_some_and(|e| super::point_in_rounded_region(mx_px, my_px, e));
         let want_ignore = !inside;
         if want_ignore != currently_ignoring {
             window.setIgnoresMouseEvents(want_ignore);
@@ -1398,6 +1412,7 @@ mod mac {
     pub fn set_window_shape(shape: Option<(i32, i32, i32, i32, i32)>) -> bool {
         if shape.is_none() {
             *PENDING_RESIZE.lock().unwrap() = None;
+            *LAST_EXTRA_SHAPE.lock().unwrap() = None;
         }
         let mut last = LAST_SHAPE.lock().unwrap();
         let changed = last.is_some() != shape.is_some();
@@ -1418,6 +1433,10 @@ mod mac {
             }
         }
         true
+    }
+
+    pub fn set_window_extra_shape(extra: Option<(i32, i32, i32, i32, i32)>) {
+        *LAST_EXTRA_SHAPE.lock().unwrap() = extra;
     }
 
     pub fn window_occluded() -> bool {

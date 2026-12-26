@@ -67,6 +67,23 @@ const CARD_LYRICS_H: f32 = CARD_SIZE.y + CARD_LYRICS_EXTRA;
 const CARD_RADIUS: f32 = PILL_HEIGHT * 0.5 + PILL_INSET;
 /// The card header's height: where its hero artwork & lyrics begin.
 const HEADER_H: f32 = 46.0;
+/// Transparent headroom above the Mini View pill/card when "Hiện Mochi trên Mini View" is enabled,
+/// sized generously for 0.65x Mochi (~31pt body) + its 0.65x comic speech bubble (~72pt total) with zero clipping.
+const MASCOT_HEADROOM: f32 = 84.0;
+static MASCOT_MINI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_mascot_mini(on: bool) {
+    MASCOT_MINI.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn mascot_headroom() -> f32 {
+    if pill_active() && !video_active() && MASCOT_MINI.load(std::sync::atomic::Ordering::Relaxed) {
+        MASCOT_HEADROOM
+    } else {
+        0.0
+    }
+}
+
 /// The pill's window: always big enough for the open pill, which is only painted as far
 /// as it has grown, so hovering never has to resize a window. Just the pill's, so what
 /// Windows snaps (and shows it snapping) is the pill.
@@ -76,8 +93,12 @@ const CARD_WINDOW: Vec2 = vec2(PILL_WINDOW.x, CARD_SIZE.y + 2.0);
 /// How far the window moves up for a card opening upwards, in points.
 const CARD_TRAVEL: f32 = CARD_SIZE.y - PILL_HEIGHT;
 
+fn pill_window_size() -> Vec2 {
+    vec2(PILL_WINDOW.x, PILL_WINDOW.y + mascot_headroom())
+}
+
 fn card_win_h(lyrics_tall: bool) -> f32 {
-    if lyrics_tall { CARD_LYRICS_H + 2.0 } else { CARD_WINDOW.y }
+    (if lyrics_tall { CARD_LYRICS_H + 2.0 } else { CARD_WINDOW.y }) + mascot_headroom()
 }
 /// Picture in picture: the mini player for a video, when first opened, and as small and
 /// as big as it goes. In between it takes the video's shape (#104).
@@ -342,13 +363,13 @@ pub fn pill_active() -> bool {
 /// At either screen edge, the pill opens toward the middle of the screen.
 fn pill_rect(r: Rect, width: f32, low: bool, alignment: f32) -> Rect {
     let left = egui::lerp(r.left() + 1.0..=r.right() - 1.0 - width, alignment);
-    let top = if low { r.bottom() - 1.0 - PILL_HEIGHT } else { r.top() + 1.0 };
+    let top = if low { r.bottom() - 1.0 - PILL_HEIGHT } else { r.top() + 1.0 + mascot_headroom() };
     Rect::from_min_size(pos2(left, top), vec2(width, PILL_HEIGHT))
 }
 
 /// The card in the window `r`, at `h` height anchored cleanly when expanding/collapsing.
 fn card_rect_at(r: Rect, h: f32, low: bool) -> Rect {
-    let top = if low { r.bottom() - 1.0 - h } else { r.top() + 1.0 };
+    let top = if low { r.bottom() - 1.0 - h } else { r.top() + 1.0 + mascot_headroom() };
     Rect::from_min_size(pos2(r.right() - 1.0 - CARD_SIZE.x, top), vec2(CARD_SIZE.x, h))
 }
 
@@ -391,7 +412,7 @@ fn mini_size() -> Vec2 {
     if video_active() {
         VIDEO_SIZE
     } else if pill_active() {
-        PILL_WINDOW
+        pill_window_size()
     } else {
         SIZE
     }
@@ -586,7 +607,7 @@ fn place_to_morph_geom(
         let ph = (f64::from(PILL_HEIGHT) * zoom).min(wh);
         let a = alignment.clamp(0.0, 1.0);
         let px = wx + zoom + (ww - 2.0 * zoom - pw).max(0.0) * a;
-        let py = wy + zoom;
+        let py = wy + zoom + f64::from(mascot_headroom()) * zoom;
         let cd = 44.0 * zoom;
         let cover = [px + 12.0 * zoom, py + (ph - cd) * 0.5, cd, cd];
         return ([px, py, pw, ph], ph * 0.5, cover, cd * 0.5);
@@ -598,7 +619,7 @@ fn place_to_morph_geom(
         let cx = wx + (ww - zoom - cw).max(0.0);
         // When the card opens upwards from the saved pill position, its bottom stays anchored
         // at the pill's bottom edge (`wy + wh`).
-        let cy = if opens_up { wy + wh - ch } else { wy + zoom };
+        let cy = if opens_up { wy + wh - ch } else { wy + zoom + f64::from(mascot_headroom()) * zoom };
         let cd = 84.0 * zoom;
         let cover = [cx + 18.0 * zoom, cy + 44.0 * zoom, cd, cd];
         return ([cx, cy, cw, ch], f64::from(CARD_RADIUS) * zoom, cover, 14.0 * zoom);
@@ -1150,8 +1171,8 @@ impl Mini {
         let outer = ctx.input(|i| i.viewport().outer_rect);
         let (Some(outer), Some(area)) = (outer, (self.screens.work_area)()) else { return self.up };
         let ppp = ctx.pixels_per_point();
-        let pill_top = (outer.min.y + 1.0) * ppp;
-        let full_h = card_win_h(self.card_lyrics_tall) - 2.0;
+        let pill_top = (outer.min.y + 1.0 + mascot_headroom()) * ppp;
+        let full_h = card_win_h(self.card_lyrics_tall) - 2.0 - mascot_headroom();
         let fits_up = pill_top - card_travel(self.card_lyrics_tall, ppp) >= area.top();
         let fits_down = pill_top + full_h * ppp <= area.bottom();
         fits_up || !fits_down
@@ -1173,11 +1194,12 @@ impl Mini {
         let was_dy = card_travel(self.card_lyrics_tall, ctx.pixels_per_point());
         let ppp = ctx.pixels_per_point();
         let (min, max) = width_limits();
+        let pill_win = pill_window_size();
         (self.tall, self.lifted, self.grown, self.card_lyrics_tall) = (false, false, false, false);
         self.limits_scale = Some(ppp);
-        if !crate::fullscreen::resize_mini_anchored(PILL_WINDOW.x, PILL_WINDOW.y, min, max, ppp, was_lifted) {
+        if !crate::fullscreen::resize_mini_anchored(pill_win.x, pill_win.y, min, max, ppp, was_lifted) {
             self.limits(ctx, true);
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(PILL_WINDOW));
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(pill_win));
             if was_lifted
                 && let Some(outer) = ctx.input(|i| i.viewport().outer_rect)
             {
@@ -1189,7 +1211,7 @@ impl Mini {
 
     /// Where the pill is, for its window at `p`: lower down while the card has lifted it.
     fn pill_place(&self, p: Place, ppp: f32) -> Place {
-        let lifted = self.lifted && p.h > PILL_WINDOW.y + 4.0;
+        let lifted = self.lifted && p.h > pill_window_size().y + 4.0;
         let y = if lifted { p.y + card_travel(self.card_lyrics_tall, ppp) } else { p.y };
         clamp_size(Place { y, ..p })
     }
@@ -2200,7 +2222,7 @@ pub fn pill(app: &mut App, ui: &mut Ui, frame: &eframe::Frame, now: f64) {
     let want_win_h = card_win_h(app.mini.card_lyrics_tall);
     // The card waits for its window: grown, and moved up when it opens upwards.
     let tall = r.height() >= want_win_h - 1.0;
-    let win_expanded = r.height() > PILL_WINDOW.y + 4.0;
+    let win_expanded = r.height() > pill_window_size().y + 4.0;
     // The card's size until the window has it, also after something else (Windows leaving
     // a snap) sizes it back down: only closing the card shrinks it.
     if app.mini.tall && app.mini.switch.is_none() {
@@ -2253,7 +2275,7 @@ pub fn pill(app: &mut App, ui: &mut Ui, frame: &eframe::Frame, now: f64) {
     let reveal = theme::anim_spring(&ctx, "pill-buttons", if active { 1.0 } else { 0.0 }, 0.20, 0.95).clamp(0.0, 1.0);
     let width = egui::lerp(PILL_REST..=PILL_OPEN, open);
     ctx.data_mut(|d| d.insert_temp(width_id, width));
-    let card_h = egui::lerp(CARD_SIZE.y..=CARD_LYRICS_H, lyrics_open).min((r.height() - 2.0).max(CARD_SIZE.y));
+    let card_h = egui::lerp(CARD_SIZE.y..=CARD_LYRICS_H, lyrics_open).min((r.height() - 2.0 - mascot_headroom()).max(CARD_SIZE.y));
     let (small, card) = (pill_rect(r, width, low, alignment), card_rect_at(r, card_h, low));
     let raw_rect = Rect::from_min_max(small.min.lerp(card.min, grow), small.max.lerp(card.max, grow));
     let radius = egui::lerp(PILL_HEIGHT / 2.0..=CARD_RADIUS, grow);
@@ -2340,6 +2362,28 @@ pub fn pill(app: &mut App, ui: &mut Ui, frame: &eframe::Frame, now: f64) {
         card_body(app, &mut cui, shifted_card, lyrics_open, grow, now);
         card_right_click(app, &cui, shifted_card);
     }
+
+    // Mochi Neon Mascot perched centered right on top of the floating Mini View pill / card (0.65x scale)!
+    let show_mini_mochi = app.mascot_mini_enabled && mascot_headroom() > 0.0 && app.mini.switch.is_none();
+    if show_mini_mochi {
+        let anchor = pos2(rect.center().x, rect.top() + 1.2);
+        super::shell::paint_mascot_at(app, ui, anchor, app.mini.lyrics, 0.65, now);
+        let ppp = ctx.pixels_per_point();
+        let extra = if egui::Popup::is_any_open(&ctx) {
+            Some(region(r.translate(-r.min.to_vec2()), 8.0, ppp))
+        } else {
+            let mochi_box = Rect::from_min_max(
+                pos2(anchor.x - 27.0, (anchor.y - 42.0).max(r.top())),
+                pos2(anchor.x + 27.0, anchor.y + 2.0),
+            );
+            Some(region(mochi_box.translate(-r.min.to_vec2()), 14.0, ppp))
+        };
+        crate::fullscreen::set_window_extra_shape(extra);
+    } else {
+        let extra = egui::Popup::is_any_open(&ctx).then(|| region(r.translate(-r.min.to_vec2()), 8.0, ctx.pixels_per_point()));
+        crate::fullscreen::set_window_extra_shape(extra);
+    }
+
     if need_shrink {
         app.mini.shrink(&ctx);
     }

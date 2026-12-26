@@ -4419,7 +4419,18 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 toggle(ui, &mut app.mascot_enabled, "Mochi");
             },
         );
-        if app.mascot_enabled {
+        divider(ui);
+        setting_row(
+            ui,
+            "Hiện Mochi trên Mini View",
+            Some("Hiển thị mèo Mochi ngồi ngay phía trên trình phát thu nhỏ (Mini View)."),
+            |ui| {
+                if toggle(ui, &mut app.mascot_mini_enabled, "Hiện Mochi trên Mini View").changed() {
+                    super::mini::set_mascot_mini(app.mascot_mini_enabled);
+                }
+            },
+        );
+        if app.mascot_enabled || app.mascot_mini_enabled {
             divider(ui);
             setting_row(
                 ui,
@@ -4427,6 +4438,102 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 Some("Mặc định dùng màu Neon thương hiệu; bật để viền và hào quang Mochi hòa tệp theo màu poster đang phát."),
                 |ui| {
                     toggle(ui, &mut app.mascot_follow_poster, "Viền Mochi theo màu bài hát");
+                },
+            );
+            divider(ui);
+            setting_row(
+                ui,
+                "Màu mắt Mochi",
+                Some("Đổi màu tròng mắt của Mochi (hoặc bấm chuột phải trực tiếp vào Mochi để đổi nhanh)."),
+                |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 7.0;
+                        for row in super::mascot::EyeColor::STATIC_SWATCHES.chunks(6) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 7.0;
+                                for &ec in row {
+                                    let selected = app.mascot.eye_color == ec;
+                                    let ((l_col, _), (r_col, _)) = ec.colors();
+                                    let is_black = ec == super::mascot::EyeColor::Black;
+                                    let sz = 22.0;
+                                    let (rect, resp) = ui.allocate_exact_size(vec2(sz, sz), Sense::click());
+                                    let resp = resp
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                        .on_hover_text(ec.label());
+                                    let c = rect.center();
+                                    let r = sz * 0.42;
+                                    let p = ui.painter();
+                                    if selected {
+                                        p.circle_stroke(c, r + 3.0, egui::Stroke::new(1.8, Color32::WHITE));
+                                    } else if resp.hovered() {
+                                        p.circle_stroke(c, r + 2.5, egui::Stroke::new(1.2, theme::glass(0.45)));
+                                    }
+                                    if l_col == r_col {
+                                        p.circle_filled(c, r, l_col);
+                                    } else {
+                                        // Split Odd-Eye swatch (left sapphire / right honey-gold)
+                                        p.circle_filled(c, r, r_col);
+                                        let mut left_half = Vec::with_capacity(14);
+                                        for i in 0..=12 {
+                                            let a = std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * (i as f32 / 12.0);
+                                            left_half.push(pos2(c.x + a.cos() * r, c.y + a.sin() * r));
+                                        }
+                                        p.add(egui::Shape::convex_polygon(left_half, l_col, egui::Stroke::NONE));
+                                    }
+                                    if is_black {
+                                        // Crisp white iris ring so Black eye swatch stands out cleanly on dark UI
+                                        p.circle_stroke(c, r, egui::Stroke::new(1.4, Color32::from_rgba_unmultiplied(240, 244, 255, 220)));
+                                    }
+                                    p.circle_filled(c, r * 0.46, Color32::from_rgb(8, 10, 20));
+                                    p.circle_filled(c + vec2(-r * 0.18, -r * 0.18), r * 0.18, Color32::WHITE);
+                                    if resp.clicked() {
+                                        app.mascot.eye_color = ec;
+                                    }
+                                }
+                            });
+                        }
+                        // Sleek pill option: "Theo màu bài hát" (live dominant poster color!)
+                        let follow_sel = app.mascot.eye_color == super::mascot::EyeColor::FollowSong;
+                        let live_accent = if app.current().is_some() {
+                            theme::legible_accent(theme::poster_accent(ui.ctx()))
+                        } else {
+                            Color32::from_rgb(255, 208, 70)
+                        };
+                        let pill_w = 6.0 * 22.0 + 5.0 * 7.0;
+                        let (prect, presp) = ui.allocate_exact_size(vec2(pill_w, 26.0), Sense::click());
+                        let presp = presp
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Tự động đổi màu mắt Mochi theo màu chủ đạo của bài hát đang phát");
+                        let pp = ui.painter();
+                        let bg = if follow_sel {
+                            theme::glass(0.20)
+                        } else if presp.hovered() {
+                            theme::glass(0.12)
+                        } else {
+                            theme::glass(0.06)
+                        };
+                        let stroke = if follow_sel {
+                            egui::Stroke::new(1.5, Color32::WHITE)
+                        } else {
+                            egui::Stroke::new(1.0, theme::glass(0.18))
+                        };
+                        pp.rect_filled(prect, 13.0, bg);
+                        pp.rect_stroke(prect, 13.0, stroke, egui::StrokeKind::Inside);
+                        let dot_c = pos2(prect.left() + 14.0, prect.center().y);
+                        pp.circle_filled(dot_c, 6.2, live_accent);
+                        pp.circle_filled(dot_c, 2.8, Color32::from_rgb(8, 10, 20));
+                        pp.circle_filled(dot_c + vec2(-1.2, -1.2), 1.1, Color32::WHITE);
+                        pp.text(
+                            pos2(prect.left() + 26.0, prect.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            "Theo màu bài hát",
+                            theme::semibold(11.5),
+                            theme::text(),
+                        );
+                        if presp.clicked() {
+                            app.mascot.eye_color = super::mascot::EyeColor::FollowSong;
+                        }
+                    });
                 },
             );
         }

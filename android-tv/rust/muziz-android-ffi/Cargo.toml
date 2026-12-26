@@ -1,0 +1,16 @@
+[package]
+name = "muziz-android-ffi"
+version = "1.1.0"
+edition = "2021"
+description = "JNI native library bridging muziz-core to Kotlin / Jetpack Compose Android TV"
+
+[lib]
+name = "muziz_tv"
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.21"
+muziz-core = { path = "../muziz-core" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1", features = ["rt-multi-thread"] }

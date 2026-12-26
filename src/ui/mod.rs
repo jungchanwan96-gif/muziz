@@ -926,6 +926,8 @@ pub struct App {
     centered_search_bar: bool,
     /// Show the interactive Mochi Neon mascot perched on top of the player bar (Settings › Appearance).
     mascot_enabled: bool,
+    /// Show the interactive Mochi Neon mascot perched above the floating Mini View pill (Settings › Appearance).
+    mascot_mini_enabled: bool,
     /// Optional: tint Mochi's neon rim & aura to match the playing song's poster (default: off = brand Neon).
     mascot_follow_poster: bool,
     /// The time left in place of the song's length beside a running time (click the time).
@@ -1203,6 +1205,7 @@ impl App {
             && self.playing()
             && self.current().is_some()
             && (self.mascot_enabled
+                || self.mascot_mini_enabled
                 || mini_waveform
                 || (!self.mini.busy() && self.np_open && self.visualizer && self.shown_video().is_none()));
         if running != self.spectrum_running || self.visualizer != self.spectrum_setting {
@@ -1386,7 +1389,10 @@ impl App {
             artist_cache: Vec::new(),
             subscriptions: actions::Subscriptions::default(),
             library_saves: actions::LibrarySaves::default(),
-            mascot: mascot::MascotState::new(get("mascot_auto_idle").is_none_or(|v| v != "0")),
+            mascot: mascot::MascotState::new_with_eye(
+                get("mascot_auto_idle").is_none_or(|v| v != "0"),
+                mascot::EyeColor::from_key(get("mascot_eye_color").as_deref().unwrap_or("gold")),
+            ),
             yt_play_through_account: get("yt_play_through_account").is_none_or(|v| v != "0"),
             yt_ask_sign_in: get("yt_ask_sign_in").is_none_or(|v| v != "0"),
             yt_sync_library: get("yt_sync_library").is_none_or(|v| v != "0"),
@@ -1575,6 +1581,11 @@ impl App {
             seek_knob_always: get("seek_knob_always").is_some_and(|v| v == "1"),
             centered_search_bar: get("centered_search_bar").is_some_and(|v| v == "1"),
             mascot_enabled: get("mascot_enabled").is_none_or(|v| v != "0"),
+            mascot_mini_enabled: {
+                let on = get("mascot_mini_enabled").is_none_or(|v| v != "0");
+                mini::set_mascot_mini(on);
+                on
+            },
             mascot_follow_poster: get("mascot_follow_poster").is_some_and(|v| v == "1"),
             time_left: get("time_left").is_some_and(|v| v == "1"),
             sponsorblock: get("sponsorblock").is_some_and(|v| v == "1"),
@@ -3577,6 +3588,7 @@ impl eframe::App for App {
         storage.set_string("account_cache", cache.and_then(|c| serde_json::to_string(&c).ok()).unwrap_or_default());
         storage.set_string("saved_external_library", serde_json::to_string(&self.saved_external).unwrap_or_default());
         storage.set_string("mascot_auto_idle", b(self.mascot.auto_idle));
+        storage.set_string("mascot_eye_color", self.mascot.eye_color.key().to_owned());
         storage.set_string("yt_play_through_account", b(self.yt_play_through_account));
         storage.set_string("yt_ask_sign_in", b(self.yt_ask_sign_in));
         storage.set_string("yt_sync_library", b(self.yt_sync_library));
@@ -3685,6 +3697,7 @@ impl eframe::App for App {
         storage.set_string("seek_knob_always", b(self.seek_knob_always));
         storage.set_string("centered_search_bar", b(self.centered_search_bar));
         storage.set_string("mascot_enabled", b(self.mascot_enabled));
+        storage.set_string("mascot_mini_enabled", b(self.mascot_mini_enabled));
         storage.set_string("mascot_follow_poster", b(self.mascot_follow_poster));
         storage.set_string("time_left", b(self.time_left));
         storage.set_string("sponsorblock", b(self.sponsorblock));

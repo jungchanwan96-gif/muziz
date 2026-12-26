@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:angle="135"
+                android:startColor="#1A1128"
+                android:centerColor="#0E172A"
+                android:endColor="#251029" />
+            <corners android:radius="16dp" />
+        </shape>
+    </item>
+    <item android:gravity="center">
+        <vector
+            android:width="180dp"
+            android:height="64dp"
+            android:viewportWidth="180"
+            android:viewportHeight="64">
+            <path
+                android:fillColor="#FFFFFF"
+                android:pathData="M24,14 C14.06,14 6,22.06 6,32 C6,41.94 14.06,50 24,50 C33.94,50 42,41.94 42,32 C42,22.06 33.94,14 24,14 Z M24,26 C27.31,26 30,28.69 30,32 C30,35.31 27.31,38 24,38 C20.69,38 18,35.31 18,32 C18,28.69 20.69,26 24,26 Z" />
+            <path
+                android:fillColor="#A855F7"
+                android:pathData="M24,29 A3,3 0 1,0 24,35 A3,3 0 1,0 24,29 Z" />
+            <path
+                android:fillColor="#FFFFFF"
+                android:pathData="M56,20 L62,20 L70,35 L78,20 L84,20 L84,44 L78,44 L78,30 L72,41 L68,41 L62,30 L62,44 L56,44 Z" />
+            <path
+                android:fillColor="#FFFFFF"
+                android:pathData="M91,20 L97,20 L97,35 C97,38 99,39 102,39 C105,39 107,38 107,35 L107,20 L113,20 L113,35 C113,41 108,44 102,44 C96,44 91,41 91,35 Z" />
+            <path
+                android:fillColor="#EC4899"
+                android:pathData="M120,20 L139,20 L139,25 L127,39 L139,39 L139,44 L120,44 L120,39 L132,25 L120,25 Z" />
+            <path
+                android:fillColor="#38BDF8"
+                android:pathData="M145,20 L151,20 L151,44 L145,44 Z" />
+            <path
+                android:fillColor="#A855F7"
+                android:pathData="M157,20 L174,20 L174,25 L164,39 L174,39 L174,44 L157,44 L157,39 L167,25 L157,25 Z" />
+        </vector>
+    </item>
+</layer-list>

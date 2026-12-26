@@ -14,3 +14,11 @@ server/node_modules/
 target-bisect/
 result
 /.wrangler/
+
+# Android TV build outputs (compiled by android-tv/build-tv.sh)
+android-tv/.gradle/
+android-tv/.kotlin/
+android-tv/build/
+android-tv/app/build/
+android-tv/rust/target/
+android-tv/app/src/main/jniLibs/
