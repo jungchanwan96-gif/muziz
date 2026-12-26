@@ -439,7 +439,7 @@ fn action_duration(a: CuteAction) -> f64 {
         CuteAction::BothPaws => 1.45,
         CuteAction::SparkleEyes => 2.65,
         CuteAction::Lightstick => 3.45,
-        CuteAction::PushCup => 3.15,
+        CuteAction::PushCup => 3.55,
         CuteAction::PuffUp => 2.35,
         CuteAction::HeartEyes => 2.85,
         CuteAction::CardboardBox => 3.65,
@@ -4588,31 +4588,96 @@ fn compute_pose(st: &MascotState, now: f64) -> RigPose {
                 pose.fx_lightstick = Some(elapsed);
             }
             CuteAction::PushCup => {
-                // Image 3: Naughty cat stares dead-eyed, nudges white coffee cup off toolbar edge!
+                // Image 3: Naughty cat stares dead-eyed, rhythmically nudges the coffee cup 3 times before shoving it off!
                 pose.mouth = Mouth::W;
                 pose.blush = false;
-                if p < 0.32 {
-                    let k = theme::smootherstep(p / 0.32);
+                if p < 0.14 {
+                    // Beat 0: Lock-on side-eye at the cup, paw poised to poke.
+                    let k = theme::smootherstep(p / 0.14);
                     pose.eyes = Eyes::Glance;
-                    pose.rot_deg = 3.5 * k;
-                    pose.head_rot_deg = 5.0 * k;
-                    pose.ear_l_deg = 6.0 * k;
-                    pose.ear_r_deg = -6.0 * k;
-                } else if p < 0.58 {
-                    let k = theme::smootherstep((p - 0.32) / 0.26);
+                    pose.rot_deg = 2.5 * k;
+                    pose.head_rot_deg = 4.0 * k;
+                    pose.ear_l_deg = 5.0 * k;
+                    pose.ear_r_deg = -5.0 * k;
+                    pose.paw_r = Some((26.0 + 10.0 * k, -14.0 * k, 0.92));
+                    pose.tail_wave_amp = 10.0;
+                } else if p < 0.34 {
+                    // Beat 1: Nudge #1 (*tap!*) then slight retract to watch it wobble.
+                    let u = (p - 0.14) / 0.20;
+                    let (paw_dx, paw_dy, lean) = if u < 0.36 {
+                        let f = theme::smootherstep(u / 0.36);
+                        (36.0 + 22.0 * f, -14.0 - 4.0 * (f * PI).sin(), f)
+                    } else {
+                        let r = theme::smootherstep((u - 0.36) / 0.64);
+                        (58.0 - 14.0 * r, -14.0, 1.0 - 0.5 * r)
+                    };
                     pose.eyes = Eyes::Glance;
-                    pose.rot_deg = 3.5 + 4.5 * k;
-                    pose.head_rot_deg = 5.0 + 2.0 * k;
-                    pose.paw_r = Some((36.0 + 28.0 * k, -20.0 - 4.0 * (k * PI).sin(), 0.92));
-                    pose.tail_wave_amp = 14.0;
+                    pose.rot_deg = 2.5 + 2.8 * lean;
+                    pose.dx = 2.5 * lean;
+                    pose.head_rot_deg = 4.0 + 1.5 * lean;
+                    pose.ear_l_deg = 5.0 + 2.0 * lean;
+                    pose.ear_r_deg = -5.0 - 2.0 * lean;
+                    pose.paw_r = Some((paw_dx, paw_dy, 0.92));
+                    pose.tail_wave_amp = 13.0;
+                } else if p < 0.54 {
+                    // Beat 2: Nudge #2 (*tap-tap!*) onto the perilous brink, pause for suspense.
+                    let u = (p - 0.34) / 0.20;
+                    let (paw_dx, paw_dy, lean) = if u < 0.36 {
+                        let f = theme::smootherstep(u / 0.36);
+                        (44.0 + 30.0 * f, -14.0 - 5.0 * (f * PI).sin(), f)
+                    } else {
+                        let r = theme::smootherstep((u - 0.36) / 0.64);
+                        (74.0 - 18.0 * r, -15.0, 1.0 - 0.35 * r)
+                    };
+                    pose.eyes = Eyes::Glance;
+                    pose.rot_deg = 3.9 + 3.4 * lean;
+                    pose.dx = 1.25 + 3.75 * lean;
+                    pose.head_rot_deg = 4.75 + 2.0 * lean;
+                    pose.ear_l_deg = 6.0 + 2.0 * lean;
+                    pose.ear_r_deg = -6.0 - 2.0 * lean;
+                    pose.paw_r = Some((paw_dx, paw_dy, 0.92));
+                    pose.tail_wave_amp = 16.0;
+                } else if p < 0.64 {
+                    // Beat 3: Quick wind-up + decisive final shove (*BOOP!*) over the ledge!
+                    let u = (p - 0.54) / 0.10;
+                    let (paw_dx, paw_dy, rot, dx, head_rot) = if u < 0.25 {
+                        let w = theme::smootherstep(u / 0.25);
+                        (56.0 - 10.0 * w, -15.0 + 2.0 * w, 6.1 - 1.5 * w, 3.7 - 0.9 * w, 6.0 - 0.8 * w)
+                    } else {
+                        let f = theme::smootherstep((u - 0.25) / 0.75);
+                        (46.0 + 48.0 * f, -13.0 - 8.0 * (f * PI).sin(), 4.6 + 5.4 * f, 2.8 + 5.7 * f, 5.2 + 4.3 * f)
+                    };
+                    pose.eyes = Eyes::Glance;
+                    pose.rot_deg = rot;
+                    pose.dx = dx;
+                    pose.head_rot_deg = head_rot;
+                    pose.ear_l_deg = 8.0;
+                    pose.ear_r_deg = -8.0;
+                    pose.paw_r = Some((paw_dx, paw_dy, 0.94));
+                    pose.tail_wave_amp = 20.0;
+                } else if p < 0.74 {
+                    // Peek over the edge watching the cup plummet under gravity.
+                    let u = theme::smootherstep((p - 0.64) / 0.10);
+                    pose.eyes = Eyes::Glance;
+                    pose.rot_deg = 10.0 - 1.5 * u;
+                    pose.dx = 8.5 - 1.7 * u;
+                    pose.head_rot_deg = 9.5 + 2.0 * u;
+                    pose.ear_l_deg = 7.0;
+                    pose.ear_r_deg = -7.0;
+                    pose.paw_r = Some((94.0 - 38.0 * u, -15.0, 0.92));
+                    pose.tail_wave_amp = 15.0;
                 } else {
-                    let k = theme::smootherstep((p - 0.58) / 0.42);
+                    // Innocent aftermath: wide round eyes + cheeky head tilt ("Wasn't me~").
+                    let k = theme::smootherstep((p - 0.74) / 0.26);
                     pose.eyes = Eyes::Round;
-                    pose.rot_deg = 8.0 * (1.0 - k);
-                    pose.head_rot_deg = 7.0 * (1.0 - k) - 3.0 * (k * PI).sin();
-                    if p < 0.74 {
-                        let back = 1.0 - (p - 0.58) / 0.16;
-                        pose.paw_r = Some((36.0 + 28.0 * back, -20.0 * back, 0.92));
+                    pose.rot_deg = 8.5 * (1.0 - k);
+                    pose.dx = 6.8 * (1.0 - k);
+                    pose.head_rot_deg = 11.5 * (1.0 - k) - 4.5 * (k * PI).sin();
+                    pose.ear_l_deg = 7.0 * (1.0 - k);
+                    pose.ear_r_deg = -7.0 * (1.0 - k);
+                    if p < 0.82 {
+                        let back = 1.0 - (p - 0.74) / 0.08;
+                        pose.paw_r = Some((26.0 + 30.0 * back, -15.0 * back, 0.92));
                     }
                     pose.tail_wave_amp = 12.0;
                 }
@@ -6838,27 +6903,63 @@ fn paint_lightsticks(painter: &egui::Painter, to_body: &impl Fn(f32, f32) -> Pos
     }
 }
 
-/// Image 3: Naughty Mochi pushing a white ceramic mug of coffee off the toolbar with splash droplets!
+/// Image 3: Naughty Mochi rhythmically nudging a white ceramic mug 3 times before shoving it into true-gravity free-fall!
 fn paint_push_cup(painter: &egui::Painter, to_screen_raw: &impl Fn(f32, f32) -> Pos2, sc: f32, p: f32) {
-    let alpha = if p < 0.12 {
-        theme::smootherstep(p / 0.12)
-    } else if p > 0.82 {
-        1.0 - theme::smootherstep((p - 0.82) / 0.18)
+    const DUR: f32 = 3.55;
+    let fall_t = if p > 0.63 { (p - 0.63) * DUR } else { 0.0 };
+    let alpha = if p < 0.10 {
+        theme::smootherstep(p / 0.10)
+    } else if fall_t > 0.38 {
+        1.0 - theme::smootherstep(((fall_t - 0.38) / 0.16).clamp(0.0, 1.0))
     } else {
         1.0
     };
     if alpha <= 0.02 {
         return;
     }
-    let (cx, cy, rot_deg) = if p < 0.34 {
-        (334.0, 238.0, 0.0)
-    } else if p < 0.56 {
-        let u = theme::smootherstep((p - 0.34) / 0.22);
-        (334.0 + 26.0 * u, 238.0 - 2.0 * (u * PI).sin(), 24.0 * u)
+
+    // Continuous 3-nudge rigid-body kinematics + real ballistic gravity drop (`g = 2600 SVG u/s^2`).
+    let (cx, cy, rot_deg, tap_flash) = if p < 0.16 {
+        // Seated flat on toolbar floor (`cy + 22 = 260`).
+        (318.0, 238.0, 0.0, 0.0)
+    } else if p < 0.36 {
+        // Nudge #1: slides 16u with kinetic friction deceleration + damped wobble, settles flat.
+        let t1 = ((p - 0.16) / 0.18).clamp(0.0, 1.0);
+        let slide = 1.0 - (1.0 - (t1 / 0.50).min(1.0)).powi(3);
+        let rot = 11.5 * (t1 * PI * 2.2).sin() * (-t1 * 4.2).exp() * (1.0 - t1);
+        let flash = (1.0 - (t1 / 0.35).min(1.0)).max(0.0);
+        (318.0 + 16.0 * slide, 238.0 - 0.18 * rot.abs(), rot, flash)
+    } else if p < 0.565 {
+        // Nudge #2: slides 20u onto the ledge edge, rocks hard and teeters dangerously at +7.5 deg!
+        let t2 = ((p - 0.36) / 0.18).clamp(0.0, 1.0);
+        let slide = 1.0 - (1.0 - (t2 / 0.50).min(1.0)).powi(3);
+        let base_tilt = 7.5 * theme::smootherstep((t2 / 0.45).min(1.0));
+        let wobble = 13.5 * (t2 * PI * 2.5).sin() * (-t2 * 3.4).exp() * (1.0 - t2);
+        // Subtle nervous micro-tremor while poised on the brink before nudge #3.
+        let teeter = if p > 0.52 {
+            let u = (p - 0.52) / 0.045;
+            1.2 * (u * PI * 3.0).sin()
+        } else {
+            0.0
+        };
+        let rot = base_tilt + wobble + teeter;
+        let flash = (1.0 - (t2 / 0.35).min(1.0)).max(0.0);
+        (334.0 + 20.0 * slide, 238.0 - 0.18 * rot.abs(), rot, flash)
+    } else if p < 0.63 {
+        // Nudge #3 (Final shove): crosses center of mass over the lip & accelerates tipping!
+        let u = ((p - 0.565) / 0.065).clamp(0.0, 1.0);
+        let rot = 7.5 + 44.5 * u * u;
+        let flash = (1.0 - (u / 0.55).min(1.0)).max(0.0);
+        (354.0 + 18.0 * u, 236.65 + 13.35 * u * u, rot, flash)
     } else {
-        let u = ((p - 0.56) / 0.44).clamp(0.0, 1.0);
-        (360.0 + 36.0 * u, 238.0 + 72.0 * u * u, 24.0 + 112.0 * u)
+        // Free-fall projectile under true gravity (`g = 2600`, `vy0 = 120`, `vx0 = 105`, spin `385 deg/s + torque`).
+        let t = fall_t;
+        let cx = 372.0 + 105.0 * t * (1.0 - 0.18 * t.min(1.0));
+        let cy = 250.0 + 120.0 * t + 0.5 * 2600.0 * t * t;
+        let rot = 52.0 + 385.0 * t + 180.0 * t * t;
+        (cx, cy, rot, 0.0)
     };
+
     let c = to_screen_raw(cx, cy);
     let (sr, cr) = rot_deg.to_radians().sin_cos();
     let xform = |lx: f32, ly: f32| pos2(c.x + (lx * cr - ly * sr) * sc, c.y + (lx * sr + ly * cr) * sc);
@@ -6866,6 +6967,19 @@ fn paint_push_cup(painter: &egui::Painter, to_screen_raw: &impl Fn(f32, f32) -> 
     let white = Color32::from_rgba_unmultiplied(248, 250, 255, (245.0 * alpha) as u8);
     let ink = Color32::from_rgba_unmultiplied(16, 18, 28, (245.0 * alpha) as u8);
     let coffee = Color32::from_rgba_unmultiplied(46, 30, 22, (238.0 * alpha) as u8);
+
+    // Subtle crisp comic tap lines on left side of mug during each rhythmic nudge.
+    if tap_flash > 0.05 {
+        let ta = tap_flash * alpha * 0.85;
+        let tap_col = theme::with_alpha(Color32::WHITE, ta);
+        for (oy, dx) in [(-10.0f32, 0.0f32), (2.0, -3.0)] {
+            let p0 = to_screen_raw(cx - 26.0 + dx, cy + oy - 4.0);
+            let p1 = to_screen_raw(cx - 21.0 + dx, cy + oy);
+            let p2 = to_screen_raw(cx - 26.0 + dx, cy + oy + 4.0);
+            painter.line_segment([p0, p1], Stroke::new((1.5 * sc).max(0.8), tap_col));
+            painter.line_segment([p1, p2], Stroke::new((1.5 * sc).max(0.8), tap_col));
+        }
+    }
 
     // Mug handle on right side
     let mut handle = Vec::with_capacity(9);
@@ -6887,22 +7001,44 @@ fn paint_push_cup(painter: &egui::Painter, to_screen_raw: &impl Fn(f32, f32) -> 
     ];
     painter.add(egui::Shape::convex_polygon(cup_pts.clone(), white, Stroke::NONE));
     painter.add(egui::Shape::closed_line(cup_pts, Stroke::new((2.6 * sc).max(1.0), ink)));
-    // Dark coffee rim inside top
-    painter.line_segment([xform(-15.0, -15.0), xform(15.0, -15.0)], Stroke::new((4.5 * sc).max(1.4), coffee));
+    // Dark coffee rim inside top (sloshes slightly on nudges)
+    let slosh = (rot_deg * 0.08).clamp(-2.5, 2.5);
+    painter.line_segment(
+        [xform(-15.0, -15.0 - slosh), xform(15.0, -15.0 + slosh)],
+        Stroke::new((4.5 * sc).max(1.4), coffee),
+    );
 
-    // Splashing coffee arc & droplets once tipped past `p >= 0.54`!
-    if p >= 0.54 {
-        let sf = ((p - 0.54) / 0.46).clamp(0.0, 1.0);
-        let sa = (1.0 - sf).powf(0.8) * alpha;
-        for (i, (dx, dy)) in [(18.0, -24.0), (32.0, -14.0), (26.0, -34.0)].iter().enumerate() {
-            let dp = to_screen_raw(cx + dx + sf * (16.0 + i as f32 * 6.0), cy + dy - 10.0 * (sf * PI).sin() + 34.0 * sf * sf);
-            painter.circle_filled(dp, ((4.2 - i as f32 * 0.7) * sc).max(1.1), theme::with_alpha(coffee, sa));
+    // Ballistic coffee splash droplets separating from the tipping mug + high-speed fall streaks!
+    if p >= 0.59 {
+        let t_drop = (p - 0.59) * DUR;
+        let sa = (1.0 - (t_drop / 0.56).clamp(0.0, 1.0)).powf(0.75);
+        if sa > 0.02 {
+            // 5 droplets with independent upward/outward splash impulse + real gravity (`g = 2150`).
+            let drops: [(f32, f32, f32, f32, f32); 5] = [
+                (0.0, -4.0, 145.0, -165.0, 4.3),
+                (6.0, 0.0, 195.0, -120.0, 3.6),
+                (-4.0, -8.0, 105.0, -215.0, 3.2),
+                (10.0, -2.0, 165.0, -75.0, 2.8),
+                (-2.0, 2.0, 75.0, -145.0, 2.4),
+            ];
+            for (ox, oy, vx, vy, rad) in drops {
+                let dx = 376.0 + ox + vx * t_drop;
+                let dy = 224.0 + oy + vy * t_drop + 0.5 * 2150.0 * t_drop * t_drop;
+                let dp = to_screen_raw(dx, dy);
+                painter.circle_filled(dp, (rad * sc).max(1.1), theme::with_alpha(coffee, sa));
+            }
         }
-        // Comic motion arcs above the tipping mug
-        for off in [0.0f32, 6.0] {
-            let p0 = to_screen_raw(cx - 22.0 - off, cy - 26.0 - off);
-            let p1 = to_screen_raw(cx - 8.0 - off, cy - 32.0 - off);
-            painter.line_segment([p0, p1], Stroke::new(1.2, theme::with_alpha(Color32::WHITE, sa * 0.85)));
+
+        // Crisp downward speed-streaks trailing above the plummeting mug as gravity accelerates it.
+        if fall_t > 0.06 {
+            let speed_k = ((fall_t - 0.06) / 0.25).clamp(0.0, 1.0);
+            let streak_len = (16.0 + 36.0 * speed_k) * sc;
+            let streak_col = theme::with_alpha(Color32::WHITE, alpha * speed_k * 0.65);
+            for (ox, oy) in [(-14.0f32, -26.0f32), (10.0, -30.0), (0.0, -36.0)] {
+                let tip = to_screen_raw(cx + ox, cy + oy);
+                let tail = pos2(tip.x - 4.0 * sc, tip.y - streak_len);
+                painter.line_segment([tail, tip], Stroke::new((1.4 * sc).max(0.8), streak_col));
+            }
         }
     }
 }
