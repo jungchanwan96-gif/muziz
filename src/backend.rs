@@ -3323,7 +3323,7 @@ impl Backend {
         .transpose()
         .map(|o| o.flatten())
             && exact.id != video_id
-            && !exact.has_video()
+            && !exact.is_video_stream()
         {
             studio_ids.push(exact.id);
         }
@@ -3339,7 +3339,7 @@ impl Backend {
             .and_then(Result::ok)
             .unwrap_or_default();
             for c in cands {
-                if c.id != video_id && !c.has_video() && !studio_ids.contains(&c.id) {
+                if c.id != video_id && !c.is_video_stream() && !studio_ids.contains(&c.id) {
                     studio_ids.push(c.id);
                     if studio_ids.len() >= 2 {
                         break;

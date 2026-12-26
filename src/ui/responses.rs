@@ -544,12 +544,14 @@ impl App {
                 if self.playing_id() == Some(video_id.as_str()) {
                     log::info!("sponsorblock: {} segment(s) for {video_id}", segments.len());
                     let has_intro = segments.iter().any(|s| s.non_music && s.start <= 1.5 && s.end > 1.5);
+                    let has_any_leading = segments.iter().any(|s| s.start <= 1.5 && s.end > 1.5);
                     self.segments = Some((video_id.clone(), segments));
-                    // When SponsorBlock lacks intro data on a playing YouTube video, trigger
-                    // background audio cross-correlation to lock studio lyrics onto the MV vocals.
-                    if !has_intro
+                    // Trigger background acoustic cross-correlation when playing a YouTube video
+                    // (even if YouTube omitted `musicVideoType`) or when SponsorBlock marks any
+                    // leading skip segment so studio lyrics lock to exact vocal timing.
+                    if (!has_intro || has_any_leading)
                         && self.mv_sync_asked.as_deref() != Some(video_id.as_str())
-                        && let Some(track) = self.playing_track().filter(|t| t.has_video()).cloned()
+                        && let Some(track) = self.playing_track().filter(|t| t.is_video_stream() || has_any_leading).cloned()
                     {
                         self.mv_sync_asked = Some(video_id.clone());
                         self.backend.request(Req::SyncMvOffset { video_id, track });

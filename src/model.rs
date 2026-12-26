@@ -101,6 +101,24 @@ impl Track {
         self.video || self.music_video
     }
 
+    /// Whether this track's audio stream is a YouTube video (either flagged `video`/`music_video`,
+    /// or a YouTube item with a widescreen 16:9 `ytimg.com` thumbnail and no album — common on
+    /// playlist/performance videos where YouTube omits `musicVideoType`).
+    pub fn is_video_stream(&self) -> bool {
+        if self.has_video() {
+            return true;
+        }
+        if is_external_id(&self.id) || self.album.is_some() {
+            return false;
+        }
+        self.thumbs.iter().any(|t| {
+            t.width > 0
+                && t.height > 0
+                && t.width * 10 > t.height * 13
+                && t.url.contains("ytimg.com")
+        })
+    }
+
     pub fn first_artist_id(&self) -> Option<&str> {
         self.artists.iter().find_map(|a| a.id.as_deref())
     }

@@ -18,9 +18,9 @@ permissions:
 
 jobs:
   macos:
-    # Use macos-15 (Apple Silicon hosted runner) for higher availability and 2-3x faster builds;
-    # compiles aarch64 natively and cross-compiles x86_64 cleanly without macos-15-intel pool timeouts.
-    runs-on: macos-15
+    # Use macos-15-intel: acquires in ~5s (macos-15 arm64 runners frequently hit 15m capacity
+    # queue cancellations) and builds both x86_64 natively and aarch64 via cross-compilation.
+    runs-on: macos-15-intel
     strategy:
       fail-fast: false
       matrix:
@@ -47,11 +47,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: muziz-macos-${{ matrix.arch }}
+          key: muziz-macos-intel-${{ matrix.arch }}
 
       - name: Run unit tests
-        if: matrix.arch == 'aarch64'
-        run: cargo test --locked --target aarch64-apple-darwin -- update::tests autostart::tests mascot::tests turntable::tests automix::tests reverb::tests sing::tests
+        if: matrix.arch == 'x86_64'
+        run: cargo test --locked --target x86_64-apple-darwin -- update::tests autostart::tests mascot::tests sponsorblock::tests turntable::tests automix::tests reverb::tests sing::tests
 
       - name: Build release binary
         env:
@@ -84,37 +84,25 @@ jobs:
           cp README.md LICENSE "out/$pdir/"
           ditto -c -k --norsrc --keepParent "out/$pdir" "out/$pdir.zip"
 
-      - uses: actions/upload-artifact@v5
-        with:
-          name: muziz-macos-${{ matrix.arch }}
-          path: |
-            out/Muziz-*-macos-${{ matrix.arch }}.dmg
-            out/Muziz-portable-*-macos-${{ matrix.arch }}.zip
-          if-no-files-found: error
-
-  publish:
-    needs: [macos]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v5
-        with:
-          path: release-files
-          merge-multiple: true
-          pattern: "muziz-macos-*"
-
-      - name: Publish GitHub Release
+      - name: Upload directly to GitHub Release
+        # Upload straight to the release with retries instead of routing through the flaky
+        # Actions ArtifactService (which caused CreateArtifact request timeouts).
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          ls -lh release-files
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-files/* --clobber
-            gh release edit "$TAG" --draft=false --latest
-          else
-            gh release create "$TAG" release-files/* \
-              --title "Muziz ${TAG#v}" \
-              --generate-notes \
-              --latest
+          dmg="out/Muziz-$VERSION-macos-$ARCH.dmg"
+          zip="out/Muziz-portable-$VERSION-macos-$ARCH.zip"
+          ls -lh "$dmg" "$zip"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Muziz $VERSION" --generate-notes --latest || true
           fi
+          for try in 1 2 3; do
+            gh release upload "$TAG" "$dmg" "$zip" --clobber && break
+            echo "Upload attempt $try failed; retrying in 10s..."
+            sleep 10
+          done
+          gh release edit "$TAG" --draft=false --latest || true

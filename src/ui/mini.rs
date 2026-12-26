@@ -2958,8 +2958,8 @@ fn card_lyrics(app: &mut App, ui: &mut Ui, area: Rect, now: f64) {
     }
     if let Some(s) = out.seek {
         // A line clicked in the card seeks like one in Now playing: leave any reader
-        // scrolling behind, and put the line's time on the player's clock.
-        let at = s + app.lyric_prefs.offset(id, full.provider, full.sync == crate::lyrics::Sync::Word) + app.audio.status.lyric_latency().as_secs_f64();
+        // scrolling behind, and map studio lyric time onto the player's MV/audio clock.
+        let at = app.lyric_seek_target(id, full, s);
         app.mini.lyric_view.resume();
         app.actions.push(Action::Seek(at.max(0.0) as f32));
     }

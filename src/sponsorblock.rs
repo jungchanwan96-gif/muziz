@@ -169,6 +169,18 @@ struct Raw {
     duration: f64,
 }
 
+/// Whether a SponsorBlock segment represents non-music time that shifts studio-timed lyrics:
+/// any `music_offtopic` section, or a leading pre-roll / trailing post-roll `sponsor`/`selfpromo`
+/// bumper (e.g. a 13s show sponsor card before a performance video starts). Mid-song `sponsor`
+/// or `interaction` overlays are excluded so they cannot falsely shift lyrics.
+fn is_non_music_segment(category: &str, start: f64, end: f64, video_duration: f64) -> bool {
+    if category == "music_offtopic" {
+        return true;
+    }
+    matches!(category, "sponsor" | "selfpromo")
+        && (start <= 1.5 || (video_duration > 0.0 && end >= video_duration - 3.0))
+}
+
 /// The parts of a video to skip, in order. Asked for by the first four hex digits of
 /// the ID's SHA-256, as the extension does, so the server never sees which song plays.
 /// Each keeps the length of the cut it was marked on: check it with [`Segment::fits`]
@@ -187,7 +199,16 @@ pub async fn segments(http: &reqwest::Client, video_id: &str) -> anyhow::Result<
         .filter(|v| v.video_id == video_id)
         .flat_map(|v| v.segments)
         .filter(|s| s.action == "skip" && s.segment[1] > s.segment[0] + 0.5)
-        .map(|s| Segment { start: s.segment[0], end: s.segment[1], video_duration: s.duration, non_music: s.category == "music_offtopic" })
+        .map(|s| {
+            let start = s.segment[0];
+            let end = s.segment[1];
+            Segment {
+                start,
+                end,
+                video_duration: s.duration,
+                non_music: is_non_music_segment(&s.category, start, end, s.duration),
+            }
+        })
         .collect();
     out.sort_by(|a, b| a.start.total_cmp(&b.start));
     Ok(out)
@@ -267,5 +288,23 @@ mod tests {
         // After skit -> 90s MV = 65s studio
         assert!((video_to_studio_time(90.0, &breaks) - 65.0).abs() < 1e-6);
         assert!((studio_to_video_time(65.0, &breaks) - 90.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn leading_sponsor_intro_bumper_shifts_studio_lyrics() {
+        // Real-world case (`Rb3hfEPyJxQ` "SECRET", 320s): 13.07s leading sponsor intro + 26.6s sponsor outro.
+        assert!(is_non_music_segment("sponsor", 0.0, 13.068, 319.941));
+        assert!(is_non_music_segment("sponsor", 293.29, 319.9275, 319.9275));
+        assert!(!is_non_music_segment("sponsor", 80.0, 90.0, 319.941));
+        assert!(!is_non_music_segment("interaction", 0.0, 10.0, 319.941));
+        let segs = [
+            seg(0.0, 13.068, 319.941, is_non_music_segment("sponsor", 0.0, 13.068, 319.941)),
+            seg(293.29, 319.9275, 319.9275, is_non_music_segment("sponsor", 293.29, 319.9275, 319.9275)),
+        ];
+        let lyr = sample_lyrics(Provider::BinimumSynced, 13_853, 258_696);
+        assert!(lyrics_need_mv_offset(&lyr, &segs, 319.941));
+        let breaks = non_music_breaks(&segs, 319.941);
+        assert_eq!(breaks.len(), 1);
+        assert!((video_to_studio_time(26.921, &breaks) - 13.853).abs() < 1e-3);
     }
 }

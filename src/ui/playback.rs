@@ -352,7 +352,7 @@ impl App {
         self.listened_at = s.listened_at;
         self.request_art();
         self.show_in_media(&shown);
-        self.backend.request(Req::Lyrics(shown));
+        self.refresh_lyrics(shown);
     }
 
     /// Settings › Resume playback when the app opens: last session's song plays on, once,
@@ -966,7 +966,7 @@ impl App {
 
     /// Lyrics and SponsorBlock segments for `playing`, which timing is its own.
     pub(super) fn refresh_lyrics(&mut self, playing: Track) {
-        let is_video = playing.has_video();
+        let is_video = playing.is_video_stream();
         let sync_track = playing.clone();
         self.lyrics = None;
         self.lyrics_extras = None;
@@ -1298,7 +1298,7 @@ impl App {
         if self.segments.is_some() {
             return;
         }
-        let want = self.sponsorblock || self.playing_track().is_some_and(Track::has_video);
+        let want = self.sponsorblock || self.playing_track().is_some_and(Track::is_video_stream);
         if !want {
             return;
         }
