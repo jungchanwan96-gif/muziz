@@ -4208,6 +4208,18 @@ fn settings_lyrics(app: &mut App, ui: &mut Ui) {
         setting_row(ui, tr!("settings-quick-line-changes"), Some(tr!("settings-quick-line-changes-desc")), |ui| {
             toggle(ui, &mut app.quick_lyric_scroll, tr!("settings-quick-line-changes"));
         });
+        #[cfg(target_os = "macos")]
+        {
+            divider(ui);
+            setting_row(
+                ui,
+                "Tự động căn lời bằng AI",
+                Some("Dùng Whisper AI cục bộ (tải 1 lần ~57 MB, tăng tốc Metal) tự động căn khớp karaoke cho các bài Live / Cover / Remix chưa có lời đồng bộ."),
+                |ui| {
+                    toggle(ui, &mut app.ai_align_auto, "Tự động căn lời bằng AI");
+                },
+            );
+        }
     });
     settings_section(ui, tr!("settings-lyrics-timing"), None, None, |ui| {
         setting_row(ui, tr!("settings-timing-offset"), Some(tr!("settings-timing-offset-desc")), |ui| {
@@ -4443,21 +4455,58 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             divider(ui);
             setting_row(
                 ui,
+                "Màu lông Mochi",
+                Some("Chọn 7 bộ lông mèo cho Mochi (hoặc bấm chuột phải trực tiếp vào Mochi để đổi nhanh)."),
+                |ui| {
+                    let sz = 25.0;
+                    let gap_x = 7.0;
+                    let row_w = 7.0 * sz + 6.0 * gap_x;
+                    ui.allocate_ui_with_layout(
+                        vec2(row_w, sz),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = gap_x;
+                            for &skin in &super::mascot::FurSkin::ALL {
+                                let selected = app.mascot.fur_skin == skin;
+                                let (rect, resp) = ui.allocate_exact_size(vec2(sz, sz), Sense::click());
+                                let resp = resp
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(skin.label());
+                                let c = rect.center();
+                                let r = sz * 0.37;
+                                let p = ui.painter();
+                                if selected {
+                                    p.circle_stroke(c, r + 2.8, egui::Stroke::new(1.8, Color32::WHITE));
+                                } else if resp.hovered() {
+                                    p.circle_stroke(c, r + 2.4, egui::Stroke::new(1.2, theme::glass(0.45)));
+                                }
+                                super::mascot::paint_fur_swatch(p, c, r, skin);
+                                if resp.clicked() {
+                                    app.mascot.fur_skin = skin;
+                                }
+                            }
+                        },
+                    );
+                },
+            );
+            divider(ui);
+            setting_row(
+                ui,
                 "Màu mắt Mochi",
                 Some("Đổi màu tròng mắt của Mochi (hoặc bấm chuột phải trực tiếp vào Mochi để đổi nhanh)."),
                 |ui| {
-                    let sz = 24.0;
+                    let sz = 25.0;
                     let gap_x = 7.0;
                     let gap_y = 7.0;
                     let pill_h = 28.0;
-                    let grid_w = 6.0 * sz + 5.0 * gap_x;
+                    let grid_w = 7.0 * sz + 6.0 * gap_x;
                     let grid_h = sz * 2.0 + gap_y + 8.0 + pill_h;
                     ui.allocate_ui_with_layout(
                         vec2(grid_w, grid_h),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| {
                             ui.spacing_mut().item_spacing = vec2(gap_x, gap_y);
-                            for row in super::mascot::EyeColor::STATIC_SWATCHES.chunks(6) {
+                            for row in super::mascot::EyeColor::STATIC_SWATCHES.chunks(7) {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = gap_x;
                                     for &ec in row {

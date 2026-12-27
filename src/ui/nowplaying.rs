@@ -2769,7 +2769,7 @@ fn lyrics_panel(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool
     if let Some(lyrics) = app.lyric_prefs.choose(&id, &set).and_then(|p| set.get(p)).filter(|l| !hide_break_only || !l.lines.iter().all(|x| x.instrumental)) {
         let panel = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 4.0));
         if lyrics.sync == Sync::None {
-            plain_lyrics(app, ui, panel, lyrics);
+            plain_lyrics(app, ui, panel, &id, lyrics);
         } else {
             synced(app, ui, panel, &id, lyrics, now, centered);
         }
@@ -2861,7 +2861,26 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
     let inset_l = if narrow { 0.0 } else { 22.0 };
     let inset_r = if narrow { 0.0 } else { 28.0 };
     let lyrics_w = if narrow { rect.width() } else { (rect.width() - inset_l - inset_r).clamp(240.0, 580.0) };
-    let lyrics_rect = Rect::from_min_size(pos2(rect.left() + inset_l, rect.top() + 8.0), vec2(lyrics_w, (rect.height() - 16.0).max(80.0)));
+    let ai_banner_h = if lyrics.provider == crate::lyrics::Provider::AiAligned {
+        let bx = rect.left() + inset_l;
+        let by = rect.top() + 2.0;
+        let label = "✦ AI căn lời (Whisper) · Chuột phải vào câu để tinh chỉnh";
+        let g = widgets::galley(ui, label, theme::regular(11.5), theme::with_alpha(Color32::WHITE, 0.72), lyrics_w - 20.0);
+        let pill_sz = g.size() + vec2(18.0, 8.0);
+        let pill_x = if narrow { rect.center().x - pill_sz.x * 0.5 } else { bx };
+        let pill_r = Rect::from_min_size(pos2(pill_x, by), pill_sz);
+        let p = ui.painter();
+        p.rect_filled(pill_r, pill_sz.y * 0.5, Color32::from_white_alpha(18));
+        p.rect_stroke(pill_r, pill_sz.y * 0.5, egui::Stroke::new(1.0, Color32::from_white_alpha(28)), egui::StrokeKind::Inside);
+        p.galley(pill_r.center() - g.size() * 0.5, g, theme::with_alpha(Color32::WHITE, 0.72));
+        pill_sz.y + 8.0
+    } else {
+        0.0
+    };
+    let lyrics_rect = Rect::from_min_size(
+        pos2(rect.left() + inset_l, rect.top() + 8.0 + ai_banner_h),
+        vec2(lyrics_w, (rect.height() - 16.0 - ai_banner_h).max(80.0)),
+    );
     let own = karaoke::Own {
         scale: (app.lyric_prefs.text_scale * 0.72).clamp(0.45, 2.0),
         weight: app.lyric_prefs.weight,
@@ -2958,11 +2977,59 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
     }
 }
 
-fn plain_lyrics(app: &mut App, ui: &mut Ui, rect: Rect, lyrics: &Lyrics) {
+fn plain_lyrics(app: &mut App, ui: &mut Ui, rect: Rect, video_id: &str, lyrics: &Lyrics) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     let mut copied = None;
+    let mut want_ai_align = false;
+    let ai_running = app
+        .ai_align_status
+        .as_ref()
+        .filter(|(id, _)| id == video_id)
+        .map(|(_, s)| s.clone());
     egui::ScrollArea::vertical().id_salt("plain-lyrics").auto_shrink(false).show(&mut child, |ui| {
-        ui.label(egui::RichText::new(crate::tr!("player-lyrics-unsynced")).font(theme::regular(13.0)).color(theme::text_faint()));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
+            ui.label(egui::RichText::new(crate::tr!("player-lyrics-unsynced")).font(theme::regular(13.0)).color(theme::text_faint()));
+            #[cfg(target_os = "macos")]
+            {
+                if let Some(status) = &ai_running {
+                    let g = widgets::galley(ui, status, theme::semibold(12.0), Color32::WHITE, (ui.available_width() - 36.0).max(120.0));
+                    let sz = vec2(g.size().x + 34.0, (g.size().y + 10.0).max(26.0));
+                    let (r, _) = ui.allocate_exact_size(sz, Sense::hover());
+                    let p = ui.painter();
+                    p.rect_filled(r, sz.y * 0.5, Color32::from_white_alpha(22));
+                    p.rect_stroke(r, sz.y * 0.5, egui::Stroke::new(1.0, Color32::from_white_alpha(44)), egui::StrokeKind::Inside);
+                    let ang = (ui.input(|i| i.time) * 5.2) as f32;
+                    let c = pos2(r.left() + 14.0, r.center().y);
+                    let pts: Vec<egui::Pos2> = (0..=10)
+                        .map(|k| {
+                            let a = ang + k as f32 * 0.42;
+                            pos2(c.x + a.cos() * 5.0, c.y + a.sin() * 5.0)
+                        })
+                        .collect();
+                    p.add(egui::Shape::line(pts, egui::Stroke::new(1.6, Color32::WHITE)));
+                    p.galley(pos2(r.left() + 24.0, r.center().y - g.size().y * 0.5), g, Color32::WHITE);
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                } else {
+                    let label = "✦ Căn lời bằng AI";
+                    let g = widgets::galley(ui, label, theme::semibold(12.0), Color32::WHITE, 220.0);
+                    let sz = vec2(g.size().x + 22.0, (g.size().y + 10.0).max(26.0));
+                    let (r, resp) = ui.allocate_exact_size(sz, Sense::click());
+                    let resp = resp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Dùng Whisper AI cục bộ (~57 MB, tải 1 lần, tăng tốc Metal) nghe trực tiếp bài hát và căn khớp lời karaoke chuẩn xác.");
+                    let fill = if resp.hovered() { Color32::from_white_alpha(38) } else { Color32::from_white_alpha(22) };
+                    let stroke = if resp.hovered() { Color32::from_white_alpha(95) } else { Color32::from_white_alpha(46) };
+                    let p = ui.painter();
+                    p.rect_filled(r, sz.y * 0.5, fill);
+                    p.rect_stroke(r, sz.y * 0.5, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
+                    p.galley(r.center() - g.size() * 0.5, g, Color32::WHITE);
+                    if resp.clicked() {
+                        want_ai_align = true;
+                    }
+                }
+            }
+        });
         ui.add_space(14.0);
         let style = app.lyric_prefs.style(app.look());
         let size = style.plain_size().min(rect.width() / 14.0).max(18.0);
@@ -2991,6 +3058,9 @@ fn plain_lyrics(app: &mut App, ui: &mut Ui, rect: Rect, lyrics: &Lyrics) {
         ui.add_space(80.0);
     });
     copied_toast(app, copied);
+    if want_ai_align {
+        app.trigger_ai_align(video_id.to_owned(), lyrics.clone());
+    }
 }
 
 fn copied_toast(app: &mut App, copied: Option<karaoke::Copied>) {

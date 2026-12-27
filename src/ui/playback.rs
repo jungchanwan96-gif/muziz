@@ -1333,6 +1333,23 @@ impl App {
         }
     }
 
+    /// Kick off local Metal Whisper AI alignment (`ggml-base-q5_1.bin`) for an unsynced track.
+    pub(super) fn trigger_ai_align(&mut self, video_id: String, plain: crate::lyrics::Lyrics) {
+        if self.ai_align_status.as_ref().is_some_and(|(id, _)| id == &video_id) {
+            return;
+        }
+        let duration_ms = self
+            .audio
+            .status
+            .duration()
+            .map(|d| d.as_millis() as i32)
+            .filter(|&ms| ms > 10_000)
+            .or_else(|| self.current().and_then(|t| t.duration).map(|s| s as i32 * 1000))
+            .unwrap_or(0);
+        self.ai_align_status = Some((video_id.clone(), "Đang khởi động Whisper AI…".to_owned()));
+        self.backend.request(Req::AlignLyricsAi { video_id, plain, duration_ms });
+    }
+
     /// Automatic audio cross-correlation MV offset (`(mv_time - studio_time_secs, confidence)`)
     /// applied when the active lyrics are studio-timed on a YouTube video.
     pub(super) fn mv_auto_offset_for(&self, id: &str, lyrics: &crate::lyrics::Lyrics) -> Option<(f64, f32)> {

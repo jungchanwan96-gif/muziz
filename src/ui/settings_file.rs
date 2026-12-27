@@ -33,9 +33,9 @@ pub const KEYS: &[&str] = &[
     // Look
     "language", "appearance", "custom_accent", "theme", "font", "accent_controls", "anim_bg", "bg_speed", "bg_brightness",
     "anim_speed", "flat_bg", "flat_color", "glass_on", "classic_titlebar", "reactive_bg", "visualizer", "dim_bright",
-    "smooth_scroll", "rubber_band", "seek_knob_always", "centered_search_bar", "mascot_enabled", "mascot_mini_enabled", "time_left", "sidebar_collapsed", "np_art",
+    "smooth_scroll", "rubber_band", "seek_knob_always", "centered_search_bar", "mascot_enabled", "mascot_mini_enabled", "mascot_eye_color", "mascot_fur_skin", "time_left", "sidebar_collapsed", "np_art",
     // Lyrics
-    "show_roman", "show_trans", "quick_lyric_scroll", "lyrics_full_rate", "lyric_providers", "lyric_lang", "lyric_offset",
+    "show_roman", "show_trans", "quick_lyric_scroll", "lyrics_full_rate", "ai_align_auto", "lyric_providers", "lyric_lang", "lyric_offset",
     "lyric_trim_word", "lyric_trim_line", "lyric_scale", "lyric_weight", "lyric_deco_scale", "lyric_look",
     // Window, mini player, tray
     "close_to_tray", "tray_click_plays", "song_notifications", "media_controls", "auto_mini_on_focus_loss", "mini_pinned",

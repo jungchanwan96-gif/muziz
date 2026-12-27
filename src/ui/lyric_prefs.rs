@@ -53,7 +53,7 @@ impl Prefs {
             if order.iter().any(|(q, _)| q == p) {
                 continue;
             }
-            let at = if *p == Provider::OriginalRetimed {
+            let at = if matches!(*p, Provider::OriginalRetimed | Provider::AiAligned) {
                 order.iter().position(|(q, _)| q.sync() == SyncKind::Unsynced).unwrap_or(order.len())
             } else {
                 Provider::ALL[..di]
@@ -288,9 +288,12 @@ mod tests {
         let get = |k: &str| (k == "lyric_providers").then(|| "musixmatch-synced,lrclib-synced,d_yt-lyrics,unison-plain".to_owned());
         for p in [Prefs::load(&|_| None), Prefs::load(&get)] {
             let i = p.order.iter().position(|(q, _)| *q == Provider::OriginalRetimed).unwrap();
+            let ai = p.order.iter().position(|(q, _)| *q == Provider::AiAligned).unwrap();
             assert!(p.order[i].1);
+            assert!(p.order[ai].1);
+            assert_eq!(ai, i + 1, "AiAligned must sit immediately after OriginalRetimed and before plain sources");
             assert!(p.order[..i].iter().all(|(q, _)| q.sync() != SyncKind::Unsynced));
-            assert!(p.order[i + 1..].iter().all(|(q, _)| q.sync() == SyncKind::Unsynced));
+            assert!(p.order[ai + 1..].iter().all(|(q, _)| q.sync() == SyncKind::Unsynced));
         }
         let get = |k: &str| (k == "lyric_providers").then(|| "d_original-retimed".to_owned());
         assert!(Prefs::load(&get).order.contains(&(Provider::OriginalRetimed, false)));

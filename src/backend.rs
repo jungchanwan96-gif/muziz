@@ -136,6 +136,8 @@ pub enum Req {
     /// currently playing (`studio_id`) and its paired Music Video (`mv_id`) so the Video tab
     /// stays lip-synced with the audio even without YouTube Premium `segmentMap`.
     SyncPairOffset { mv_id: String, studio_id: String },
+    /// Align unsynced plain lyrics directly against the track's audio stream via local Metal Whisper AI.
+    AlignLyricsAi { video_id: String, plain: crate::lyrics::Lyrics, duration_ms: i32 },
     /// The animated cover standing in for a song's cover, if it has one.
     Canvas(Track),
     /// Resolve and download a track ahead of time so skipping to it is instant.
@@ -211,6 +213,7 @@ impl Req {
             Req::Lyrics(_) | Req::PrefetchLyrics(_) => crate::tr!("settings-lyrics"),
             Req::Segments { .. } => "SponsorBlock",
             Req::SyncMvOffset { .. } | Req::SyncPairOffset { .. } => "MV Audio Sync",
+            Req::AlignLyricsAi { .. } => "AI căn lời",
             Req::ArtistPicture { .. } => crate::tr!("discord-artist-photo"),
             Req::LyricsExtras { .. } => crate::tr!("settings-translation"),
             Req::Art { .. } => crate::tr!("discord-album-art"),
@@ -250,7 +253,7 @@ impl Req {
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::SongRating { .. } | Req::Art { .. } | Req::Radio { smart: true, .. } | Req::Prefetch { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::PrefetchLyrics(_) | Req::Segments { .. } | Req::SyncMvOffset { .. } | Req::SyncPairOffset { .. } | Req::ArtistPicture { .. } | Req::MusicVideo(_) | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::Related { .. } | Req::Reachable | Req::KeptListed { .. })
+        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::SongRating { .. } | Req::Art { .. } | Req::Radio { smart: true, .. } | Req::Prefetch { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::PrefetchLyrics(_) | Req::Segments { .. } | Req::SyncMvOffset { .. } | Req::SyncPairOffset { .. } | Req::AlignLyricsAi { .. } | Req::ArtistPicture { .. } | Req::MusicVideo(_) | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::Related { .. } | Req::Reachable | Req::KeptListed { .. })
     }
 }
 
@@ -592,6 +595,12 @@ pub enum Resp {
     KeptDownloadChecked(KeptDownload),
     /// Every source's lyrics for a song (empty when nobody has them).
     Lyrics { video_id: String, lyrics: LyricsSet },
+    /// Live status update while downloading the Whisper AI model or aligning unsynced lyrics.
+    AiAlignProgress { video_id: String, status: String },
+    /// Completed AI-aligned karaoke lyrics for `video_id`.
+    AiAlignDone { video_id: String, aligned: crate::lyrics::Lyrics },
+    /// AI alignment could not align this track (shown as a gentle toast).
+    AiAlignFailed { video_id: String, reason: String },
     /// Who submitted a song's saved Unison lyrics, found after they were shown crediting
     /// Unison alone: each source's credit.
     UnisonCredit { video_id: String, credits: Vec<(lyrics::Provider, lyrics::UnisonCredit)> },
@@ -1999,6 +2008,9 @@ impl Backend {
                     };
                     Resp::PairOffset { mv_id, studio_id, offset_ms, confidence }
                 }
+                Req::AlignLyricsAi { video_id, plain, duration_ms } => {
+                    self.run_ai_lyrics_align(&video_id, plain, duration_ms).await
+                }
                 Req::ArtistPicture { id, name } => {
                     let found = ytm::search_cards(api, &name, ytm::Filter::Artists, false).await?;
                     Resp::ArtistPicture { pic: artist_pic(&found, &id, &name), id }
@@ -2781,6 +2793,12 @@ impl Backend {
                     (this.wake)();
                 });
             }
+            if !cached.sources.iter().any(|l| l.provider == crate::lyrics::Provider::AiAligned)
+                && let Some(ai) = crate::ai_align::load_cached(&self.data_dir, &t.id)
+            {
+                cached.sources.push(ai);
+                cached.sources.sort_by_key(|l| crate::lyrics::Provider::ALL.iter().position(|p| *p == l.provider));
+            }
             if let Ok(fail) = std::env::var("YTM_LYRICS_FAIL") {
                 cached.sources.retain(|l| !fail.split(',').any(|k| k.trim() == l.provider.key()));
             }
@@ -2860,11 +2878,109 @@ impl Backend {
             log::warn!("lyrics failed: {e:#}");
             LyricsSet::default()
         });
+        if !set.sources.iter().any(|l| l.provider == crate::lyrics::Provider::AiAligned)
+            && let Some(ai) = crate::ai_align::load_cached(&self.data_dir, &t.id)
+        {
+            set.sources.push(ai);
+            set.sources.sort_by_key(|l| crate::lyrics::Provider::ALL.iter().position(|p| *p == l.provider));
+        }
         // Dev hook: YTM_LYRICS_FAIL=<source key>[,<key>…] makes those sources come back empty.
         if let Ok(fail) = std::env::var("YTM_LYRICS_FAIL") {
             set.sources.retain(|l| !fail.split(',').any(|k| k.trim() == l.provider.key()));
         }
         set
+    }
+
+    async fn run_ai_lyrics_align(&self, video_id: &str, plain: crate::lyrics::Lyrics, duration_ms: i32) -> Resp {
+        let vid = video_id.to_owned();
+        if let Some(cached) = crate::ai_align::load_cached(&self.data_dir, &vid) {
+            return Resp::AiAlignDone { video_id: vid, aligned: cached };
+        }
+        let send_progress = |status: String| {
+            let _ = self.tx.send(Resp::AiAlignProgress { video_id: vid.clone(), status });
+            (self.wake)();
+        };
+
+        let model_file = match crate::ai_align::ensure_model(&self.http(), &self.data_dir, &send_progress).await {
+            Ok(p) => p,
+            Err(e) => return Resp::AiAlignFailed { video_id: vid, reason: format!("{e:#}") },
+        };
+
+        send_progress("Đang chuẩn bị âm thanh 16 kHz…".to_owned());
+        let shared = {
+            let cur = self.current.lock().unwrap().as_ref().filter(|(id, _)| id == &vid).map(|(_, s)| s.clone());
+            match cur {
+                Some(s) => s,
+                None => match tokio::time::timeout(std::time::Duration::from_secs(10), self.open_stream(&vid, true)).await {
+                    Ok(Ok(s)) => s,
+                    Ok(Err(e)) => return Resp::AiAlignFailed { video_id: vid, reason: format!("Không mở được luồng nhạc: {e:#}") },
+                    Err(_) => return Resp::AiAlignFailed { video_id: vid, reason: "Quá thời gian mở luồng nhạc".to_owned() },
+                },
+            }
+        };
+
+        let tx_prog = self.tx.clone();
+        let wake_prog = self.wake.clone();
+        let vid_prog = vid.clone();
+        let data_dir = self.data_dir.clone();
+        let res = tokio::task::spawn_blocking(move || -> anyhow::Result<crate::lyrics::Lyrics> {
+            let dec = stream::decoder(shared, false).map_err(|e| anyhow::anyhow!("Không giải mã được âm thanh: {e:#}"))?;
+            let ch = rodio::Source::channels(&dec).get() as usize;
+            let sr = rodio::Source::sample_rate(&dec).get();
+            let pcm_16k = crate::ai_align::pcm_to_whisper_16k(dec, ch, sr, crate::ai_align::MAX_AUDIO_SECS);
+            if pcm_16k.len() < 16_000 * 5 {
+                anyhow::bail!("Âm thanh quá ngắn để căn lời AI");
+            }
+            let actual_dur_ms = ((pcm_16k.len() as u64 * 1000) / 16_000).min(i32::MAX as u64) as i32;
+            let use_dur_ms = if duration_ms > 10_000 { duration_ms } else { actual_dur_ms };
+
+            let sung = crate::ai_align::extract_sung_lines(&plain);
+            let lang = crate::ai_align::detect_lyrics_lang(&sung);
+            let prompt: String = sung.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+            let prompt: String = prompt.chars().take(180).collect();
+
+            let _ = tx_prog.send(Resp::AiAlignProgress {
+                video_id: vid_prog.clone(),
+                status: "Đang nghe & nhận diện giọng hát (Metal AI)… 0%".to_owned(),
+            });
+            (wake_prog)();
+
+            let last_pct = std::sync::atomic::AtomicI32::new(-1);
+            let tx_cb = tx_prog.clone();
+            let wake_cb = wake_prog.clone();
+            let vid_cb = vid_prog.clone();
+            let words = crate::ai_align::transcribe_words(&model_file, &pcm_16k, lang, &prompt, move |pct| {
+                let prev = last_pct.load(std::sync::atomic::Ordering::Relaxed);
+                if pct >= prev + 5 || pct == 100 {
+                    last_pct.store(pct, std::sync::atomic::Ordering::Relaxed);
+                    let _ = tx_cb.send(Resp::AiAlignProgress {
+                        video_id: vid_cb.clone(),
+                        status: format!("Đang nghe & nhận diện giọng hát (Metal AI)… {pct}%"),
+                    });
+                    (wake_cb)();
+                }
+            })?;
+
+            let _ = tx_prog.send(Resp::AiAlignProgress {
+                video_id: vid_prog.clone(),
+                status: "Đang căn khớp với lời bài hát gốc…".to_owned(),
+            });
+            (wake_prog)();
+
+            let aligned = crate::ai_align::align_lyrics_to_words(&plain, &words, use_dur_ms)
+                .ok_or_else(|| anyhow::anyhow!("Không khớp đủ giọng hát trong bản thu này (nhạc nền quá lớn hoặc không trùng lời)"))?;
+            if let Err(e) = crate::ai_align::save_cached(&data_dir, &vid_prog, &aligned) {
+                log::warn!("ai-align cache save failed for {vid_prog}: {e:#}");
+            }
+            Ok(aligned)
+        })
+        .await;
+
+        match res {
+            Ok(Ok(aligned)) => Resp::AiAlignDone { video_id: vid, aligned },
+            Ok(Err(e)) => Resp::AiAlignFailed { video_id: vid, reason: format!("{e:#}") },
+            Err(e) => Resp::AiAlignFailed { video_id: vid, reason: format!("Lỗi luồng AI: {e}") },
+        }
     }
 
     /// The song's length from its stream, for a track listed without one (some home,

@@ -619,10 +619,112 @@ fn qualifiers(title: &str) -> Vec<String> {
 }
 
 /// A title without the "Artist - " some music videos lead with.
+/// Strip matching outer quotes (`'Lò Vi Sóng'`, `"Từng Quen"`, `‘…’`, `“…”`, `「…」`, `『…』`)
+/// while preserving internal apostrophes such as `"Don't Stop Me Now"`.
+fn unquote_title(s: &str) -> &str {
+    const PAIRS: &[(char, char)] = &[
+        ('\'', '\''),
+        ('"', '"'),
+        ('\u{2018}', '\u{2019}'),
+        ('\u{201c}', '\u{201d}'),
+        ('\u{300c}', '\u{300d}'),
+        ('\u{300e}', '\u{300f}'),
+    ];
+    let mut cur = s.trim();
+    loop {
+        let mut chars = cur.chars();
+        let (Some(first), Some(last)) = (chars.next(), chars.next_back()) else { break };
+        if !PAIRS.iter().any(|&(o, c)| o == first && c == last) {
+            break;
+        }
+        let inner = cur[first.len_utf8()..cur.len() - last.len_utf8()].trim();
+        if inner.is_empty() {
+            break;
+        }
+        cur = inner;
+    }
+    cur
+}
+
+fn is_quoted_title(s: &str) -> bool {
+    let t = s.trim();
+    unquote_title(t).len() < t.len()
+}
+
+/// Accent-folded artist words without generic YouTube channel suffixes (`Official`, `VEVO`, `Topic`…).
+fn fold_artist_words(s: &str) -> Vec<String> {
+    use unicode_normalization::UnicodeNormalization;
+    const SUFFIXES: &[&str] = &["official", "vevo", "music", "channel", "topic", "entertainment", "records"];
+    let folded: String = s
+        .nfkd()
+        .map(|c| match c {
+            'đ' | 'Đ' => 'd',
+            c if c.is_alphanumeric() || c.is_whitespace() => c,
+            _ => ' ',
+        })
+        .flat_map(char::to_lowercase)
+        .collect();
+    let all: Vec<String> = folded.split_whitespace().map(str::to_owned).collect();
+    let trimmed: Vec<String> = all.iter().filter(|w| !SUFFIXES.contains(&w.as_str())).cloned().collect();
+    if trimmed.is_empty() { all } else { trimmed }
+}
+
+/// Strip generic YouTube channel suffixes (`" - Topic"`, `" Official"`, `" VEVO"`) from an artist name.
+fn clean_artist_label(s: &str) -> String {
+    let mut t = s.trim();
+    for suf in [" - Topic", " – Topic", " Official", " OFFICIAL", " VEVO", " Vevo"] {
+        if let Some(head) = t.strip_suffix(suf)
+            && !head.trim().is_empty()
+        {
+            t = head.trim();
+        }
+    }
+    t.to_owned()
+}
+
+/// True when `lead` before `" - "` matches a track artist (exact match, stripped-channel match,
+/// or ≥2 shared accent-folded words such as `"Quang Hùng MasterD"` ↔ `"Lê Quang Hùng"`).
+fn lead_matches_track_artist(lead: &str, video: &Track) -> bool {
+    let lw = words(lead);
+    if video.artists.iter().any(|a| words(&a.name) == lw) {
+        return true;
+    }
+    let lf = fold_artist_words(lead);
+    if lf.is_empty() {
+        return false;
+    }
+    video.artists.iter().any(|a| {
+        let af = fold_artist_words(&a.name);
+        if af.is_empty() {
+            return false;
+        }
+        if lf == af {
+            return true;
+        }
+        let shared = lf.iter().filter(|w| w.len() >= 2 && af.contains(w)).count();
+        shared >= 2
+    })
+}
+
+fn split_title_artist_prefix(title: &str) -> Option<(&str, &str)> {
+    for sep in [" - ", " – ", " — "] {
+        if let Some((lead, rest)) = title.split_once(sep)
+            && !lead.trim().is_empty()
+            && !rest.trim().is_empty()
+        {
+            return Some((lead.trim(), rest.trim()));
+        }
+    }
+    None
+}
+
 fn without_artist(title: &str, video: &Track) -> String {
-    let Some((lead, rest)) = title.split_once(" - ") else { return title.to_owned() };
-    let lead = words(lead);
-    if !rest.trim().is_empty() && video.artists.iter().any(|a| words(&a.name) == lead) { rest.trim().to_owned() } else { title.to_owned() }
+    let Some((lead, rest)) = split_title_artist_prefix(title) else { return unquote_title(title).to_owned() };
+    if lead_matches_track_artist(lead, video) {
+        unquote_title(rest).to_owned()
+    } else {
+        unquote_title(title).to_owned()
+    }
 }
 
 /// The same artist: the same artist page, or the same name, also as one of the names
@@ -646,7 +748,11 @@ fn song_title(title: &str) -> String {
         "official", "video", "music", "lyric", "lyrics", "lyrical", "audio", "visualizer", "visualiser", "hd", "4k", "hq", "mv", "clip", "videoclip",
         "officiel", "full", "song", "with",
     ];
-    const TRAILING: &[&str] = &["official music video", "official lyric video", "official video", "official audio", "official visualizer", "music video", "lyric video", "lyrical video", "video song", "full video"];
+    const TRAILING: &[&str] = &[
+        "official music video", "official lyric video", "official lyrics video", "official video",
+        "official audio", "official visualizer", "official mv", "mv official", "audio official",
+        "music video", "lyric video", "lyrics video", "lyrical video", "video song", "full video",
+    ];
     let mut t = title.split(" | ").next().unwrap_or(title).to_owned();
     // Bracketed parts only about the video ("(Remix Official Video)" says more: it stays).
     let mut out = String::new();
@@ -1334,12 +1440,34 @@ pub async fn related(api: &Api, video_id: &str, auth: bool) -> anyhow::Result<Ve
     Ok(parse_related(&page))
 }
 
-/// What to look a song's lyrics up by where only names match (LRCLib): its title without
-/// what marks a music video, a leading "Artist - " or a closing "(feat. …)", and its first
-/// artist.
+/// What to look a song's lyrics up by where only names match (LRCLib / LyricsPlus / Apple Music / NetEase):
+/// strips video suffixes, outer quotes (`'Lò Vi Sóng'`), leading `"StageName - "` prefixes, and closing `"(feat. …)"`,
+/// preferring an embedded stage name when the YouTube channel uses a legal/label name.
 pub fn lyrics_names(t: &Track) -> (String, String) {
-    let title = without_artist(&song_title(&t.title), t);
-    (without_guests(&title).to_owned(), t.artists.first().map(|a| a.name.clone()).unwrap_or_default())
+    let cleaned = song_title(&t.title);
+    let default_artist = clean_artist_label(t.artists.first().map_or("", |a| a.name.as_str()));
+    if let Some((lead, rest)) = split_title_artist_prefix(&cleaned) {
+        let matched = lead_matches_track_artist(lead, t);
+        let quoted_stage = is_quoted_title(rest)
+            && lead.split_whitespace().count() <= 6
+            && !lead.contains(['(', '[', '{']);
+        if matched || quoted_stage {
+            let bare = unquote_title(without_guests(rest)).trim().to_owned();
+            let stage = clean_artist_label(without_guests(lead));
+            let artist = if !stage.is_empty() && (quoted_stage || words(&stage) != words(&default_artist)) {
+                stage
+            } else if !default_artist.is_empty() {
+                default_artist.clone()
+            } else {
+                stage
+            };
+            if !bare.is_empty() {
+                return (bare, artist);
+            }
+        }
+    }
+    let title = without_artist(&cleaned, t);
+    (unquote_title(without_guests(&title)).trim().to_owned(), default_artist)
 }
 
 /// How many songs a playlist header's second subtitle says it has: "[views •] 39 songs
@@ -4947,6 +5075,15 @@ mod tests {
         assert_eq!(lyrics_names(&v), ("Levitating".to_owned(), "Dua Lipa".to_owned()));
         // A song's own qualifiers stay: they're part of its name on LRCLib too.
         assert_eq!(lyrics_names(&song("Together Forever (2022 Remaster)", &["Rick Astley"], 200)).0, "Together Forever (2022 Remaster)");
+        // Vietnamese YouTube tracks with stage name + quoted title on personal/official/label channels:
+        let vpop = video("Quang Hùng MasterD - 'Lò Vi Sóng'", &["Lê Quang Hùng"], 236);
+        assert_eq!(lyrics_names(&vpop), ("Lò Vi Sóng".to_owned(), "Quang Hùng MasterD".to_owned()));
+        let mv = video("Sơn Tùng M-TP - 'Chạy Ngay Đi' (Official MV)", &["Sơn Tùng M-TP Official"], 248);
+        assert_eq!(lyrics_names(&mv), ("Chạy Ngay Đi".to_owned(), "Sơn Tùng M-TP".to_owned()));
+        let label = video("Wren Evans – \"Từng Quen\" | Official Audio", &["1989s Entertainment"], 195);
+        assert_eq!(lyrics_names(&label), ("Từng Quen".to_owned(), "Wren Evans".to_owned()));
+        // Internal apostrophes must remain intact.
+        assert_eq!(lyrics_names(&song("Don't Stop Me Now", &["Queen"], 209)), ("Don't Stop Me Now".to_owned(), "Queen".to_owned()));
     }
 
     #[test]

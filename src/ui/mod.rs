@@ -1039,6 +1039,10 @@ pub struct App {
     /// Automatically measured audio cross-correlation offset (`video_id`, `mv_time - studio_time` in secs, `confidence`)
     /// for a playing YouTube video so studio-timed lyrics lock onto the MV vocals.
     mv_auto_offset: Option<(String, f64, f32)>,
+    /// Active Metal Whisper AI alignment status `(video_id, progress_label)` when aligning an unsynced song.
+    ai_align_status: Option<(String, String)>,
+    /// Automatically trigger local Whisper AI alignment for unsynced tracks (Settings › Lyrics, default off).
+    ai_align_auto: bool,
     /// Whether `Req::SyncMvOffset` was already requested for this `video_id`.
     mv_sync_asked: Option<String>,
     /// Measured A/V sync offset (`(mv_id, studio_id) -> offset_ms`) so the Video tab lip-syncs
@@ -1389,9 +1393,10 @@ impl App {
             artist_cache: Vec::new(),
             subscriptions: actions::Subscriptions::default(),
             library_saves: actions::LibrarySaves::default(),
-            mascot: mascot::MascotState::new_with_eye(
+            mascot: mascot::MascotState::new_with_appearance(
                 get("mascot_auto_idle").is_none_or(|v| v != "0"),
                 mascot::EyeColor::from_key(get("mascot_eye_color").as_deref().unwrap_or("gold")),
+                mascot::FurSkin::from_key(get("mascot_fur_skin").as_deref().unwrap_or("black")),
             ),
             yt_play_through_account: get("yt_play_through_account").is_none_or(|v| v != "0"),
             yt_ask_sign_in: get("yt_ask_sign_in").is_none_or(|v| v != "0"),
@@ -1676,6 +1681,8 @@ impl App {
             chill_night: false,
             mv_intro_skipped: None,
             mv_auto_offset: None,
+            ai_align_status: None,
+            ai_align_auto: get("ai_align_auto").is_some_and(|v| v == "1"),
             mv_sync_asked: None,
             pair_offsets: std::collections::HashMap::new(),
             pair_sync_asked: std::collections::HashSet::new(),
@@ -3431,6 +3438,7 @@ impl eframe::App for App {
             theme::SpringTier::Stage,
         )
         .clamp(0.0, 1.0);
+        let mut mascot_slot: Option<(egui::Rect, f32)> = None;
         if let Some(r) = floating_slot
             && chill_t < 0.995
         {
@@ -3442,14 +3450,16 @@ impl eframe::App for App {
             }
             let mut bar = ui.new_child(builder);
             bar.set_clip_rect(screen);
+            let bar_opacity = (1.0 - chill_t).clamp(0.0, 1.0);
             if chill_t > 0.005 {
-                bar.multiply_opacity((1.0 - chill_t).clamp(0.0, 1.0));
+                bar.multiply_opacity(bar_opacity);
             }
             let pages = theme::set_mode(&ctx, bar_light);
             if bar_light != light {
                 bar.style_mut().visuals = ctx.global_style().visuals.clone();
             }
             shell::floating_bar(self, &mut bar, shifted, now);
+            mascot_slot = Some((shifted, bar_opacity));
             theme::set_mode(&ctx, pages);
         }
         // Settings, over the pages; the player bar below it stays in reach. Now playing
@@ -3471,6 +3481,16 @@ impl eframe::App for App {
             self.restore_art();
         }
         theme::set_mode(&ctx, bar_light);
+        // Mochi Neon Mascot perched above the floating dock — rendered on its own compact
+        // `Order::Middle` layer AFTER `settings_sheet` and `nowplaying::overlay` (and BEFORE
+        // `Order::Foreground` dialogs/palette/suggestions/popups) so left-click and right-click
+        // work reliably everywhere Mochi appears.
+        if let Some((shifted, opacity)) = mascot_slot
+            && self.mascot_enabled
+            && !self.fullscreen
+        {
+            shell::floating_bar_mascot(self, &ctx, shifted, opacity, now);
+        }
         self.draw_dialog(&ctx);
         palette::show(self, &ctx);
         hotkeys::capture_dialog(self, &ctx);
@@ -3589,6 +3609,7 @@ impl eframe::App for App {
         storage.set_string("saved_external_library", serde_json::to_string(&self.saved_external).unwrap_or_default());
         storage.set_string("mascot_auto_idle", b(self.mascot.auto_idle));
         storage.set_string("mascot_eye_color", self.mascot.eye_color.key().to_owned());
+        storage.set_string("mascot_fur_skin", self.mascot.fur_skin.key().to_owned());
         storage.set_string("yt_play_through_account", b(self.yt_play_through_account));
         storage.set_string("yt_ask_sign_in", b(self.yt_ask_sign_in));
         storage.set_string("yt_sync_library", b(self.yt_sync_library));
@@ -3732,6 +3753,7 @@ impl eframe::App for App {
         storage.set_string("show_trans", b(self.show_trans));
         storage.set_string("quick_lyric_scroll", b(self.quick_lyric_scroll));
         storage.set_string("lyrics_full_rate", b(self.lyrics_full_rate));
+        storage.set_string("ai_align_auto", b(self.ai_align_auto));
         // Background test runs mustn't change the listener's sources or per-song picks.
         if std::env::var_os("YTM_BACKGROUND").is_none() || std::env::var_os("YTM_SAVE_SESSION").is_some() {
             self.lyric_prefs.save(storage);

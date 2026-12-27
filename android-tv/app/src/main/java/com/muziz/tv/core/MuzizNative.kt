@@ -111,6 +111,12 @@ class MuzizRepository(context: Context) {
         prefs.edit().putString(KEY_MOCHI_EYE_COLOR, key).apply()
     }
 
+    fun getMochiFurSkin(): String = prefs.getString(KEY_MOCHI_FUR_SKIN, "black") ?: "black"
+
+    fun setMochiFurSkin(key: String) {
+        prefs.edit().putString(KEY_MOCHI_FUR_SKIN, key).apply()
+    }
+
     private fun <T> decode(raw: String, serializer: KSerializer<T>): Result<T> {
         return runCatching {
             val env = json.decodeFromString(NativeEnvelope.serializer(serializer), raw)
@@ -203,5 +209,6 @@ class MuzizRepository(context: Context) {
         private const val KEY_SEARCH_HISTORY = "search_history_v1"
         private const val KEY_MOCHI_ENABLED = "mochi_enabled_v1"
         private const val KEY_MOCHI_EYE_COLOR = "mochi_eye_color_v1"
+        private const val KEY_MOCHI_FUR_SKIN = "mochi_fur_skin_v1"
     }
 }

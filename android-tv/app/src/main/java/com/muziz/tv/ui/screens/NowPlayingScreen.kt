@@ -78,6 +78,7 @@ import com.muziz.tv.core.LyricsResult
 import com.muziz.tv.player.PlaybackUiState
 import com.muziz.tv.player.PlayerMode
 import com.muziz.tv.ui.components.MochiEyeColor
+import com.muziz.tv.ui.components.MochiFurSkin
 import com.muziz.tv.ui.components.MochiTvMascot
 import com.muziz.tv.ui.theme.AdaptiveLiquidGlassBackdrop
 import com.muziz.tv.ui.theme.MuzizColors
@@ -91,6 +92,7 @@ fun NowPlayingScreen(
     isLiked: Boolean,
     mochiEnabled: Boolean = true,
     mochiEyeColor: MochiEyeColor = MochiEyeColor.GOLD,
+    mochiFurSkin: MochiFurSkin = MochiFurSkin.BLACK,
     onBack: () -> Unit,
     onTogglePlay: () -> Unit,
     onNext: () -> Unit,
@@ -181,6 +183,7 @@ fun NowPlayingScreen(
                                     isPlaying = playback.isPlaying,
                                     singing = false,
                                     eyeColor = mochiEyeColor,
+                                    furSkin = mochiFurSkin,
                                     songAccent = playback.accentColor,
                                     trackTitle = track?.title.orEmpty(),
                                     artistText = track?.artistText.orEmpty(),
@@ -372,6 +375,7 @@ fun NowPlayingScreen(
                                     isPlaying = playback.isPlaying,
                                     singing = playback.lyrics?.synced == true,
                                     eyeColor = mochiEyeColor,
+                                    furSkin = mochiFurSkin,
                                     songAccent = playback.accentColor,
                                     trackTitle = track?.title.orEmpty(),
                                     artistText = track?.artistText.orEmpty(),

@@ -519,8 +519,44 @@ impl App {
                             missing.join(", ")
                         );
                     }
-                    self.lyrics = Some((video_id, lyrics));
+                    let auto_plain = if self.ai_align_auto {
+                        shown
+                            .and_then(|p| lyrics.get(p))
+                            .filter(|l| l.sync == crate::lyrics::Sync::None)
+                            .cloned()
+                    } else {
+                        None
+                    };
+                    self.lyrics = Some((video_id.clone(), lyrics));
+                    if let Some(plain) = auto_plain {
+                        self.trigger_ai_align(video_id, plain);
+                    }
                 }
+            }
+            Resp::AiAlignProgress { video_id, status } => {
+                self.ai_align_status = Some((video_id, status));
+            }
+            Resp::AiAlignDone { video_id, aligned } => {
+                if self.ai_align_status.as_ref().is_some_and(|(id, _)| id == &video_id) {
+                    self.ai_align_status = None;
+                }
+                if let Some((id, set)) = &mut self.lyrics
+                    && *id == video_id
+                {
+                    set.sources.retain(|l| l.provider != crate::lyrics::Provider::AiAligned);
+                    set.sources.push(aligned);
+                    set.sources.sort_by_key(|l| crate::lyrics::Provider::ALL.iter().position(|p| *p == l.provider));
+                    self.lyric_view.reset();
+                    self.video_lyric_view.reset();
+                }
+                self.toast("✦ Đã căn khớp lời bài hát bằng AI!");
+            }
+            Resp::AiAlignFailed { video_id, reason } => {
+                if self.ai_align_status.as_ref().is_some_and(|(id, _)| id == &video_id) {
+                    self.ai_align_status = None;
+                }
+                log::warn!("ai-align failed for {video_id}: {reason}");
+                self.toast(format!("Căn lời AI: {reason}"));
             }
             Resp::UnisonCredit { video_id, credits } => {
                 if let Some((id, set)) = &mut self.lyrics

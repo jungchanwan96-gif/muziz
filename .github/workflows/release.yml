@@ -48,7 +48,9 @@ jobs:
           key: muziz-macos-intel-all
 
       - name: Run unit tests (x86_64)
-        run: cargo test --locked --target x86_64-apple-darwin -- update::tests autostart::tests mascot::tests sponsorblock::tests turntable::tests automix::tests reverb::tests sing::tests
+        env:
+          GGML_NATIVE: "OFF"
+        run: cargo test --locked --target x86_64-apple-darwin -- update::tests autostart::tests mascot::tests sponsorblock::tests turntable::tests automix::tests reverb::tests sing::tests ai_align::tests
 
       - name: Build, package & upload macOS (aarch64 & x86_64)
         env:
@@ -59,6 +61,7 @@ jobs:
           YTM_VERSION: ${{ steps.ver.outputs.version }}
           YTM_BUILD_NUMBER: ${{ steps.ver.outputs.build_num }}
           YTM_SIGN_IDENTITY: "-"
+          GGML_NATIVE: "OFF"
         run: |
           set -euo pipefail
           if ! gh release view "$TAG" >/dev/null 2>&1; then
@@ -67,7 +70,13 @@ jobs:
 
           for ARCH in aarch64 x86_64; do
             echo "=== Building $ARCH-apple-darwin ==="
-            cargo build --release --locked --target "$ARCH-apple-darwin"
+            if [ "$ARCH" = "aarch64" ]; then
+              CMAKE_PROC="arm64"
+            else
+              CMAKE_PROC="x86_64"
+            fi
+            CMAKE_SYSTEM_PROCESSOR="$CMAKE_PROC" CMAKE_OSX_ARCHITECTURES="$CMAKE_PROC" \
+              cargo build --release --locked --target "$ARCH-apple-darwin"
 
             bin="target/$ARCH-apple-darwin/release/ytm-rs"
             stage="out/dmg-$ARCH"

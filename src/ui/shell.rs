@@ -2238,20 +2238,29 @@ pub fn floating_bar(app: &mut App, ui: &mut Ui, slot: Rect, now: f64) {
     if app.sleep.is_some() {
         paint_sleep_countdown_dock(app, ui, r, slot);
     }
+}
 
-    // Mochi Neon Mascot perched on top of the floating dock, centered above the Play button.
+/// Render Mochi Neon perched above the floating player dock on its own dedicated topmost
+/// `Order::Middle` layer (called after `settings_sheet` and `nowplaying::overlay` in `ui/mod.rs`
+/// so hover, left-click, and right-click work reliably on EVERY screen where Mochi appears).
+pub fn floating_bar_mascot(app: &mut App, ctx: &egui::Context, slot: Rect, opacity: f32, now: f64) {
     if !app.mascot_enabled {
         return;
     }
+    let r = floating_rect_with_sleep(app.look(), slot, app.sleep.is_some());
     let edge_pad = ((r.height() - DOCK_TR_H) * 0.5).max(0.0);
     let play_cx = r.right() - edge_pad - DOCK_TR_SIDE - DOCK_TR_GAP - DOCK_TR_PLAY_W * 0.5;
     let lyrics_open = app.np_open && app.np_tab == super::NpTab::Lyrics;
-    paint_mascot_at(app, ui, pos2(play_cx, r.top() + 1.5), lyrics_open, 1.0, now);
+    paint_mascot_at_ctx(app, ctx, pos2(play_cx, r.top() + 1.5), lyrics_open, 1.0, opacity, now);
 }
 
-/// Shared live-audio, lyrics, and song-color Mochi renderer used by both the main toolbar dock
-/// (`scale_mult = 1.0`) and the floating Mini View pill/card (`scale_mult = 0.5`).
+/// Shared live-audio, lyrics, and song-color Mochi renderer used by the floating Mini View
+/// pill/card (`scale_mult = 0.65`).
 pub(super) fn paint_mascot_at(app: &mut App, ui: &mut Ui, anchor_bottom_center: Pos2, lyrics_open: bool, scale_mult: f32, now: f64) {
+    paint_mascot_at_ctx(app, ui.ctx(), anchor_bottom_center, lyrics_open, scale_mult, ui.opacity(), now);
+}
+
+fn paint_mascot_at_ctx(app: &mut App, ctx: &egui::Context, anchor_bottom_center: Pos2, lyrics_open: bool, scale_mult: f32, opacity: f32, now: f64) {
     let playing_now = app.playing() && app.current().is_some();
     let raw_spec = if playing_now { app.audio.status.spectrum() } else { [0.0; crate::audio::spectrum::BARS] };
     // 24 logarithmic bands (40 Hz..16 kHz): [0..5] Sub-Bass/Kick, [6..13] Vocal Mid, [14..24] High/Air.
@@ -2303,7 +2312,7 @@ pub(super) fn paint_mascot_at(app: &mut App, ui: &mut Ui, anchor_bottom_center: 
     let hour = super::mascot::local_hour();
     let searching = app.search_focused
         || (matches!(app.page, super::Page::Search(_)) && app.search.is_none());
-    let (window_focused, user_interacted) = ui.input(|i| {
+    let (window_focused, user_interacted) = ctx.input(|i| {
         let interacted = i.pointer.any_pressed()
             || i.pointer.any_released()
             || i.pointer.delta().length_sq() > 9.0
@@ -2318,7 +2327,7 @@ pub(super) fn paint_mascot_at(app: &mut App, ui: &mut Ui, anchor_bottom_center: 
         (i.focused, interacted)
     });
     let song_accent = if app.current().is_some() {
-        Some(theme::legible_accent(theme::poster_accent(ui.ctx())))
+        Some(theme::legible_accent(theme::poster_accent(ctx)))
     } else {
         None
     };
@@ -2344,7 +2353,7 @@ pub(super) fn paint_mascot_at(app: &mut App, ui: &mut Ui, anchor_bottom_center: 
         poster_rim,
         song_accent,
     };
-    super::mascot::paint_on_toolbar_scaled(&mut app.mascot, ui, anchor_bottom_center, ui.ctx().content_rect(), sig, now, scale_mult);
+    super::mascot::paint_on_ctx_scaled(&mut app.mascot, ctx, anchor_bottom_center, ctx.content_rect(), sig, now, scale_mult, opacity);
 }
 
 /// Paint Figma's frosted Liquid Glass pill/circle transport button (`4137:3462`/`3467`/`3472`):

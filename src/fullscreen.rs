@@ -1436,7 +1436,13 @@ mod mac {
     }
 
     pub fn set_window_extra_shape(extra: Option<(i32, i32, i32, i32, i32)>) {
-        *LAST_EXTRA_SHAPE.lock().unwrap() = extra;
+        let mut last = LAST_EXTRA_SHAPE.lock().unwrap();
+        let changed = *last != extra;
+        *last = extra;
+        drop(last);
+        if changed {
+            sync_mouse_passthrough();
+        }
     }
 
     pub fn window_occluded() -> bool {

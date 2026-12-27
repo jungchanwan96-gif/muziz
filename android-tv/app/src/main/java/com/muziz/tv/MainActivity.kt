@@ -31,6 +31,7 @@ import com.muziz.tv.core.Track
 import com.muziz.tv.player.MuzizPlayerManager
 import com.muziz.tv.ui.components.MiniNowPlayingBar
 import com.muziz.tv.ui.components.MochiEyeColor
+import com.muziz.tv.ui.components.MochiFurSkin
 import com.muziz.tv.ui.components.TvNavigationRail
 import com.muziz.tv.ui.components.TvTab
 import com.muziz.tv.ui.screens.ArtistDetailScreen
@@ -114,6 +115,7 @@ private fun MuzizTvApp(
     var pairingUrl by remember { mutableStateOf("") }
     var mochiEnabled by remember { mutableStateOf(repo.getMochiEnabled()) }
     var mochiEyeColor by remember { mutableStateOf(MochiEyeColor.fromKey(repo.getMochiEyeColor())) }
+    var mochiFurSkin by remember { mutableStateOf(MochiFurSkin.fromKey(repo.getMochiFurSkin())) }
 
     val likedIds = remember(likedTracks) { likedTracks.map { it.id }.toSet() }
 
@@ -214,6 +216,7 @@ private fun MuzizTvApp(
                 isLiked = playback.currentTrack?.id in likedIds,
                 mochiEnabled = mochiEnabled,
                 mochiEyeColor = mochiEyeColor,
+                mochiFurSkin = mochiFurSkin,
                 onBack = { showNowPlaying = false },
                 onTogglePlay = { player.togglePlayPause() },
                 onNext = { player.skipNext() },
@@ -236,6 +239,7 @@ private fun MuzizTvApp(
                         isPlaying = playback.isPlaying,
                         mochiEnabled = mochiEnabled,
                         mochiEyeColor = mochiEyeColor,
+                        mochiFurSkin = mochiFurSkin,
                         trackTitle = playback.currentTrack?.title.orEmpty(),
                         artistText = playback.currentTrack?.artistText.orEmpty(),
                         onSelect = { tab ->
@@ -397,6 +401,7 @@ private fun MuzizTvApp(
                                         accent = playback.accentColor,
                                         mochiEnabled = mochiEnabled,
                                         mochiEyeColor = mochiEyeColor,
+                                        mochiFurSkin = mochiFurSkin,
                                         onToggleMochi = {
                                             mochiEnabled = !mochiEnabled
                                             repo.setMochiEnabled(mochiEnabled)
@@ -404,6 +409,10 @@ private fun MuzizTvApp(
                                         onSelectMochiEye = { ec ->
                                             mochiEyeColor = ec
                                             repo.setMochiEyeColor(ec.key)
+                                        },
+                                        onSelectMochiFur = { skin ->
+                                            mochiFurSkin = skin
+                                            repo.setMochiFurSkin(skin.key)
                                         },
                                         onLogout = {
                                             repo.saveCookie(null)
@@ -419,6 +428,7 @@ private fun MuzizTvApp(
                             playback = playback,
                             mochiEnabled = mochiEnabled,
                             mochiEyeColor = mochiEyeColor,
+                            mochiFurSkin = mochiFurSkin,
                             onOpenFullscreen = { showNowPlaying = true },
                             onTogglePlay = { player.togglePlayPause() },
                         )

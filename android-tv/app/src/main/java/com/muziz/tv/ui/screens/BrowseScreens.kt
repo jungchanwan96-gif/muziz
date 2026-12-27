@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +67,7 @@ import com.muziz.tv.core.Shelf
 import com.muziz.tv.core.ShelfKind
 import com.muziz.tv.core.Track
 import com.muziz.tv.ui.components.MochiEyeColor
+import com.muziz.tv.ui.components.MochiFurSkin
 import com.muziz.tv.ui.components.MochiTvMascot
 import com.muziz.tv.ui.components.PosterCard
 import com.muziz.tv.ui.components.SectionHeader
@@ -801,8 +803,10 @@ fun SettingsScreen(
     accent: Color,
     mochiEnabled: Boolean,
     mochiEyeColor: MochiEyeColor,
+    mochiFurSkin: MochiFurSkin,
     onToggleMochi: () -> Unit,
     onSelectMochiEye: (MochiEyeColor) -> Unit,
+    onSelectMochiFur: (MochiFurSkin) -> Unit,
     onLogout: () -> Unit,
 ) {
     val glassTier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -835,16 +839,17 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     MochiTvMascot(
-                        size = 48.dp,
+                        size = 52.dp,
                         isPlaying = mochiEnabled,
                         singing = false,
                         eyeColor = mochiEyeColor,
+                        furSkin = mochiFurSkin,
                         songAccent = accent,
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Linh vật Mochi", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            "Màu mắt hiện tại: ${mochiEyeColor.label}",
+                            "Bộ lông: ${mochiFurSkin.label}  •  Màu mắt: ${mochiEyeColor.label}",
                             color = MuzizColors.TextSecondary,
                             fontSize = 13.5.sp,
                         )
@@ -859,6 +864,46 @@ fun SettingsScreen(
                 }
 
                 if (mochiEnabled) {
+                    Text("Màu lông Mochi", color = MuzizColors.TextSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(MochiFurSkin.entries) { skin ->
+                            val selected = skin == mochiFurSkin
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .tvGlassCard(
+                                        accent = accent,
+                                        shape = RoundedCornerShape(999.dp),
+                                        baseFill = if (selected) accent.copy(alpha = 0.28f) else MuzizColors.GlassTier1,
+                                        onClick = { onSelectMochiFur(skin) },
+                                    )
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            Brush.linearGradient(listOf(skin.primaryColor, skin.secondaryColor)),
+                                        )
+                                        .border(
+                                            1.2.dp,
+                                            if (selected || skin == MochiFurSkin.BLACK) Color.White else Color.White.copy(alpha = 0.35f),
+                                            CircleShape,
+                                        ),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = skin.label,
+                                    color = Color.White,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
+
+                    Text("Màu mắt Mochi", color = MuzizColors.TextSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(MochiEyeColor.entries) { ec ->
                             val selected = ec == mochiEyeColor

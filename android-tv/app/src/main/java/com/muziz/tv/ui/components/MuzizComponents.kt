@@ -80,6 +80,7 @@ fun TvNavigationRail(
     isPlaying: Boolean,
     mochiEnabled: Boolean = true,
     mochiEyeColor: MochiEyeColor = MochiEyeColor.GOLD,
+    mochiFurSkin: MochiFurSkin = MochiFurSkin.BLACK,
     trackTitle: String = "",
     artistText: String = "",
     onSelect: (TvTab) -> Unit,
@@ -106,6 +107,7 @@ fun TvNavigationRail(
                         singing = false,
                         searching = selectedTab == TvTab.SEARCH,
                         eyeColor = mochiEyeColor,
+                        furSkin = mochiFurSkin,
                         songAccent = accent,
                         trackTitle = trackTitle,
                         artistText = artistText,
@@ -476,6 +478,7 @@ fun MiniNowPlayingBar(
     playback: PlaybackUiState,
     mochiEnabled: Boolean = true,
     mochiEyeColor: MochiEyeColor = MochiEyeColor.GOLD,
+    mochiFurSkin: MochiFurSkin = MochiFurSkin.BLACK,
     onOpenFullscreen: () -> Unit,
     onTogglePlay: () -> Unit,
 ) {
@@ -527,6 +530,7 @@ fun MiniNowPlayingBar(
                 isPlaying = playback.isPlaying,
                 singing = playback.lyrics?.synced == true,
                 eyeColor = mochiEyeColor,
+                furSkin = mochiFurSkin,
                 songAccent = playback.accentColor,
                 trackTitle = track.title,
                 artistText = track.artistText,
@@ -568,17 +572,41 @@ enum class MochiEyeColor(
     EMERALD("emerald", "Xanh ngọc", Color(0xFF4DE8A8), Color(0xFF4DE8A8)),
     SAPPHIRE("sapphire", "Xanh biển", Color(0xFF5CC8FF), Color(0xFF5CC8FF)),
     LAVENDER("lavender", "Hồng tím", Color(0xFFE598FF), Color(0xFFE598FF)),
-    ODD_EYE("odd_eye", "Hai màu", Color(0xFF5CC8FF), Color(0xFFFFD046)),
     BLACK("black", "Đen tuyền", Color(0xFF0A0B14), Color(0xFF0A0B14)),
+    ODD_EYE("odd_eye", "Xanh / Vàng", Color(0xFF5CC8FF), Color(0xFFFFD046)),
     RUBY("ruby", "Đỏ hồng ngọc", Color(0xFFFF4D6D), Color(0xFFFF4D6D)),
     AMBER("amber", "Cam hổ phách", Color(0xFFFF9436), Color(0xFFFF9436)),
     ROSE("rose", "Hồng đào", Color(0xFFFF8AC8), Color(0xFFFF8AC8)),
     CYAN("cyan", "Xanh băng", Color(0xFF4CF2FF), Color(0xFF4CF2FF)),
     SILVER("silver", "Bạc ánh trăng", Color(0xFFD8DFEC), Color(0xFFD8DFEC)),
+    ODD_PINK_CYAN("odd_pink_cyan", "Hồng / Xanh băng", Color(0xFFFF7EC6), Color(0xFF4CF2FF)),
+    ODD_EMERALD_AMBER("odd_emerald_amber", "Lục bảo / Cam", Color(0xFF4DE8A8), Color(0xFFFF9838)),
     FOLLOW_SONG("follow_song", "Theo bài hát", Color(0xFFFFD046), Color(0xFFFFD046));
 
     companion object {
         fun fromKey(k: String): MochiEyeColor = entries.firstOrNull { it.key == k } ?: GOLD
+    }
+}
+
+/** 7 cat-coat fur skins synced with macOS Muziz (`FurSkin`). */
+enum class MochiFurSkin(
+    val key: String,
+    val label: String,
+    val primaryColor: Color,
+    val secondaryColor: Color,
+    val accentColor: Color,
+    val darkFace: Boolean,
+) {
+    BLACK("black", "Mochi đen", Color(0xFF0B0C16), Color(0xFF14182B), Color(0xFFC49BFF), true),
+    TUXEDO("tuxedo", "Tuxedo", Color(0xFF101320), Color(0xFFF5F7FC), Color(0xFFF5F7FC), true),
+    ORANGE_TABBY("orange_tabby", "Mướp vàng", Color(0xFFF89B2E), Color(0xFFB5470E), Color(0xFFFFF3E2), false),
+    SILVER_TABBY("silver_tabby", "Mướp xám", Color(0xFF9AA2B0), Color(0xFF363C4A), Color(0xFFF2F5FA), false),
+    SIAMESE("siamese", "Mèo Xiêm", Color(0xFFF0E0C4), Color(0xFF4A3327), Color(0xFF4A3327), true),
+    CALICO("calico", "Tam thể", Color(0xFFFAF6F0), Color(0xFFEE8422), Color(0xFF3E2A22), false),
+    GREY_WHITE("grey_white", "Xám trắng", Color(0xFF969EAB), Color(0xFFF5F7FC), Color(0xFFF5F7FC), false);
+
+    companion object {
+        fun fromKey(k: String): MochiFurSkin = entries.firstOrNull { it.key == k } ?: BLACK
     }
 }
 
@@ -621,6 +649,7 @@ fun MochiTvMascot(
     modifier: Modifier = Modifier,
     searching: Boolean = false,
     eyeColor: MochiEyeColor = MochiEyeColor.GOLD,
+    furSkin: MochiFurSkin = MochiFurSkin.BLACK,
     songAccent: Color = Color(0xFFFFD046),
     trackTitle: String = "",
     artistText: String = "",
@@ -650,6 +679,8 @@ fun MochiTvMascot(
     val irisL = if (eyeColor == MochiEyeColor.FOLLOW_SONG) songAccent else eyeColor.leftIris
     val irisR = if (eyeColor == MochiEyeColor.FOLLOW_SONG) songAccent else eyeColor.rightIris
     val isBlackEye = eyeColor == MochiEyeColor.BLACK
+    val isLightFur = furSkin != MochiFurSkin.BLACK && furSkin != MochiFurSkin.TUXEDO
+    val faceInk = if (furSkin.darkFace) Color.White else Color(0xFF261D1A)
 
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
@@ -657,7 +688,7 @@ fun MochiTvMascot(
         val dy = if (ctx == MochiTvContext.CONFUSED) h * 0.06f else -bounce * h * 0.07f
         val wag = (bounce - 0.5f) * w * 0.10f
 
-        // 1. Curved club-tipped plush tail behind right hip
+        // 1. Curved club-tipped plush tail behind right hip (breed-colored)
         val tailPath = Path().apply {
             moveTo(w * 0.74f, h * 0.74f + dy)
             cubicTo(
@@ -666,8 +697,20 @@ fun MochiTvMascot(
                 w * 0.87f + wag, h * 0.44f + dy,
             )
         }
-        drawPath(tailPath, Color(0xFF0A0B14), style = androidx.compose.ui.graphics.drawscope.Stroke(width = w * 0.11f, cap = androidx.compose.ui.graphics.StrokeCap.Round))
-        drawPath(tailPath, Color(0x88C49BFF), style = androidx.compose.ui.graphics.drawscope.Stroke(width = w * 0.025f, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+        val tailFill = when (furSkin) {
+            MochiFurSkin.SIAMESE -> Color(0xFF4A3327)
+            MochiFurSkin.CALICO -> Color(0xFFEE8422)
+            else -> furSkin.primaryColor
+        }
+        val tailRim = if (isLightFur) Color(0xCC231B24) else Color(0x88C49BFF)
+        drawPath(tailPath, tailFill, style = androidx.compose.ui.graphics.drawscope.Stroke(width = w * 0.11f, cap = androidx.compose.ui.graphics.StrokeCap.Round))
+        if (furSkin == MochiFurSkin.ORANGE_TABBY || furSkin == MochiFurSkin.SILVER_TABBY) {
+            drawCircle(furSkin.secondaryColor, radius = w * 0.048f, center = Offset(w * 0.88f + wag * 0.75f, h * 0.50f + dy))
+            drawCircle(furSkin.secondaryColor, radius = w * 0.045f, center = Offset(w * 0.91f + wag * 0.4f, h * 0.63f + dy))
+        } else if (furSkin == MochiFurSkin.CALICO) {
+            drawCircle(Color(0xFF3E2A22), radius = w * 0.052f, center = Offset(w * 0.87f + wag, h * 0.44f + dy))
+        }
+        drawPath(tailPath, tailRim, style = androidx.compose.ui.graphics.drawscope.Stroke(width = w * 0.025f, cap = androidx.compose.ui.graphics.StrokeCap.Round))
 
         // 2. Tapered pure-white whiskers behind the body (left & right)
         val wStroke = androidx.compose.ui.graphics.drawscope.Stroke(width = (w * 0.022f).coerceAtLeast(1f), cap = androidx.compose.ui.graphics.StrokeCap.Round)
@@ -677,7 +720,7 @@ fun MochiTvMascot(
             drawLine(Color(0xCCFFFFFF), Offset(w * 0.81f, wy), Offset(w * 0.96f, wy + i * h * 0.025f), strokeWidth = wStroke.width)
         }
 
-        // 3. Cute articulated ears + neon halo + velvety black body
+        // 3. Cute articulated ears (breed-colored) + halo + plump body
         val leftEar = Path().apply {
             moveTo(w * 0.23f, h * 0.40f + dy)
             lineTo(w * 0.19f, h * 0.18f + dy)
@@ -690,48 +733,120 @@ fun MochiTvMascot(
             lineTo(w * 0.60f, h * 0.29f + dy)
             close()
         }
-        drawPath(leftEar, Color(0xFF0D0E18))
-        drawPath(rightEar, Color(0xFF0D0E18))
-        drawPath(leftEar, Color(0xAAFFB7E4), style = androidx.compose.ui.graphics.drawscope.Stroke(width = (w * 0.022f).coerceAtLeast(1f)))
-        drawPath(rightEar, Color(0xAAFFB7E4), style = androidx.compose.ui.graphics.drawscope.Stroke(width = (w * 0.022f).coerceAtLeast(1f)))
+        val leftEarCol = when (furSkin) {
+            MochiFurSkin.SIAMESE -> Color(0xFF4A3327)
+            MochiFurSkin.CALICO -> Color(0xFFEE8422)
+            else -> furSkin.primaryColor
+        }
+        val rightEarCol = when (furSkin) {
+            MochiFurSkin.SIAMESE -> Color(0xFF4A3327)
+            MochiFurSkin.CALICO -> Color(0xFF3E2A22)
+            else -> furSkin.primaryColor
+        }
+        val earStrokeCol = if (isLightFur) Color(0xCC231B24) else Color(0xAAFFB7E4)
+        drawPath(leftEar, leftEarCol)
+        drawPath(rightEar, rightEarCol)
+        drawPath(leftEar, earStrokeCol, style = androidx.compose.ui.graphics.drawscope.Stroke(width = (w * 0.024f).coerceAtLeast(1f)))
+        drawPath(rightEar, earStrokeCol, style = androidx.compose.ui.graphics.drawscope.Stroke(width = (w * 0.024f).coerceAtLeast(1f)))
 
-        // Neon brand aura rim + velvety round body
+        // Neon brand aura rim + breed-colored round body
+        val bodyH = if (ctx == MochiTvContext.CONFUSED) h * 0.46f else h * 0.56f
+        val innerH = if (ctx == MochiTvContext.CONFUSED) h * 0.40f else h * 0.50f
         drawOval(
             brush = Brush.linearGradient(listOf(MuzizColors.BrandCyan, MuzizColors.BrandViolet, Color(0xFFEC4899))),
             topLeft = Offset(w * 0.14f, h * 0.27f + dy),
-            size = androidx.compose.ui.geometry.Size(w * 0.72f, if (ctx == MochiTvContext.CONFUSED) h * 0.46f else h * 0.56f),
+            size = androidx.compose.ui.geometry.Size(w * 0.72f, bodyH),
         )
         drawOval(
-            color = Color(0xFF0B0C16),
+            color = furSkin.primaryColor,
             topLeft = Offset(w * 0.17f, h * 0.30f + dy),
-            size = androidx.compose.ui.geometry.Size(w * 0.66f, if (ctx == MochiTvContext.CONFUSED) h * 0.40f else h * 0.50f),
+            size = androidx.compose.ui.geometry.Size(w * 0.66f, innerH),
         )
+
+        // 3b. Breed-specific coat markings cleanly inside body oval
+        when (furSkin) {
+            MochiFurSkin.TUXEDO -> {
+                drawOval(
+                    color = Color(0xFFF5F7FC),
+                    topLeft = Offset(w * 0.33f, h * 0.60f + dy),
+                    size = androidx.compose.ui.geometry.Size(w * 0.34f, innerH * 0.38f),
+                )
+            }
+            MochiFurSkin.ORANGE_TABBY, MochiFurSkin.SILVER_TABBY -> {
+                val stW = (w * 0.032f).coerceAtLeast(1.3f)
+                // Forehead `M` stripes
+                for (dx in listOf(-0.055f, 0f, 0.055f)) {
+                    drawLine(
+                        furSkin.secondaryColor,
+                        Offset(w * (0.50f + dx), h * 0.33f + dy),
+                        Offset(w * (0.50f + dx * 0.85f), h * 0.42f + dy),
+                        strokeWidth = stW,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                    )
+                }
+                // Flank stripes left & right
+                for (ry in listOf(0.58f, 0.66f)) {
+                    drawLine(furSkin.secondaryColor, Offset(w * 0.20f, h * ry + dy), Offset(w * 0.31f, h * ry + dy), strokeWidth = stW, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                    drawLine(furSkin.secondaryColor, Offset(w * 0.80f, h * ry + dy), Offset(w * 0.69f, h * ry + dy), strokeWidth = stW, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                }
+            }
+            MochiFurSkin.SIAMESE -> {
+                // Iconic Siamese chocolate-brown face mask around eyes & nose
+                drawOval(
+                    color = Color(0xE84A3327),
+                    topLeft = Offset(w * 0.24f, h * 0.41f + dy),
+                    size = androidx.compose.ui.geometry.Size(w * 0.52f, innerH * 0.52f),
+                )
+            }
+            MochiFurSkin.CALICO -> {
+                drawCircle(Color(0xFFEE8422), radius = w * 0.11f, center = Offset(w * 0.28f, h * 0.65f + dy))
+                drawCircle(Color(0xFF3E2A22), radius = w * 0.11f, center = Offset(w * 0.72f, h * 0.62f + dy))
+            }
+            MochiFurSkin.GREY_WHITE -> {
+                drawOval(
+                    color = Color(0xFFF5F7FC),
+                    topLeft = Offset(w * 0.28f, h * 0.56f + dy),
+                    size = androidx.compose.ui.geometry.Size(w * 0.44f, innerH * 0.46f),
+                )
+            }
+            MochiFurSkin.BLACK -> {}
+        }
+        if (isLightFur) {
+            drawOval(
+                color = Color(0xDD231B24),
+                topLeft = Offset(w * 0.17f, h * 0.30f + dy),
+                size = androidx.compose.ui.geometry.Size(w * 0.66f, innerH),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = (w * 0.026f).coerceAtLeast(1.1f)),
+            )
+        }
 
         // 4. Big expressive Mochi eyes (13 colors including crisp white-rimmed Black & FollowSong!)
         val eyeY = h * 0.53f + dy
         val eyeR = w * 0.095f
         if (blinkClosed) {
-            val lidCol = if (isBlackEye) Color(0xFFE8EEFF) else irisL
+            val lidCol = if (!furSkin.darkFace) Color(0xFF261D1A) else if (isBlackEye) Color(0xFFE8EEFF) else irisL
             drawLine(lidCol, Offset(w * 0.30f, eyeY), Offset(w * 0.43f, eyeY), strokeWidth = (w * 0.045f).coerceAtLeast(1.5f))
             drawLine(lidCol, Offset(w * 0.57f, eyeY), Offset(w * 0.70f, eyeY), strokeWidth = (w * 0.045f).coerceAtLeast(1.5f))
         } else {
             for ((ex, iris) in listOf(w * 0.365f to irisL, w * 0.635f to irisR)) {
                 drawCircle(iris, radius = eyeR, center = Offset(ex, eyeY))
-                if (isBlackEye) {
+                if (isBlackEye && furSkin.darkFace) {
                     drawCircle(Color.White, radius = eyeR, center = Offset(ex, eyeY), style = androidx.compose.ui.graphics.drawscope.Stroke(width = (w * 0.028f).coerceAtLeast(1.2f)))
+                } else if (!furSkin.darkFace) {
+                    drawCircle(Color(0xDD261D1A), radius = eyeR, center = Offset(ex, eyeY), style = androidx.compose.ui.graphics.drawscope.Stroke(width = (w * 0.022f).coerceAtLeast(1.0f)))
                 }
                 drawCircle(Color(0xFF050611), radius = eyeR * 0.64f, center = Offset(ex, eyeY))
                 drawCircle(Color.White, radius = eyeR * 0.24f, center = Offset(ex - eyeR * 0.24f, eyeY - eyeR * 0.24f))
             }
         }
 
-        // Subtle rosy cheek blush + cute `w` mouth (or singing open mouth)
+        // Subtle rosy cheek blush + cute mouth (adaptive ink on light/dark fur)
         drawCircle(Color(0x55F396D8), radius = w * 0.052f, center = Offset(w * 0.25f, h * 0.61f + dy))
         drawCircle(Color(0x55F396D8), radius = w * 0.052f, center = Offset(w * 0.75f, h * 0.61f + dy))
         if (ctx == MochiTvContext.KARAOKE) {
             drawCircle(Color(0xFFF396D8), radius = w * (0.048f + 0.015f * bounce), center = Offset(w * 0.50f, h * 0.64f + dy))
         } else {
-            drawCircle(Color.White, radius = (w * 0.024f).coerceAtLeast(1f), center = Offset(w * 0.50f, h * 0.61f + dy))
+            drawCircle(faceInk, radius = (w * 0.024f).coerceAtLeast(1f), center = Offset(w * 0.50f, h * 0.61f + dy))
         }
 
         // 5. Context-aware signature prop overlay (DJ, Guitar, Piano, Drums, Trumpet, Umbrella, Sad Tears, Confused)

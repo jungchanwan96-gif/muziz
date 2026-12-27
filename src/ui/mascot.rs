@@ -12,6 +12,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::f32::consts::{PI, TAU};
 use std::path::PathBuf;
+use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -37,7 +38,6 @@ pub enum Mood {
     Dj,
     Disco,
     MaxVol,
-    Mute,
     Shazam,
     DeepSleep,
 }
@@ -52,7 +52,6 @@ pub enum CuteAction {
     Grumpy,
     Pounce,
     Starstruck,
-    Startled,
     LeftPaw,
     RightPaw,
     BothPaws,
@@ -99,40 +98,211 @@ pub enum EyeColor {
     Rose,
     Cyan,
     Silver,
+    OddPinkCyan,
+    OddEmeraldAmber,
     FollowSong,
 }
 
+/// Customizable cat-coat fur skins for Mochi (persisted in Muziz settings — 7 distinct breeds).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FurSkin {
+    #[default]
+    Black,
+    Tuxedo,
+    OrangeTabby,
+    SilverTabby,
+    Siamese,
+    Calico,
+    GreyWhite,
+}
+
+impl FurSkin {
+    pub const ALL: [Self; 7] = [
+        Self::Black,
+        Self::Tuxedo,
+        Self::OrangeTabby,
+        Self::SilverTabby,
+        Self::Siamese,
+        Self::Calico,
+        Self::GreyWhite,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Black => "black",
+            Self::Tuxedo => "tuxedo",
+            Self::OrangeTabby => "orange_tabby",
+            Self::SilverTabby => "silver_tabby",
+            Self::Siamese => "siamese",
+            Self::Calico => "calico",
+            Self::GreyWhite => "grey_white",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s {
+            "tuxedo" => Self::Tuxedo,
+            "orange_tabby" => Self::OrangeTabby,
+            "silver_tabby" => Self::SilverTabby,
+            "siamese" => Self::Siamese,
+            "calico" => Self::Calico,
+            "grey_white" => Self::GreyWhite,
+            _ => Self::Black,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Black => "Mochi đen",
+            Self::Tuxedo => "Tuxedo",
+            Self::OrangeTabby => "Mướp vàng",
+            Self::SilverTabby => "Mướp xám",
+            Self::Siamese => "Mèo Xiêm",
+            Self::Calico => "Tam thể",
+            Self::GreyWhite => "Xám trắng",
+        }
+    }
+
+    /// True when the fur immediately around Mochi's eyes & mouth is dark (white ink reads best).
+    pub fn has_dark_face(self) -> bool {
+        matches!(self, Self::Black | Self::Tuxedo | Self::Siamese)
+    }
+
+    /// Primary ink color for Mochi's mouth & closed-eye expressions.
+    pub fn face_ink(self) -> Color32 {
+        if self.has_dark_face() { Color32::WHITE } else { hex(0x261D1A) }
+    }
+
+    /// Secondary softer ink color for sleepy / sad lines on the face.
+    pub fn soft_face_ink(self) -> Color32 {
+        if self.has_dark_face() { hex(0xE6F0FF) } else { hex(0x463834) }
+    }
+
+    /// Matching forehead fur fill used for breed-aware helpers.
+    #[allow(dead_code)]
+    pub fn brow_fill(self) -> Color32 {
+        match self {
+            Self::Black => hex(0x04050C),
+            Self::Tuxedo => hex(0x0A0C15),
+            Self::OrangeTabby => hex(0xF69B2E),
+            Self::SilverTabby => hex(0x98A0AD),
+            Self::Siamese => hex(0x563D30),
+            Self::Calico => hex(0xF8F4EE),
+            Self::GreyWhite => hex(0x959DAA),
+        }
+    }
+
+    /// `(paw_fur_fill, paw_outline_override, paw_pad_color)` for action paws.
+    pub fn paw_colors(self, fallback_rim: Color32, fallback_pad: Color32) -> (Color32, Color32, Color32) {
+        match self {
+            Self::Black => (hex(0x04050C), fallback_rim, fallback_pad),
+            Self::Tuxedo => (hex(0xF5F7FC), hex(0x252838), hex(0xF496BE)),
+            Self::OrangeTabby => (hex(0xFFF6EA), hex(0xB85418), hex(0xF496BE)),
+            Self::SilverTabby => (hex(0xF4F6FA), hex(0x4B5262), hex(0xF496BE)),
+            Self::Siamese => (hex(0x4A3327), hex(0x2C1D16), hex(0xD88A9E)),
+            Self::Calico => (hex(0xFAF7F2), hex(0x3D2C24), hex(0xF496BE)),
+            Self::GreyWhite => (hex(0xF5F7FC), hex(0x525A6B), hex(0xF496BE)),
+        }
+    }
+}
+
+/// Paint a crisp circular fur-coat swatch preview for both the right-click popup and Settings.
+pub fn paint_fur_swatch(painter: &egui::Painter, c: Pos2, r: f32, skin: FurSkin) {
+    match skin {
+        FurSkin::Black => {
+            painter.circle_filled(c, r, hex(0x101322));
+            painter.circle_stroke(c, r, Stroke::new(1.3, Color32::from_rgba_unmultiplied(210, 218, 255, 190)));
+            painter.circle_filled(c + vec2(-r * 0.25, -r * 0.25), r * 0.22, Color32::from_rgba_unmultiplied(150, 170, 255, 120));
+        }
+        FurSkin::Tuxedo => {
+            painter.circle_filled(c, r, hex(0x121521));
+            // Lower white tuxedo bib arc
+            let mut bib = Vec::with_capacity(14);
+            for i in 0..=12 {
+                let ang = 0.12 * PI + 0.76 * PI * (i as f32 / 12.0);
+                bib.push(pos2(c.x + ang.cos() * r * 0.94, c.y + ang.sin() * r * 0.94));
+            }
+            bib.push(pos2(c.x, c.y + r * 0.08));
+            painter.add(egui::Shape::convex_polygon(bib, hex(0xF5F7FC), Stroke::NONE));
+            painter.circle_stroke(c, r, Stroke::new(1.1, Color32::from_rgba_unmultiplied(215, 222, 245, 165)));
+        }
+        FurSkin::OrangeTabby => {
+            painter.circle_filled(c, r, hex(0xF89D32));
+            let st = Stroke::new((r * 0.22).max(1.4), hex(0xB84A10));
+            for dy in [-r * 0.36, 0.0, r * 0.36] {
+                let half = (r * r - dy * dy).max(0.0).sqrt() * 0.78;
+                painter.line_segment([pos2(c.x - half, c.y + dy), pos2(c.x + half, c.y + dy)], st);
+            }
+        }
+        FurSkin::SilverTabby => {
+            painter.circle_filled(c, r, hex(0x9AA2B0));
+            let st = Stroke::new((r * 0.22).max(1.4), hex(0x393F4D));
+            for dy in [-r * 0.36, 0.0, r * 0.36] {
+                let half = (r * r - dy * dy).max(0.0).sqrt() * 0.78;
+                painter.line_segment([pos2(c.x - half, c.y + dy), pos2(c.x + half, c.y + dy)], st);
+            }
+        }
+        FurSkin::Siamese => {
+            painter.circle_filled(c, r, hex(0xEEDDC2));
+            // Classic chocolate-brown colorpoint center mask
+            painter.circle_filled(c, r * 0.52, hex(0x4B3428));
+            painter.circle_stroke(c, r, Stroke::new(1.0, Color32::from_rgba_unmultiplied(110, 82, 62, 160)));
+        }
+        FurSkin::Calico => {
+            painter.circle_filled(c, r, hex(0xFAF6F0));
+            // Orange left-upper patch + espresso right-lower patch clipped softly inside radius
+            painter.circle_filled(c + vec2(-r * 0.34, -r * 0.26), r * 0.44, hex(0xF08724));
+            painter.circle_filled(c + vec2(r * 0.34, r * 0.24), r * 0.44, hex(0x3E2A22));
+            painter.circle_stroke(c, r, Stroke::new(1.1, Color32::from_rgba_unmultiplied(120, 105, 96, 150)));
+        }
+        FurSkin::GreyWhite => {
+            painter.circle_filled(c, r, hex(0x959DAA));
+            let mut white_half = Vec::with_capacity(14);
+            for i in 0..=12 {
+                let ang = 0.05 * PI + 0.90 * PI * (i as f32 / 12.0);
+                white_half.push(pos2(c.x + ang.cos() * r * 0.96, c.y + ang.sin() * r * 0.96));
+            }
+            painter.add(egui::Shape::convex_polygon(white_half, hex(0xF5F7FC), Stroke::NONE));
+            painter.circle_stroke(c, r, Stroke::new(1.0, Color32::from_rgba_unmultiplied(200, 208, 224, 140)));
+        }
+    }
+}
+
 impl EyeColor {
-    /// The 12 static circular swatches shown in the 2×6 grid.
-    pub const STATIC_SWATCHES: [Self; 12] = [
+    /// The 14 static circular swatches shown in the 2×7 grid (matching the 7 fur skins above).
+    pub const STATIC_SWATCHES: [Self; 14] = [
         Self::Gold,
         Self::White,
         Self::Emerald,
         Self::Sapphire,
         Self::Lavender,
-        Self::OddEye,
         Self::Black,
+        Self::OddEye,
         Self::Ruby,
         Self::Amber,
         Self::Rose,
         Self::Cyan,
         Self::Silver,
+        Self::OddPinkCyan,
+        Self::OddEmeraldAmber,
     ];
 
     #[allow(dead_code)]
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::Gold,
         Self::White,
         Self::Emerald,
         Self::Sapphire,
         Self::Lavender,
-        Self::OddEye,
         Self::Black,
+        Self::OddEye,
         Self::Ruby,
         Self::Amber,
         Self::Rose,
         Self::Cyan,
         Self::Silver,
+        Self::OddPinkCyan,
+        Self::OddEmeraldAmber,
         Self::FollowSong,
     ];
 
@@ -150,6 +320,8 @@ impl EyeColor {
             Self::Rose => "rose",
             Self::Cyan => "cyan",
             Self::Silver => "silver",
+            Self::OddPinkCyan => "odd_pink_cyan",
+            Self::OddEmeraldAmber => "odd_emerald_amber",
             Self::FollowSong => "follow_song",
         }
     }
@@ -167,6 +339,8 @@ impl EyeColor {
             "rose" => Self::Rose,
             "cyan" => Self::Cyan,
             "silver" => Self::Silver,
+            "odd_pink_cyan" => Self::OddPinkCyan,
+            "odd_emerald_amber" => Self::OddEmeraldAmber,
             "follow_song" => Self::FollowSong,
             _ => Self::Gold,
         }
@@ -179,13 +353,15 @@ impl EyeColor {
             Self::Emerald => "Xanh ngọc",
             Self::Sapphire => "Xanh biển",
             Self::Lavender => "Hồng tím",
-            Self::OddEye => "Hai màu",
+            Self::OddEye => "Xanh / Vàng",
             Self::Black => "Đen tuyền",
             Self::Ruby => "Đỏ hồng ngọc",
             Self::Amber => "Cam hổ phách",
             Self::Rose => "Hồng đào",
             Self::Cyan => "Xanh băng",
             Self::Silver => "Bạc ánh trăng",
+            Self::OddPinkCyan => "Hồng / Xanh băng",
+            Self::OddEmeraldAmber => "Lục bảo / Cam",
             Self::FollowSong => "Theo bài hát",
         }
     }
@@ -197,14 +373,16 @@ impl EyeColor {
             Self::White => Self::Emerald,
             Self::Emerald => Self::Sapphire,
             Self::Sapphire => Self::Lavender,
-            Self::Lavender => Self::OddEye,
-            Self::OddEye => Self::Black,
-            Self::Black => Self::Ruby,
+            Self::Lavender => Self::Black,
+            Self::Black => Self::OddEye,
+            Self::OddEye => Self::Ruby,
             Self::Ruby => Self::Amber,
             Self::Amber => Self::Rose,
             Self::Rose => Self::Cyan,
             Self::Cyan => Self::Silver,
-            Self::Silver => Self::FollowSong,
+            Self::Silver => Self::OddPinkCyan,
+            Self::OddPinkCyan => Self::OddEmeraldAmber,
+            Self::OddEmeraldAmber => Self::FollowSong,
             Self::FollowSong => Self::Gold,
         }
     }
@@ -229,6 +407,8 @@ impl EyeColor {
             Self::Rose => ((hex(0xFF8AC8), hex(0xF058AA)), (hex(0xFF8AC8), hex(0xF058AA))),
             Self::Cyan => ((hex(0x4CF2FF), hex(0x18C8E8)), (hex(0x4CF2FF), hex(0x18C8E8))),
             Self::Silver => ((hex(0xD8DFEC), hex(0x98A6C4)), (hex(0xD8DFEC), hex(0x98A6C4))),
+            Self::OddPinkCyan => ((hex(0xFF7EC6), hex(0xF04EA8)), (hex(0x4CF2FF), hex(0x18C8E8))),
+            Self::OddEmeraldAmber => ((hex(0x4DE8A8), hex(0x28C484)), (hex(0xFF9838), hex(0xFF6A14))),
             Self::FollowSong => {
                 let base = song_accent.unwrap_or(hex(0xFFD046));
                 let iris = theme::lerp_color(base, Color32::WHITE, 0.14);
@@ -271,7 +451,6 @@ enum Mouth {
     SingO,
     KaraokeO,
     KaraokeSmile,
-    Mute,
     Grumpy,
     Wail,
 }
@@ -396,14 +575,6 @@ fn mood_spec(m: Mood) -> MoodSpec {
             belly: [hex(0x7B8CFF), hex(0xFFFFFF), hex(0xFFA6D6)],
             glow: hex(0xFFA6D6),
         },
-        Mood::Mute => MoodSpec {
-            eyes: Eyes::Round,
-            mouth: Mouth::Mute,
-            blush: false,
-            rim: [hex(0x1E293B), hex(0x2D5BFF), hex(0x7B8CFF), hex(0x475569), hex(0x1E293B)],
-            belly: [hex(0x1E293B), hex(0x2D5BFF), hex(0x334155)],
-            glow: hex(0x2D5BFF),
-        },
         Mood::Shazam => MoodSpec {
             eyes: Eyes::Startled,
             mouth: Mouth::Wavy,
@@ -433,7 +604,6 @@ fn action_duration(a: CuteAction) -> f64 {
         CuteAction::Grumpy => 2.25,
         CuteAction::Pounce => 2.25,
         CuteAction::Starstruck => 1.95,
-        CuteAction::Startled => 1.55,
         CuteAction::LeftPaw => 1.15,
         CuteAction::RightPaw => 1.15,
         CuteAction::BothPaws => 1.45,
@@ -607,16 +777,6 @@ fn mood_speech_lines(m: Mood) -> &'static [&'static str] {
             "Rung cả bàn luôn rồi sen ơi!",
             "To quá trời, Mochi cụp tai lại đây > <",
         ],
-        Mood::Mute => &[
-            "Âm lượng nhỏ xíu luôn, vặn lên chút đi~",
-            "Suỵt... đang ở chế độ thì thầm nè",
-            "Nghe bé quá Mochi phải dỏng tai lên~",
-            "Đang giữ yên lặng xíu hả?",
-            "Khi nào xong việc mở lớn lại nha~",
-            "Nhỏ dưới 10% rồi, gần như im ắng luôn",
-            "Chế độ nghe lén siêu nhỏ đây sao~",
-            "Yên tĩnh quá, chỉ thấy sóng nhạc chạy thôi",
-        ],
         Mood::Shazam => &[
             "Để Mochi dò tìm bài này cho nha ✦",
             "Đang bắt sóng giai điệu, giữ yên xíu...",
@@ -698,13 +858,6 @@ fn action_speech_lines(a: CuteAction) -> &'static [&'static str] {
             "Thư viện ngày càng chất lượng luôn ✦",
             "Lưu liền tay, mai mốt mở nghe lại!",
             "Mắt sáng rực luôn, chọn quá chuẩn ♥",
-        ],
-        CuteAction::Startled => &[
-            "Á!! Giật cả mình luôn đó!!",
-            "Hú hồn, đang mơ mà bật nhạc bất ngờ!",
-            "Tim đập thình thịch luôn nè > <",
-            "Tỉnh ngủ trong vòng một nốt nhạc!!",
-            "Bật nhạc đột ngột quá trời luôn!",
         ],
         CuteAction::LeftPaw => &[
             "Khều nhẹ một cái coi nào~",
@@ -1739,7 +1892,6 @@ struct SmoothedRig {
     alpha_paw_l: f32,
     alpha_paw_r: f32,
     alpha_paw_wash: f32,
-    alpha_paw_mute: f32,
     alpha_sleep_bubble: f32,
     paw_l: (f32, f32, f32),
     paw_r: (f32, f32, f32),
@@ -1781,7 +1933,6 @@ impl Default for SmoothedRig {
             alpha_paw_l: 0.0,
             alpha_paw_r: 0.0,
             alpha_paw_wash: 0.0,
-            alpha_paw_mute: 0.0,
             alpha_sleep_bubble: 0.0,
             paw_l: (0.0, 0.0, 1.0),
             paw_r: (0.0, 0.0, 1.0),
@@ -1847,7 +1998,6 @@ impl SmoothedRig {
             self.alpha_paw_l = if target.paw_l.is_some() { 1.0 } else { 0.0 };
             self.alpha_paw_r = if target.paw_r.is_some() { 1.0 } else { 0.0 };
             self.alpha_paw_wash = if target.paw_wash.is_some() { 1.0 } else { 0.0 };
-            self.alpha_paw_mute = if target.paw_mute { 1.0 } else { 0.0 };
             self.alpha_sleep_bubble = if target.sleep_bubble.is_some() { 1.0 } else { 0.0 };
             if let Some(p) = target.paw_l { self.paw_l = p; }
             if let Some(p) = target.paw_r { self.paw_r = p; }
@@ -1928,7 +2078,6 @@ impl SmoothedRig {
         damp_alpha(&mut self.alpha_paw_l, if target.paw_l.is_some() { 1.0 } else { 0.0 }, k_alpha);
         damp_alpha(&mut self.alpha_paw_r, if target.paw_r.is_some() { 1.0 } else { 0.0 }, k_alpha);
         damp_alpha(&mut self.alpha_paw_wash, if target.paw_wash.is_some() { 1.0 } else { 0.0 }, k_alpha);
-        damp_alpha(&mut self.alpha_paw_mute, if target.paw_mute { 1.0 } else { 0.0 }, k_alpha);
         damp_alpha(&mut self.alpha_sleep_bubble, if target.sleep_bubble.is_some() { 1.0 } else { 0.0 }, k_alpha);
 
         if let Some((tx, ty, tsy)) = target.paw_l {
@@ -1989,6 +2138,7 @@ pub struct MascotState {
     pub auto_idle: bool,
     pub speech_mode: SpeechMode,
     pub eye_color: EyeColor,
+    pub fur_skin: FurSkin,
     pub show_bones: bool,
 
     // Timed mood boosts from user actions
@@ -2114,6 +2264,7 @@ impl Default for MascotState {
             auto_idle: true,
             speech_mode: SpeechMode::Smart,
             eye_color: EyeColor::Gold,
+            fur_skin: FurSkin::Black,
             show_bones: false,
             love_until: 0.0,
             dj_until: 0.0,
@@ -2215,8 +2366,13 @@ impl MascotState {
         Self { auto_idle, ..Self::default() }
     }
 
+    #[allow(dead_code)]
     pub fn new_with_eye(auto_idle: bool, eye_color: EyeColor) -> Self {
         Self { auto_idle, eye_color, ..Self::default() }
+    }
+
+    pub fn new_with_appearance(auto_idle: bool, eye_color: EyeColor, fur_skin: FurSkin) -> Self {
+        Self { auto_idle, eye_color, fur_skin, ..Self::default() }
     }
 
     fn next_rand(&mut self) -> f32 {
@@ -2286,7 +2442,6 @@ impl MascotState {
             Mood::Dj => "m-dj",
             Mood::Disco => "m-disco",
             Mood::MaxVol => "m-maxvol",
-            Mood::Mute => "m-mute",
             Mood::Shazam => "m-shazam",
             Mood::DeepSleep => "m-deepsleep",
         }
@@ -2302,7 +2457,6 @@ impl MascotState {
             CuteAction::Grumpy => "a-grumpy",
             CuteAction::Pounce => "a-pounce",
             CuteAction::Starstruck => "a-star",
-            CuteAction::Startled => "a-startled",
             CuteAction::LeftPaw => "a-lpaw",
             CuteAction::RightPaw => "a-rpaw",
             CuteAction::BothPaws => "a-bpaws",
@@ -3134,7 +3288,7 @@ impl MascotState {
             if !self.was_playing {
                 if matches!(self.mood, Mood::Sleep | Mood::DeepSleep) {
                     self.wake(now, false);
-                    self.trigger_action(CuteAction::Startled, now, true);
+                    self.trigger_action(CuteAction::EarTwitch, now, false);
                 } else if self.paused_since.is_some_and(|t| now - t > 18.0) && self.active_action.is_none() {
                     self.trigger_action(CuteAction::EarTwitch, now, false);
                 }
@@ -3172,7 +3326,7 @@ impl MascotState {
         let mood_changed = next_mood != self.mood;
         if mood_changed {
             self.mood = next_mood;
-            if matches!(next_mood, Mood::Offline | Mood::Shazam | Mood::MaxVol | Mood::Mute) {
+            if matches!(next_mood, Mood::Offline | Mood::Shazam | Mood::MaxVol) {
                 self.active_action = None;
             }
         }
@@ -3223,8 +3377,8 @@ impl MascotState {
                 self.speak_breakpoint(line, now, 3.8, false);
             }
 
-            // Breakpoint 2: High-priority system/alert mood changes (Search/Shazam, MaxVol, Mute, Offline).
-            if mood_changed && matches!(self.mood, Mood::Offline | Mood::Shazam | Mood::MaxVol | Mood::Mute) {
+            // Breakpoint 2: High-priority system/alert mood changes (Search/Shazam, MaxVol, Offline).
+            if mood_changed && matches!(self.mood, Mood::Offline | Mood::Shazam | Mood::MaxVol) {
                 let line = self.compose_contextual_line(self.mood, None);
                 let urgent_alert = matches!(self.mood, Mood::Offline | Mood::Shazam);
                 self.speak_breakpoint(line, now, 3.4, urgent_alert);
@@ -3351,7 +3505,7 @@ impl MascotState {
             && self.active_action.is_none()
             && !matches!(
                 self.mood,
-                Mood::Offline | Mood::Shazam | Mood::MaxVol | Mood::Mute | Mood::Loading | Mood::Sleep | Mood::DeepSleep
+                Mood::Offline | Mood::Shazam | Mood::MaxVol | Mood::Loading | Mood::Sleep | Mood::DeepSleep
             )
             && now >= self.next_music_action_at
         {
@@ -3517,7 +3671,7 @@ pub fn resolve_mood(
     sig: Signals,
     idle_secs: f64,
     sys_vol: f32,
-    sys_muted: bool,
+    _sys_muted: bool,
     song_vibe: SongVibe,
     vibe_score: f32,
     disco_affinity: bool,
@@ -3539,9 +3693,6 @@ pub fn resolve_mood(
         return Mood::Loading;
     }
     if sig.playing {
-        if sys_muted || sys_vol <= 0.10 {
-            return Mood::Mute;
-        }
         if sys_vol >= 0.70 {
             return Mood::MaxVol;
         }
@@ -4126,27 +4277,202 @@ fn sample_rim_grad(rim: &[Color32; 5], svg_x: f32, svg_y: f32) -> Color32 {
     rim[4]
 }
 
-/// Evaluate soft 3-point backlit inner belly bleed inside the pitch-black `#04050C` body.
-fn sample_belly_color(belly: &[Color32; 3], rim: &[Color32; 5], svg_x: f32, svg_y: f32) -> Color32 {
-    let mut r = 4.0f32;
-    let mut g = 5.0f32;
-    let mut b = 12.0f32;
-    let add_radial = |r: &mut f32, g: &mut f32, b: &mut f32, cx: f32, cy: f32, rad: f32, c_inner: Color32, c_mid: Color32, peak_a: f32| {
+/// Evaluate soft 3-point backlit inner belly bleed inside the pitch-black `#04050C` body,
+/// or rich breed-specific fur gradients (Tabby, Siamese colorpoints, Calico patches, Grey-White)
+/// evaluated smoothly per vertex across Mochi's LBS-skinned GPU mesh.
+fn sample_fur_body_color(skin: FurSkin, belly: &[Color32; 3], rim: &[Color32; 5], svg_x: f32, svg_y: f32) -> Color32 {
+    let blend_radial = |base: &mut [f32; 3], cx: f32, cy: f32, rad: f32, target: Color32, peak: f32, power: f32| {
         let d = ((svg_x - cx).hypot(svg_y - cy) / rad).clamp(0.0, 1.0);
         if d < 1.0 {
-            let col = if d < 0.48 { theme::lerp_color(c_inner, c_mid, d / 0.48) } else { c_mid };
-            let u = 1.0 - d;
-            let fall = u * u * peak_a;
-            *r += (col.r() as f32 - *r) * fall;
-            *g += (col.g() as f32 - *g) * fall;
-            *b += (col.b() as f32 - *b) * fall;
+            let fall = (1.0 - d).powf(power) * peak;
+            base[0] += (target.r() as f32 - base[0]) * fall;
+            base[1] += (target.g() as f32 - base[1]) * fall;
+            base[2] += (target.b() as f32 - base[2]) * fall;
         }
     };
-    // Exact bottom backlit positions in SVG coords (`y = 260` floor line)
-    add_radial(&mut r, &mut g, &mut b, 152.0, 260.0, 74.0, belly[0], rim[0], 0.58);
-    add_radial(&mut r, &mut g, &mut b, 212.0, 262.0, 62.0, belly[1], rim[3], 0.48);
-    add_radial(&mut r, &mut g, &mut b, 268.0, 258.0, 72.0, belly[2], rim[4], 0.54);
-    Color32::from_rgb(r.round().clamp(0.0, 255.0) as u8, g.round().clamp(0.0, 255.0) as u8, b.round().clamp(0.0, 255.0) as u8)
+    let add_belly_neon = |base: &mut [f32; 3], scale: f32| {
+        for &(cx, cy, rad, ci, cm, pa) in &[
+            (152.0f32, 260.0f32, 74.0f32, belly[0], rim[0], 0.58f32 * scale),
+            (212.0, 262.0, 62.0, belly[1], rim[3], 0.48 * scale),
+            (268.0, 258.0, 72.0, belly[2], rim[4], 0.54 * scale),
+        ] {
+            let d = ((svg_x - cx).hypot(svg_y - cy) / rad).clamp(0.0, 1.0);
+            if d < 1.0 {
+                let col = if d < 0.48 { theme::lerp_color(ci, cm, d / 0.48) } else { cm };
+                let fall = (1.0 - d) * (1.0 - d) * pa;
+                base[0] += (col.r() as f32 - base[0]) * fall;
+                base[1] += (col.g() as f32 - base[1]) * fall;
+                base[2] += (col.b() as f32 - base[2]) * fall;
+            }
+        }
+    };
+
+    let v_t = ((svg_y - 106.0) / 154.0).clamp(0.0, 1.0);
+    let rgb = match skin {
+        FurSkin::Black => {
+            let mut c = [4.0f32, 5.0, 12.0];
+            add_belly_neon(&mut c, 1.0);
+            c
+        }
+        FurSkin::Tuxedo => {
+            let mut c = [10.0f32, 12.0, 20.0];
+            add_belly_neon(&mut c, 0.55);
+            c
+        }
+        FurSkin::OrangeTabby => {
+            let top = hex(0xFFAE3E);
+            let bot = hex(0xDD7016);
+            let b = theme::lerp_color(top, bot, v_t * 0.88);
+            let mut c = [b.r() as f32, b.g() as f32, b.b() as f32];
+            // Soft warm highlight on crown + gentle backlit rim at base
+            blend_radial(&mut c, 204.0, 152.0, 76.0, hex(0xFFC76B), 0.32, 1.6);
+            add_belly_neon(&mut c, 0.14);
+            c
+        }
+        FurSkin::SilverTabby => {
+            let top = hex(0xB2BAC6);
+            let bot = hex(0x6E7686);
+            let b = theme::lerp_color(top, bot, v_t * 0.85);
+            let mut c = [b.r() as f32, b.g() as f32, b.b() as f32];
+            blend_radial(&mut c, 206.0, 156.0, 72.0, hex(0xCFD6E2), 0.28, 1.6);
+            add_belly_neon(&mut c, 0.14);
+            c
+        }
+        FurSkin::Siamese => {
+            let top = hex(0xF5E7CE);
+            let bot = hex(0xDFC7A2);
+            let b = theme::lerp_color(top, bot, v_t * 0.78);
+            let mut c = [b.r() as f32, b.g() as f32, b.b() as f32];
+            // Iconic Siamese dark chocolate-brown colorpoints: ears & elliptical face mask!
+            let choc = hex(0x4A3327);
+            blend_radial(&mut c, 142.0, 118.0, 48.0, choc, 0.96, 1.35);
+            blend_radial(&mut c, 253.0, 106.0, 50.0, choc, 0.96, 1.35);
+            // Elliptical face mask centered around eyes/muzzle (`207, 160`)
+            let md = (((svg_x - 207.0) / 70.0).hypot((svg_y - 161.0) / 38.0)).clamp(0.0, 1.0);
+            if md < 1.0 {
+                let mf = (1.0 - md).powf(1.25) * 0.92;
+                c[0] += (choc.r() as f32 - c[0]) * mf;
+                c[1] += (choc.g() as f32 - c[1]) * mf;
+                c[2] += (choc.b() as f32 - c[2]) * mf;
+            }
+            add_belly_neon(&mut c, 0.10);
+            c
+        }
+        FurSkin::Calico => {
+            let top = hex(0xFCF9F3);
+            let bot = hex(0xEAE1D5);
+            let b = theme::lerp_color(top, bot, v_t * 0.72);
+            let mut c = [b.r() as f32, b.g() as f32, b.b() as f32];
+            // Smooth ear-cap base tinting (crisp organic patches painted on top in `paint_fur_markings`)
+            blend_radial(&mut c, 144.0, 122.0, 46.0, hex(0xF08724), 0.96, 0.85);
+            blend_radial(&mut c, 254.0, 110.0, 48.0, hex(0x3E2A22), 0.96, 0.85);
+            blend_radial(&mut c, 128.0, 224.0, 38.0, hex(0xED8322), 0.92, 0.75);
+            blend_radial(&mut c, 286.0, 206.0, 42.0, hex(0x3D2920), 0.92, 0.75);
+            add_belly_neon(&mut c, 0.08);
+            c
+        }
+        FurSkin::GreyWhite => {
+            let top = hex(0x9FA7B5);
+            let bot = hex(0x7C8494);
+            let b = theme::lerp_color(top, bot, v_t * 0.72);
+            let mut c = [b.r() as f32, b.g() as f32, b.b() as f32];
+            add_belly_neon(&mut c, 0.12);
+            c
+        }
+    };
+    Color32::from_rgb(
+        rgb[0].round().clamp(0.0, 255.0) as u8,
+        rgb[1].round().clamp(0.0, 255.0) as u8,
+        rgb[2].round().clamp(0.0, 255.0) as u8,
+    )
+}
+
+/// Paint breed-specific skinned fur markings strictly inside Mochi's body contour (before inner ears & outer rim).
+fn paint_fur_markings(
+    painter: &egui::Painter,
+    skin: FurSkin,
+    to_body: &impl Fn(f32, f32) -> Pos2,
+    to_head: &impl Fn(f32, f32) -> Pos2,
+    sc: f32,
+) {
+    let paint_curved_stripe = |pts_svg: &[[f32; 2]], col: Color32, width: f32, use_head: bool| {
+        let scr: Vec<Pos2> = pts_svg
+            .iter()
+            .map(|&[x, y]| if use_head { to_head(x, y) } else { to_body(x, y) })
+            .collect();
+        painter.add(egui::Shape::line(scr, Stroke::new((width * sc).max(1.2), col)));
+    };
+
+    let paint_bib = |cx: f32, top_y: f32, half_w: f32, col: Color32| {
+        let mut pts = Vec::with_capacity(18);
+        for i in 0..=14 {
+            let u = i as f32 / 14.0;
+            let ang = PI + PI * u;
+            let x = cx + ang.cos() * half_w;
+            let y = 257.0 + ang.sin() * (257.0 - top_y);
+            pts.push(to_body(x, y));
+        }
+        painter.add(egui::Shape::convex_polygon(pts, col, Stroke::NONE));
+    };
+
+    match skin {
+        FurSkin::Black => {}
+        FurSkin::Tuxedo => {
+            // Plump snowy-white tuxedo chest V-bib + two little white front mittens resting on the floor line!
+            paint_bib(210.0, 198.0, 40.0, hex(0xF5F7FC));
+            paint_ellipse_filled(painter, to_body(166.0, 253.0), 13.5 * sc, 6.2 * sc, hex(0xF5F7FC));
+            paint_ellipse_filled(painter, to_body(252.0, 253.0), 13.5 * sc, 6.2 * sc, hex(0xF5F7FC));
+        }
+        FurSkin::OrangeTabby | FurSkin::SilverTabby => {
+            let (stripe_col, bib_col, paw_col) = if skin == FurSkin::OrangeTabby {
+                (hex(0xB5470E), hex(0xFFF3E2), hex(0xFFF6EA))
+            } else {
+                (hex(0x363C4A), hex(0xF2F5FA), hex(0xF4F6FA))
+            };
+            // Soft lighter chest bib & cute front paws
+            paint_bib(210.0, 206.0, 38.0, theme::with_alpha(bib_col, 0.88));
+            paint_ellipse_filled(painter, to_body(164.0, 253.0), 12.5 * sc, 5.8 * sc, paw_col);
+            paint_ellipse_filled(painter, to_body(254.0, 253.0), 12.5 * sc, 5.8 * sc, paw_col);
+
+            // Classic tabby forehead `M` (3 crisp vertical strokes between ears)
+            paint_curved_stripe(&[[191.0, 122.0], [193.0, 130.0], [195.0, 138.0]], stripe_col, 4.4, true);
+            paint_curved_stripe(&[[205.0, 119.0], [205.5, 129.0], [206.0, 141.0]], stripe_col, 4.8, true);
+            paint_curved_stripe(&[[219.0, 121.0], [217.5, 129.0], [216.0, 137.0]], stripe_col, 4.4, true);
+
+            // 3 curved tiger flank stripes on left & right sides (strictly inside body_svg!)
+            for (y0, x_out, x_in) in [(194.0f32, 118.0f32, 146.0f32), (213.0, 115.0, 149.0), (232.0, 120.0, 148.0)] {
+                let mut pts = vec![[x_out, y0]];
+                quad([x_out, y0], [(x_out + x_in) * 0.5, y0 - 3.5], [x_in, y0 + 2.5], 6, &mut pts);
+                paint_curved_stripe(&pts, stripe_col, 5.2, false);
+            }
+            for (y0, x_out, x_in) in [(186.0f32, 297.0f32, 269.0f32), (206.0, 304.0, 270.0), (226.0, 303.0, 272.0)] {
+                let mut pts = vec![[x_out, y0]];
+                quad([x_out, y0], [(x_out + x_in) * 0.5, y0 - 3.5], [x_in, y0 + 2.5], 6, &mut pts);
+                paint_curved_stripe(&pts, stripe_col, 5.2, false);
+            }
+        }
+        FurSkin::Siamese => {
+            // Soft chocolate-brown Siamese paws resting on the floor line
+            let choc = hex(0x463024);
+            paint_ellipse_filled(painter, to_body(166.0, 253.0), 13.0 * sc, 6.0 * sc, choc);
+            paint_ellipse_filled(painter, to_body(252.0, 253.0), 13.0 * sc, 6.0 * sc, choc);
+        }
+        FurSkin::Calico => {
+            // Soft organic asymmetric calico flank spots strictly inside the body silhouette
+            paint_ellipse_filled(painter, to_body(142.0, 224.0), 18.0 * sc, 15.0 * sc, hex(0xEE8422));
+            paint_ellipse_filled(painter, to_body(276.0, 208.0), 19.0 * sc, 16.0 * sc, hex(0x3D2920));
+            paint_ellipse_filled(painter, to_body(258.0, 238.0), 13.0 * sc, 10.5 * sc, hex(0xF08926));
+            paint_ellipse_filled(painter, to_body(154.0, 244.0), 10.0 * sc, 8.0 * sc, hex(0x3F2A22));
+        }
+        FurSkin::GreyWhite => {
+            // Plush British Shorthair snowy-white cheeks/muzzle + wide rounded chest bib + white paws!
+            paint_bib(210.0, 184.0, 56.0, hex(0xF6F8FC));
+            paint_ellipse_filled(painter, to_head(184.0, 180.0), 22.0 * sc, 15.5 * sc, hex(0xF6F8FC));
+            paint_ellipse_filled(painter, to_head(234.0, 174.0), 22.0 * sc, 15.5 * sc, hex(0xF6F8FC));
+            paint_ellipse_filled(painter, to_body(164.0, 253.0), 13.5 * sc, 6.2 * sc, hex(0xF6F8FC));
+            paint_ellipse_filled(painter, to_body(254.0, 253.0), 13.5 * sc, 6.2 * sc, hex(0xF6F8FC));
+        }
+    }
 }
 
 // ================================================================== Single-Motion Rig Pose
@@ -4174,7 +4500,6 @@ struct RigPose {
     paw_l: Option<(f32, f32, f32)>, // (dx, dy, scale_y)
     paw_r: Option<(f32, f32, f32)>,
     paw_wash: Option<(f32, f32)>,
-    paw_mute: bool,
     headphones: bool,
     sonic_phase: Option<f32>,
     vinyl_deck: bool,
@@ -4237,7 +4562,6 @@ fn compute_pose(st: &MascotState, now: f64) -> RigPose {
         paw_l: None,
         paw_r: None,
         paw_wash: None,
-        paw_mute: false,
         headphones: false,
         sonic_phase: None,
         vinyl_deck: false,
@@ -4477,30 +4801,6 @@ fn compute_pose(st: &MascotState, now: f64) -> RigPose {
                 pose.tail_base_deg = -14.0 * env_io;
                 pose.tail_wave_amp = 22.0 * env_io + 6.0;
                 pose.tail_wave_phase = (elapsed / 0.26) * TAU;
-            }
-            CuteAction::Startled => {
-                pose.eyes = Eyes::Startled;
-                pose.mouth = Mouth::SingO;
-                pose.blush = false;
-                if p < 0.45 {
-                    let k = (p / 0.45 * PI).sin();
-                    pose.scale_x = 1.0 - 0.16 * k;
-                    pose.scale_y = 1.0 + 0.26 * k;
-                    pose.dy = -24.0 * k;
-                    pose.ear_l_deg = 16.0 * k;
-                    pose.ear_r_deg = -16.0 * k;
-                    pose.tail_base_deg = -28.0 * k;
-                    pose.tail_wave_amp = 26.0 * k;
-                    pose.tail_wave_phase = elapsed * 18.0;
-                } else {
-                    let k = ((p - 0.45) / 0.55 * PI).sin();
-                    pose.scale_x = 1.0 + 0.10 * k;
-                    pose.scale_y = 1.0 - 0.10 * k;
-                    pose.dy = 4.5 * k;
-                    pose.ear_l_deg = -12.0 * k;
-                    pose.ear_r_deg = 12.0 * k;
-                }
-                pose.fx_startled = Some(p);
             }
             CuteAction::LeftPaw => {
                 pose.eyes = Eyes::Round;
@@ -5344,20 +5644,6 @@ fn compute_pose(st: &MascotState, now: f64) -> RigPose {
                 pose.tail_wave_phase = p;
                 pose.tail_curl_deg = 10.0;
             }
-            Mood::Mute => {
-                let s = (t / 5.2 * TAU).sin() * 0.5 + 0.5;
-                pose.scale_x = 1.0 + 0.02 * s;
-                pose.scale_y = 1.0 - 0.02 * s;
-                pose.dy = 1.0 * s;
-                // Perked up listening ears!
-                pose.ear_l_deg = 9.0;
-                pose.ear_r_deg = -9.0;
-                pose.paw_mute = true;
-                pose.tail_base_deg = 16.0;
-                pose.tail_wave_amp = 4.5;
-                pose.tail_curl_deg = 12.0;
-                pose.tail_dy = 2.0;
-            }
             Mood::Shazam => {
                 // Replaced old `?` searching animation with the new Confused ("bối rối") state!
                 let jitter = (t * 9.5).sin();
@@ -5430,7 +5716,7 @@ pub fn paint_on_toolbar(
     paint_with_scale(st, ui, anchor_bottom_center, screen, sig, now, 0.285, true);
 }
 
-/// Paint Mochi scaled proportionally by `scale_mult` (e.g. `0.5` on Mini View — scaling Mochi,
+/// Paint Mochi scaled proportionally by `scale_mult` (e.g. `0.65` on Mini View — scaling Mochi,
 /// whiskers, sleep `z z z`, particles, and comic speech bubble uniformly).
 pub fn paint_on_toolbar_scaled(
     st: &mut MascotState,
@@ -5445,6 +5731,258 @@ pub fn paint_on_toolbar_scaled(
     paint_with_scale(st, ui, anchor_bottom_center, screen, sig, now, sc, true);
 }
 
+/// Paint Mochi on its own dedicated topmost `Order::Middle` layer (strictly sized to `hit_rect`
+/// for pointer events, unclipped to `screen` for visuals) directly from `ctx`, so hover, click,
+/// and right-click work reliably across Home, Explore, Library, Playlist, Artist, Search,
+/// Settings, Queue drawer, Now Playing (Cover/Lyrics/Video/Up Next), and Mini View.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_on_ctx_scaled(
+    st: &mut MascotState,
+    ctx: &egui::Context,
+    anchor_bottom_center: Pos2,
+    screen: Rect,
+    sig: Signals,
+    now: f64,
+    scale_mult: f32,
+    opacity: f32,
+) {
+    let sc = 0.285 * scale_mult.clamp(0.35, 2.0);
+    paint_interactive_layer(st, ctx, anchor_bottom_center, screen, sig, now, sc, opacity);
+}
+
+/// Compute non-overlapping side placement for Mochi's right-click Appearance Picker popup.
+/// Returns `(anchor_pos, child_align, compact_mode)` such that the popup sits cleanly to the
+/// LEFT or RIGHT of `hit_rect` without obscuring Mochi (even inside the `414×158` Mini View Pill).
+fn appearance_picker_placement(hit_rect: Rect, screen: Rect) -> (Pos2, egui::Align2, bool) {
+    let left_avail = (hit_rect.left() - screen.left()).max(0.0);
+    let right_avail = (screen.right() - hit_rect.right()).max(0.0);
+    let place_left = left_avail >= right_avail;
+    let best_side_avail = left_avail.max(right_avail);
+    let short_win = screen.height() < 220.0;
+    let compact = short_win || best_side_avail < 264.0;
+    let side_gap = if compact { 8.0 } else { 14.0 };
+    let anchor_x = if place_left {
+        (hit_rect.left() - side_gap).max(screen.left() + 4.0)
+    } else {
+        (hit_rect.right() + side_gap).min(screen.right() - 4.0)
+    };
+    let (anchor_y, child_align) = if short_win {
+        (
+            screen.center().y,
+            if place_left { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER },
+        )
+    } else {
+        (
+            (hit_rect.bottom() + 4.0).min(screen.bottom() - 8.0),
+            if place_left { egui::Align2::RIGHT_BOTTOM } else { egui::Align2::LEFT_BOTTOM },
+        )
+    };
+    (pos2(anchor_x, anchor_y), child_align, compact)
+}
+
+fn paint_appearance_picker_popup(
+    ui: &mut Ui,
+    st: &mut MascotState,
+    song_accent: Option<Color32>,
+    compact: bool,
+) {
+    let content_w = if compact { 152.0 } else { 214.0 };
+    let margin = if compact {
+        egui::Margin::symmetric(3, 2)
+    } else {
+        egui::Margin::symmetric(8, 6)
+    };
+    let head_font = if compact { theme::semibold(11.0) } else { theme::semibold(12.5) };
+    let meta_font = if compact { theme::regular(10.0) } else { theme::regular(11.0) };
+    let fur_sz = if compact { 18.5 } else { 23.0 };
+    let fur_gap = if compact { 3.5 } else { 6.0 };
+    let eye_sz = fur_sz;
+    let eye_gap_x = fur_gap;
+    let eye_gap_y = if compact { 4.0 } else { 7.0 };
+    let pill_w = if compact { 7.0 * fur_sz + 6.0 * fur_gap } else { 7.0 * 23.0 + 6.0 * 6.0 };
+    let pill_h = if compact { 21.0 } else { 26.0 };
+    let pill_font = if compact { theme::semibold(10.5) } else { theme::semibold(11.5) };
+
+    ui.set_min_width(content_w);
+    ui.set_max_width(content_w);
+    egui::Frame::NONE
+        .inner_margin(margin)
+        .show(ui, |ui| {
+            // Section 1: 7 Cat-Coat Fur Skins
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(if compact { "Màu lông" } else { "Màu lông Mochi" }).font(head_font.clone()).color(theme::text()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(st.fur_skin.label())
+                            .font(meta_font.clone())
+                            .color(theme::text_meta()),
+                    );
+                });
+            });
+            ui.add_space(if compact { 3.0 } else { 6.0 });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = fur_gap;
+                for &skin in &FurSkin::ALL {
+                    let selected = st.fur_skin == skin;
+                    let (rect, sresp) = ui.allocate_exact_size(vec2(fur_sz, fur_sz), Sense::click());
+                    let sresp = sresp
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(skin.label());
+                    let c = rect.center();
+                    let r = fur_sz * 0.40;
+                    let p = ui.painter();
+                    if selected {
+                        p.circle_stroke(c, r + if compact { 2.0 } else { 2.6 }, Stroke::new(1.7, Color32::WHITE));
+                    } else if sresp.hovered() {
+                        p.circle_stroke(c, r + if compact { 1.7 } else { 2.2 }, Stroke::new(1.2, theme::glass(0.45)));
+                    }
+                    paint_fur_swatch(p, c, r, skin);
+                    if sresp.clicked() {
+                        st.fur_skin = skin;
+                    }
+                }
+            });
+            ui.add_space(if compact { 4.0 } else { 8.0 });
+            let (div_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().rect_filled(div_r, 0.0, theme::glass(0.12));
+            ui.add_space(if compact { 4.0 } else { 7.0 });
+
+            // Section 2: 14 Static Eye Colors (2×7 aligned with 7 Fur Skins) + FollowSong
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(if compact { "Màu mắt" } else { "Màu mắt Mochi" }).font(head_font).color(theme::text()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(st.eye_color.label())
+                            .font(meta_font)
+                            .color(theme::text_meta()),
+                    );
+                });
+            });
+            ui.add_space(if compact { 3.0 } else { 7.0 });
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = eye_gap_y;
+                for row in EyeColor::STATIC_SWATCHES.chunks(7) {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = eye_gap_x;
+                        for &ec in row {
+                            let selected = st.eye_color == ec;
+                            let ((l_col, _), (r_col, _)) = ec.colors();
+                            let is_black = ec == EyeColor::Black;
+                            let (rect, sresp) = ui.allocate_exact_size(vec2(eye_sz, eye_sz), Sense::click());
+                            let sresp = sresp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text(ec.label());
+                            let c = rect.center();
+                            let r = eye_sz * 0.42;
+                            let p = ui.painter();
+                            if selected {
+                                p.circle_stroke(c, r + if compact { 2.2 } else { 3.0 }, Stroke::new(1.7, Color32::WHITE));
+                            } else if sresp.hovered() {
+                                p.circle_stroke(c, r + if compact { 1.8 } else { 2.5 }, Stroke::new(1.2, theme::glass(0.45)));
+                            }
+                            if l_col == r_col {
+                                p.circle_filled(c, r, l_col);
+                            } else {
+                                p.circle_filled(c, r, r_col);
+                                let mut left_half = Vec::with_capacity(14);
+                                for i in 0..=12 {
+                                    let ang = std::f32::consts::FRAC_PI_2 + PI * (i as f32 / 12.0);
+                                    left_half.push(pos2(c.x + ang.cos() * r, c.y + ang.sin() * r));
+                                }
+                                p.add(egui::Shape::convex_polygon(left_half, l_col, Stroke::NONE));
+                            }
+                            if is_black {
+                                p.circle_stroke(c, r, Stroke::new(1.3, Color32::from_rgba_unmultiplied(240, 244, 255, 220)));
+                            }
+                            p.circle_filled(c, r * 0.46, Color32::from_rgb(8, 10, 20));
+                            p.circle_filled(c + vec2(-r * 0.18, -r * 0.18), r * 0.18, Color32::WHITE);
+                            if sresp.clicked() {
+                                st.eye_color = ec;
+                            }
+                        }
+                    });
+                }
+                // Option 13: Follow dominant color of the playing song!
+                let follow_sel = st.eye_color == EyeColor::FollowSong;
+                let live_accent = song_accent.unwrap_or(hex(0xFFD046));
+                let (prect, presp) = ui.allocate_exact_size(vec2(pill_w, pill_h), Sense::click());
+                let presp = presp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Tự động đổi màu mắt theo màu chủ đạo của bài hát đang phát");
+                let pp = ui.painter();
+                let bg = if follow_sel {
+                    theme::glass(0.20)
+                } else if presp.hovered() {
+                    theme::glass(0.12)
+                } else {
+                    theme::glass(0.06)
+                };
+                let stroke = if follow_sel {
+                    Stroke::new(1.5, Color32::WHITE)
+                } else {
+                    Stroke::new(1.0, theme::glass(0.18))
+                };
+                let cr = pill_h * 0.5;
+                pp.rect_filled(prect, cr, bg);
+                pp.rect_stroke(prect, cr, stroke, StrokeKind::Inside);
+                let label_g = pp.layout_no_wrap(
+                    "Theo màu bài hát".to_string(),
+                    pill_font,
+                    theme::text(),
+                );
+                let dot_d = if compact { 10.4 } else { 12.4 };
+                let gap = if compact { 5.5 } else { 7.0 };
+                let sx = prect.center().x - (dot_d + gap + label_g.size().x) * 0.5;
+                let dot_c = pos2(sx + dot_d * 0.5, prect.center().y);
+                let dot_r = dot_d * 0.5;
+                pp.circle_filled(dot_c, dot_r, live_accent);
+                pp.circle_filled(dot_c, dot_r * 0.45, Color32::from_rgb(8, 10, 20));
+                pp.circle_filled(dot_c + vec2(-dot_r * 0.2, -dot_r * 0.2), (dot_r * 0.18).max(0.9), Color32::WHITE);
+                pp.galley(
+                    pos2(sx + dot_d + gap, prect.center().y - label_g.size().y * 0.5),
+                    label_g,
+                    theme::text(),
+                );
+                if presp.clicked() {
+                    st.eye_color = EyeColor::FollowSong;
+                }
+            });
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_interactive_layer(
+    st: &mut MascotState,
+    ctx: &egui::Context,
+    anchor_bottom_center: Pos2,
+    screen: Rect,
+    sig: Signals,
+    now: f64,
+    svg_scale: f32,
+    opacity: f32,
+) {
+    let body_w = 200.0 * svg_scale;
+    let body_h = 168.0 * svg_scale;
+    let hit_rect = Rect::from_min_max(
+        pos2(anchor_bottom_center.x - body_w * 0.54, anchor_bottom_center.y - body_h),
+        pos2(anchor_bottom_center.x + body_w * 0.54, anchor_bottom_center.y - 0.5),
+    );
+    let area_id = egui::Id::unique("mochi-neon-mascot-layer");
+    let layer = egui::LayerId::new(egui::Order::Middle, area_id);
+    ctx.move_to_top(layer);
+    egui::Area::new(area_id)
+        .order(egui::Order::Middle)
+        .fixed_pos(hit_rect.min)
+        .constrain(false)
+        .show(ctx, |area_ui| {
+            area_ui.spacing_mut().item_spacing = Vec2::ZERO;
+            if opacity < 0.999 {
+                area_ui.multiply_opacity(opacity.clamp(0.0, 1.0));
+            }
+            paint_with_scale_inner(st, area_ui, anchor_bottom_center, screen, sig, now, svg_scale, true, true);
+        });
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_with_scale(
     st: &mut MascotState,
@@ -5455,6 +5993,25 @@ fn paint_with_scale(
     now: f64,
     svg_scale: f32,
     interactive: bool,
+) {
+    if interactive {
+        paint_interactive_layer(st, ui.ctx(), anchor_bottom_center, screen, sig, now, svg_scale, ui.opacity());
+    } else {
+        paint_with_scale_inner(st, ui, anchor_bottom_center, screen, sig, now, svg_scale, false, false);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_with_scale_inner(
+    st: &mut MascotState,
+    ui: &mut Ui,
+    anchor_bottom_center: Pos2,
+    screen: Rect,
+    sig: Signals,
+    now: f64,
+    svg_scale: f32,
+    interactive: bool,
+    own_area: bool,
 ) {
     if interactive {
         st.tick(sig, now);
@@ -5509,9 +6066,12 @@ fn paint_with_scale(
 
     // Interactive body click combo (1 = Pet, 2 = SparkleEyes, 3 = HeartEyes, 4+ = PuffUp).
     let hovered = if interactive {
-        let resp = ui
-            .interact(hit_rect, ui.scope_id().with("mochi-neon-mascot"), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let resp = if own_area {
+            ui.allocate_exact_size(hit_rect.size(), Sense::click()).1
+        } else {
+            ui.interact(hit_rect, ui.scope_id().with("mochi-neon-mascot"), Sense::click())
+        }
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
         let h = resp.hovered();
         if h && !st.was_hovered {
             if matches!(st.mood, Mood::Sleep | Mood::DeepSleep) {
@@ -5525,110 +6085,34 @@ fn paint_with_scale(
         if resp.clicked() {
             st.on_click(now);
         }
-        // Compact right-click Eye Color Picker (12 presets directly on Mochi, live preview on click).
-        super::widgets::right_click_menu(&resp)
+        // Side-anchored right-click Appearance Picker: placed cleanly beside Mochi (LEFT or RIGHT)
+        // so it NEVER covers Mochi while live-previewing Fur Skins & Eye Colors!
+        let (anchor_pos, child_align, compact) = appearance_picker_placement(hit_rect, screen);
+        let open_cmd = if resp.secondary_clicked() {
+            Some(egui::SetOpenCommand::Toggle)
+        } else if resp.clicked() {
+            Some(egui::SetOpenCommand::Bool(false))
+        } else {
+            None
+        };
+        super::widgets::menu_popup(&resp)
+            .open_memory(open_cmd)
+            .anchor(egui::PopupAnchor::Position(anchor_pos))
+            .align(egui::RectAlign {
+                parent: egui::Align2::CENTER_CENTER,
+                child: child_align,
+            })
+            .align_alternatives(&[])
+            .gap(0.0)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
-                ui.set_min_width(194.0);
-                ui.set_max_width(194.0);
-                egui::Frame::NONE
-                    .inner_margin(egui::Margin::symmetric(8, 6))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Màu mắt Mochi").font(theme::semibold(12.5)).color(theme::text()));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.label(
-                                    egui::RichText::new(st.eye_color.label())
-                                        .font(theme::regular(11.0))
-                                        .color(theme::text_meta()),
-                                );
-                            });
-                        });
-                        ui.add_space(7.0);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 7.0;
-                            for row in EyeColor::STATIC_SWATCHES.chunks(6) {
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 7.0;
-                                    for &ec in row {
-                                        let selected = st.eye_color == ec;
-                                        let ((l_col, _), (r_col, _)) = ec.colors();
-                                        let is_black = ec == EyeColor::Black;
-                                        let sz = 23.0;
-                                        let (rect, sresp) = ui.allocate_exact_size(vec2(sz, sz), Sense::click());
-                                        let sresp = sresp
-                                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                            .on_hover_text(ec.label());
-                                        let c = rect.center();
-                                        let r = sz * 0.42;
-                                        let p = ui.painter();
-                                        if selected {
-                                            p.circle_stroke(c, r + 3.0, Stroke::new(1.8, Color32::WHITE));
-                                        } else if sresp.hovered() {
-                                            p.circle_stroke(c, r + 2.5, Stroke::new(1.2, theme::glass(0.45)));
-                                        }
-                                        if l_col == r_col {
-                                            p.circle_filled(c, r, l_col);
-                                        } else {
-                                            p.circle_filled(c, r, r_col);
-                                            let mut left_half = Vec::with_capacity(14);
-                                            for i in 0..=12 {
-                                                let ang = std::f32::consts::FRAC_PI_2 + PI * (i as f32 / 12.0);
-                                                left_half.push(pos2(c.x + ang.cos() * r, c.y + ang.sin() * r));
-                                            }
-                                            p.add(egui::Shape::convex_polygon(left_half, l_col, Stroke::NONE));
-                                        }
-                                        if is_black {
-                                            p.circle_stroke(c, r, Stroke::new(1.4, Color32::from_rgba_unmultiplied(240, 244, 255, 220)));
-                                        }
-                                        p.circle_filled(c, r * 0.46, Color32::from_rgb(8, 10, 20));
-                                        p.circle_filled(c + vec2(-r * 0.18, -r * 0.18), r * 0.18, Color32::WHITE);
-                                        if sresp.clicked() {
-                                            st.eye_color = ec;
-                                        }
-                                    }
-                                });
-                            }
-                            // Option 13: Follow dominant color of the playing song!
-                            let follow_sel = st.eye_color == EyeColor::FollowSong;
-                            let live_accent = sig.song_accent.unwrap_or(hex(0xFFD046));
-                            let pill_w = 6.0 * 23.0 + 5.0 * 7.0;
-                            let (prect, presp) = ui.allocate_exact_size(vec2(pill_w, 26.0), Sense::click());
-                            let presp = presp
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("Tự động đổi màu mắt theo màu chủ đạo của bài hát đang phát");
-                            let pp = ui.painter();
-                            let bg = if follow_sel {
-                                theme::glass(0.20)
-                            } else if presp.hovered() {
-                                theme::glass(0.12)
-                            } else {
-                                theme::glass(0.06)
-                            };
-                            let stroke = if follow_sel {
-                                Stroke::new(1.5, Color32::WHITE)
-                            } else {
-                                Stroke::new(1.0, theme::glass(0.18))
-                            };
-                            pp.rect_filled(prect, 13.0, bg);
-                            pp.rect_stroke(prect, 13.0, stroke, StrokeKind::Inside);
-                            let dot_c = pos2(prect.left() + 14.0, prect.center().y);
-                            pp.circle_filled(dot_c, 6.2, live_accent);
-                            pp.circle_filled(dot_c, 2.8, Color32::from_rgb(8, 10, 20));
-                            pp.circle_filled(dot_c + vec2(-1.2, -1.2), 1.1, Color32::WHITE);
-                            pp.text(
-                                pos2(prect.left() + 26.0, prect.center().y),
-                                egui::Align2::LEFT_CENTER,
-                                "Theo màu bài hát",
-                                theme::semibold(11.5),
-                                theme::text(),
-                            );
-                            if presp.clicked() {
-                                st.eye_color = EyeColor::FollowSong;
-                            }
-                        });
-                    });
+                paint_appearance_picker_popup(ui, st, sig.song_accent, compact);
             });
+        // Expand clip rect to `screen` AFTER allocating `hit_rect` so Mochi's ears, whiskers,
+        // tail, props, particles, and speech bubble draw unclipped without growing Area hit bounds.
+        if own_area {
+            ui.set_clip_rect(screen);
+        }
         h
     } else {
         false
@@ -5640,7 +6124,7 @@ fn paint_with_scale(
         pose.eyes,
         Eyes::Round | Eyes::KaraokeOpen | Eyes::Sad | Eyes::Glance
     );
-    let calm_mood = matches!(st.mood, Mood::Idle | Mood::Chill | Mood::Sad | Mood::Loading | Mood::Mute);
+    let calm_mood = matches!(st.mood, Mood::Idle | Mood::Chill | Mood::Sad | Mood::Loading);
     let mut blink_phys = st.blink;
     blink_phys.step(now, dt, can_blink, calm_mood, hovered, st.look_x, st.look_y, &mut || st.next_rand());
     st.blink = blink_phys;
@@ -5746,11 +6230,20 @@ fn paint_with_scale(
         paint_play_drums_back(painter, &to_screen_raw, svg_scale, p_dr, st.beat_phase as f32, now as f32);
     }
 
-    // Layer A: Separated plush tail behind Mochi's right hip (soft halo -> plush dark fill -> crisp neon outline).
+    let fur = st.fur_skin;
+    ACTIVE_FUR.with(|c| c.set(fur));
+    let is_light_fur = !matches!(fur, FurSkin::Black | FurSkin::Tuxedo);
+
+    // Layer A: Separated plush tail behind Mochi's right hip (soft halo -> breed-colored fur fill -> crisp outline).
     paint_gradient_open_stroke_oriented(painter, &tail_geom.perimeter_svg, &tail_perim_scr, &rig.rim, 1.0, 9.5 * svg_scale, 0.24);
-    paint_tail_capsule_mesh(painter, &tail_geom, &to_screen_raw);
-    paint_gradient_open_stroke_oriented(painter, &tail_geom.perimeter_svg, &tail_perim_scr, &rig.rim, 1.0, 3.4 * svg_scale, 0.94);
-    painter.add(egui::Shape::line(tail_perim_scr, Stroke::new((1.2 * svg_scale).max(0.7), theme::with_alpha(hex(0xF4ECFF), 0.72))));
+    paint_tail_capsule_mesh(painter, &tail_geom, &to_screen_raw, fur);
+    if is_light_fur {
+        painter.add(egui::Shape::line(tail_perim_scr.clone(), Stroke::new((3.4 * svg_scale).max(1.3), theme::with_alpha(hex(0x231B24), 0.90))));
+        paint_gradient_open_stroke_oriented(painter, &tail_geom.perimeter_svg, &tail_perim_scr, &rig.rim, 1.0, 1.6 * svg_scale, 0.45);
+    } else {
+        paint_gradient_open_stroke_oriented(painter, &tail_geom.perimeter_svg, &tail_perim_scr, &rig.rim, 1.0, 3.4 * svg_scale, 0.94);
+        painter.add(egui::Shape::line(tail_perim_scr, Stroke::new((1.2 * svg_scale).max(0.7), theme::with_alpha(hex(0xF4ECFF), 0.72))));
+    }
 
     // Layer A2: BOTH left & right delicate pure-white tapered whiskers emerge cleanly from BEHIND Mochi's body!
     let (wx, wy) = (st.look_x * 3.4, st.look_y * 2.4);
@@ -5772,47 +6265,59 @@ fn paint_with_scale(
         paint_tapered_whisker(painter, &scr, ui_scale);
     }
 
-    // Layer B: Mochi's full unbroken LBS-skinned body in front (halo -> velvet belly mesh -> inner ears -> COMPLETE rim).
+    // Layer B: Mochi's full unbroken LBS-skinned body in front (halo -> 4-ring fur mesh -> fur markings -> inner ears -> COMPLETE rim).
     paint_gradient_closed_stroke_oriented(painter, &body_svg, &body_scr, &rig.rim, 1.0, 10.5 * svg_scale, 0.24);
 
-    // Pitch-black velvety body + smooth 3-point inner belly ambient bleed (LBS-skinned GPU mesh).
+    // Smooth 4-ring LBS-skinned GPU mesh supporting pitch-black neon belly bleed & all 7 cat-coat fur skins!
     {
         let mut mesh = egui::Mesh::default();
         let center_scr = to_body(210.0, 195.0);
-        let center_col = sample_belly_color(&rig.belly, &rig.rim, 210.0, 195.0);
+        let center_col = sample_fur_body_color(fur, &rig.belly, &rig.rim, 210.0, 195.0);
         mesh.vertices.push(egui::epaint::Vertex { pos: center_scr, uv: Pos2::ZERO, color: center_col });
         let n = body_svg.len();
-        for &[x, y] in &body_svg {
-            let mx = 210.0 + (x - 210.0) * 0.62;
-            let my = 195.0 + (y - 195.0) * 0.62;
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: to_body(mx, my),
-                uv: Pos2::ZERO,
-                color: sample_belly_color(&rig.belly, &rig.rim, mx, my),
-            });
+        for ring_s in [0.38f32, 0.70] {
+            for &[x, y] in &body_svg {
+                let mx = 210.0 + (x - 210.0) * ring_s;
+                let my = 195.0 + (y - 195.0) * ring_s;
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: to_body(mx, my),
+                    uv: Pos2::ZERO,
+                    color: sample_fur_body_color(fur, &rig.belly, &rig.rim, mx, my),
+                });
+            }
         }
         for (&[x, y], &pos) in body_svg.iter().zip(body_scr.iter()) {
             mesh.vertices.push(egui::epaint::Vertex {
                 pos,
                 uv: Pos2::ZERO,
-                color: sample_belly_color(&rig.belly, &rig.rim, x, y),
+                color: sample_fur_body_color(fur, &rig.belly, &rig.rim, x, y),
             });
         }
         let n_u32 = n as u32;
         for i in 0..n_u32 {
             let next = (i + 1) % n_u32;
-            let m0 = 1 + i;
-            let m1 = 1 + next;
-            let o0 = 1 + n_u32 + i;
-            let o1 = 1 + n_u32 + next;
-            mesh.indices.extend_from_slice(&[0, m0, m1]);
-            mesh.indices.extend_from_slice(&[m0, o0, o1, m0, o1, m1]);
+            let r1_0 = 1 + i;
+            let r1_1 = 1 + next;
+            let r2_0 = 1 + n_u32 + i;
+            let r2_1 = 1 + n_u32 + next;
+            let o0 = 1 + n_u32 * 2 + i;
+            let o1 = 1 + n_u32 * 2 + next;
+            mesh.indices.extend_from_slice(&[0, r1_0, r1_1]);
+            mesh.indices.extend_from_slice(&[r1_0, r2_0, r2_1, r1_0, r2_1, r1_1]);
+            mesh.indices.extend_from_slice(&[r2_0, o0, o1, r2_0, o1, r2_1]);
         }
         painter.add(egui::Shape::mesh(mesh));
     }
 
+    // Breed-specific skinned fur markings (Tabby stripes, Tuxedo/GreyWhite bib & mittens, Calico spots, Siamese paws).
+    paint_fur_markings(painter, fur, &to_body, &to_head, svg_scale);
+
     // Soft articulated inner ears skinned smoothly to `EarL` & `EarR` bones (base follows Head, tip follows Ear).
-    let ear_col = theme::with_alpha(hex(0xFFB7E4), 0.36);
+    let ear_col = if is_light_fur && fur != FurSkin::Siamese {
+        theme::with_alpha(hex(0xF597BA), 0.62)
+    } else {
+        theme::with_alpha(hex(0xFFB7E4), 0.36)
+    };
     let inner_l_scr = vec![
         { let p = skel.skin_inner_ear_l(inner_l_svg[0], 0.18); to_screen_raw(p[0], p[1]) },
         { let p = skel.skin_inner_ear_l(inner_l_svg[1], 0.94); to_screen_raw(p[0], p[1]) },
@@ -5826,12 +6331,20 @@ fn paint_with_scale(
     painter.add(egui::Shape::convex_polygon(inner_l_scr, ear_col, Stroke::NONE));
     painter.add(egui::Shape::convex_polygon(inner_r_scr, ear_col, Stroke::NONE));
 
-    // Complete unbroken body neon rim + white-lavender core edge so the tail sits cleanly separated behind the hip!
-    paint_gradient_closed_stroke_oriented(painter, &body_svg, &body_scr, &rig.rim, 1.0, 3.8 * svg_scale, 0.96);
-    painter.add(egui::Shape::closed_line(
-        body_scr.clone(),
-        Stroke::new((1.3 * svg_scale).max(0.75), theme::with_alpha(hex(0xF4ECFF), 0.75)),
-    ));
+    // Complete unbroken body rim: luminous neon outline on dark fur, crisp sticker contour + soft neon kiss on light fur!
+    if is_light_fur {
+        paint_gradient_closed_stroke_oriented(painter, &body_svg, &body_scr, &rig.rim, 1.0, 4.6 * svg_scale, 0.55);
+        painter.add(egui::Shape::closed_line(
+            body_scr.clone(),
+            Stroke::new((2.8 * svg_scale).max(1.2), theme::with_alpha(hex(0x231B24), 0.90)),
+        ));
+    } else {
+        paint_gradient_closed_stroke_oriented(painter, &body_svg, &body_scr, &rig.rim, 1.0, 3.8 * svg_scale, 0.96);
+        painter.add(egui::Shape::closed_line(
+            body_scr.clone(),
+            Stroke::new((1.3 * svg_scale).max(0.75), theme::with_alpha(hex(0xF4ECFF), 0.75)),
+        ));
+    }
 
     // Loading rim shimmer sweep.
     if let Some(sh) = pose.loading_shimmer {
@@ -5859,8 +6372,8 @@ fn paint_with_scale(
     let eye_lerp_a = (1.0 - (-dt * 5.5).exp()).clamp(0.0, 1.0);
     st.song_eye_color = theme::lerp_color(st.song_eye_color, song_eye_target, eye_lerp_a);
     let resolved_song_eye = if sig.song_accent.is_some() { Some(st.song_eye_color) } else { None };
-    paint_eyes(painter, &to_face, svg_scale, pose.eyes, st.eye_color, resolved_song_eye, blink_l, blink_r, gaze_screen, eye_glow, now as f32);
-    paint_mouth(painter, &to_face, svg_scale, pose.mouth, now as f32);
+    paint_eyes(painter, &to_face, svg_scale, pose.eyes, st.eye_color, fur, resolved_song_eye, blink_l, blink_r, gaze_screen, eye_glow, now as f32);
+    paint_mouth(painter, &to_face, svg_scale, pose.mouth, fur, now as f32);
 
     // Deep sleep translucent breathing bubble (fades smoothly in/out).
     if rig.alpha_sleep_bubble > 0.015 {
@@ -5895,18 +6408,18 @@ fn paint_with_scale(
 
     if rig.alpha_paw_l > 0.015 {
         let (_, _, sy) = rig.paw_l;
-        paint_paw(painter, to_screen_raw(skel.paw_l[0], skel.paw_l[1]), svg_scale, sy, rig.rim[1], hex(0xF4ECFF), rig.alpha_paw_l);
+        let (pfill, prim, ppad) = fur.paw_colors(rig.rim[1], hex(0xF4ECFF));
+        paint_paw_colored(painter, to_screen_raw(skel.paw_l[0], skel.paw_l[1]), svg_scale, sy, pfill, prim, ppad, rig.alpha_paw_l);
     }
     if rig.alpha_paw_r > 0.015 {
         let (_, _, sy) = rig.paw_r;
-        paint_paw(painter, to_screen_raw(skel.paw_r[0], skel.paw_r[1]), svg_scale, sy, rig.rim[4], hex(0xF4ECFF), rig.alpha_paw_r);
+        let (pfill, prim, ppad) = fur.paw_colors(rig.rim[4], hex(0xF4ECFF));
+        paint_paw_colored(painter, to_screen_raw(skel.paw_r[0], skel.paw_r[1]), svg_scale, sy, pfill, prim, ppad, rig.alpha_paw_r);
     }
     if rig.alpha_paw_wash > 0.015 {
         let (dx, dy) = rig.paw_wash;
-        paint_paw(painter, to_head(162.0 + dx, 186.0 + dy), svg_scale * 0.9, 1.0, rig.rim[3], hex(0xFFB7E4), rig.alpha_paw_wash);
-    }
-    if rig.alpha_paw_mute > 0.015 {
-        paint_paw(painter, to_head(210.0, 179.0), svg_scale * 0.95, 1.0, rig.rim[2], hex(0x94B8FF), rig.alpha_paw_mute);
+        let (pfill, prim, ppad) = fur.paw_colors(rig.rim[3], hex(0xFFB7E4));
+        paint_paw_colored(painter, to_head(162.0 + dx, 186.0 + dy), svg_scale * 0.9, 1.0, pfill, prim, ppad, rig.alpha_paw_wash);
     }
     if rig.alpha_karaoke > 0.015 {
         let kp = pose.karaoke_phase.unwrap_or_else(|| (now * 0.85).fract() as f32);
@@ -6439,19 +6952,49 @@ fn paint_cat_cursor_bubble(
     painter.galley(text_pos, galley, ink);
 }
 
+/// Sample cat-coat fur color along the curved tail shaft (`u = 0.0` hip root -> `1.0` plush rounded tip).
+fn sample_tail_fur_color(skin: FurSkin, u: f32) -> Color32 {
+    let u = u.clamp(0.0, 1.0);
+    match skin {
+        FurSkin::Black | FurSkin::Tuxedo => theme::lerp_color(hex(0x090B17), hex(0x04050C), u),
+        FurSkin::OrangeTabby => {
+            let stripe = ((u * PI * 6.0).sin().max(0.0)).powf(2.2);
+            let base = theme::lerp_color(hex(0xFA9F32), hex(0xE87A18), u);
+            let banded = theme::lerp_color(base, hex(0xB5470E), stripe * 0.88);
+            if u > 0.84 { theme::lerp_color(banded, hex(0xB5470E), (u - 0.84) / 0.16) } else { banded }
+        }
+        FurSkin::SilverTabby => {
+            let stripe = ((u * PI * 6.0).sin().max(0.0)).powf(2.2);
+            let base = theme::lerp_color(hex(0xA4ACB8), hex(0x7B8392), u);
+            let banded = theme::lerp_color(base, hex(0x363C4A), stripe * 0.88);
+            if u > 0.84 { theme::lerp_color(banded, hex(0x363C4A), (u - 0.84) / 0.16) } else { banded }
+        }
+        FurSkin::Siamese => theme::lerp_color(hex(0xE9D5B5), hex(0x463024), theme::smootherstep(u)),
+        FurSkin::Calico => {
+            if u < 0.30 {
+                hex(0xFAF6F0)
+            } else if u < 0.66 {
+                theme::lerp_color(hex(0xFAF6F0), hex(0xEE8422), ((u - 0.30) / 0.12).min(1.0))
+            } else {
+                theme::lerp_color(hex(0xEE8422), hex(0x3E2A22), ((u - 0.66) / 0.14).min(1.0))
+            }
+        }
+        FurSkin::GreyWhite => theme::lerp_color(hex(0x9BA3B0), hex(0x777F8E), u),
+    }
+}
+
 /// Fill the sitting Cat Cursor chubby tapered-capsule tail using a non-self-intersecting triangle strip
 /// along the curved shaft plus a 10-triangle semicircular tip fan.
-fn paint_tail_capsule_mesh(painter: &egui::Painter, geom: &TailGeometry, to_body: &impl Fn(f32, f32) -> Pos2) {
+fn paint_tail_capsule_mesh(painter: &egui::Painter, geom: &TailGeometry, to_body: &impl Fn(f32, f32) -> Pos2, skin: FurSkin) {
     let m = geom.samples.len();
     if m < 2 {
         return;
     }
     let mut mesh = egui::Mesh::default();
-    let c_base = hex(0x090B17);
-    let c_tip = hex(0x04050C);
+    let c_tip = sample_tail_fur_color(skin, 1.0);
     for (k, s) in geom.samples.iter().enumerate() {
         let u = k as f32 / (m - 1) as f32;
-        let col = theme::lerp_color(c_base, c_tip, u);
+        let col = sample_tail_fur_color(skin, u);
         let l = to_body(s.c[0] + s.n[0] * s.r, s.c[1] + s.n[1] * s.r);
         let r = to_body(s.c[0] - s.n[0] * s.r, s.c[1] - s.n[1] * s.r);
         mesh.vertices.push(egui::epaint::Vertex { pos: l, uv: Pos2::ZERO, color: col });
@@ -6546,10 +7089,21 @@ fn paint_ellipse_stroke(painter: &egui::Painter, center: Pos2, rx: f32, ry: f32,
     painter.add(egui::Shape::closed_line(pts, stroke));
 }
 
+thread_local! {
+    static ACTIVE_FUR: Cell<FurSkin> = const { Cell::new(FurSkin::Black) };
+}
+
 fn paint_paw(painter: &egui::Painter, center: Pos2, sc: f32, scale_y: f32, rim: Color32, pad_col: Color32, alpha: f32) {
+    let fur = ACTIVE_FUR.with(Cell::get);
+    let (pfill, prim, ppad) = fur.paw_colors(rim, pad_col);
+    paint_paw_colored(painter, center, sc, scale_y, pfill, prim, ppad, alpha);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_paw_colored(painter: &egui::Painter, center: Pos2, sc: f32, scale_y: f32, fur_col: Color32, rim: Color32, pad_col: Color32, alpha: f32) {
     let rx = 13.0 * sc;
     let ry = 9.5 * sc * scale_y;
-    paint_ellipse_filled(painter, center, rx, ry, theme::with_alpha(hex(0x04050C), alpha));
+    paint_ellipse_filled(painter, center, rx, ry, theme::with_alpha(fur_col, alpha));
     paint_ellipse_stroke(painter, center, rx, ry, Stroke::new((2.5 * sc).max(1.0), theme::with_alpha(rim, alpha)));
     for (dx, dy) in [(-5.0, -1.0), (0.0, -3.0), (5.0, -1.0)] {
         painter.circle_filled(center + vec2(dx * sc, dy * sc), (1.6 * sc).max(0.75), theme::with_alpha(pad_col, 0.88 * alpha));
@@ -6742,9 +7296,10 @@ fn paint_karaoke_mic(
         // Rotate slightly perpendicular to handle so the paw wraps naturally around it
         paw_pts.push(grip + perp * (ca * paw_rx) + dir * (sa * paw_ry));
     }
+    let (mic_paw_fill, mic_paw_rim, _) = ACTIVE_FUR.with(Cell::get).paw_colors(hex(0xFFA6D6), hex(0xFFB7E4));
     painter.add(egui::Shape::closed_line(paw_pts.clone(), Stroke::new((5.6 * sc).max(2.0), theme::with_alpha(hex(0xFFA6D6), 0.32 * a))));
-    painter.add(egui::Shape::convex_polygon(paw_pts.clone(), theme::with_alpha(hex(0x04050C), a), Stroke::NONE));
-    painter.add(egui::Shape::closed_line(paw_pts, Stroke::new((2.6 * sc).max(1.05), theme::with_alpha(hex(0xFFA6D6), 0.96 * a))));
+    painter.add(egui::Shape::convex_polygon(paw_pts.clone(), theme::with_alpha(mic_paw_fill, a), Stroke::NONE));
+    painter.add(egui::Shape::closed_line(paw_pts, Stroke::new((2.6 * sc).max(1.05), theme::with_alpha(mic_paw_rim, 0.96 * a))));
     // Tiny curved inner paw highlight matching reference video
     let mut inner_arc = Vec::with_capacity(7);
     for i in 0..=6 {
@@ -6773,6 +7328,8 @@ fn paint_cat_cursor_eye(
     glow_col: Color32,
     glint_col: Color32,
     dewy: bool,
+    _fur_lid_col: Color32,
+    dark_face: bool,
 ) {
     let c = blink_amt.clamp(0.0, 1.0);
     let rebound = (-blink_amt).clamp(0.0, 0.08);
@@ -6785,7 +7342,7 @@ fn paint_cat_cursor_eye(
 
     let is_dark_iris = (iris_col.r() as u16 + iris_col.g() as u16 + iris_col.b() as u16) < 96;
     if c > 0.80 {
-        // Curved feline closed-eyelid arc (`︶`) at peak blink with soft neon glow.
+        // Curved feline closed-eyelid arc (`︶`) at peak blink with adaptive contrast for light/dark fur.
         let half_w = rx * 0.92;
         let dip = 2.6 * sc * (1.0 + 0.25 * (c - 0.80) / 0.20);
         let p0 = [eye_c.x - half_w, eye_c.y - dip * 0.35];
@@ -6794,18 +7351,30 @@ fn paint_cat_cursor_eye(
         let mut pts = vec![p0];
         quad(p0, pc, p1, 8, &mut pts);
         let scr: Vec<Pos2> = pts.iter().map(|&[x, y]| pos2(x, y)).collect();
-        let lid_col = if is_dark_iris { hex(0xE8EEFF) } else { iris_col };
-        painter.add(egui::Shape::line(scr.clone(), Stroke::new((5.2 * sc).max(2.0), theme::with_alpha(glow_col, 0.28))));
+        let lid_col = if !dark_face {
+            hex(0x261D1A)
+        } else if is_dark_iris {
+            hex(0xE8EEFF)
+        } else {
+            iris_col
+        };
+        if dark_face {
+            painter.add(egui::Shape::line(scr.clone(), Stroke::new((5.2 * sc).max(2.0), theme::with_alpha(glow_col, 0.28))));
+        }
         painter.add(egui::Shape::line(scr, Stroke::new((3.4 * sc).max(1.3), lid_col)));
         return;
     }
 
     // 1. Subtle luminous neon halo around the big iris so it melts softly into Mochi's velvet face.
-    paint_ellipse_filled(painter, eye_c, rx * 1.14, ry * 1.14, theme::with_alpha(glow_col, 0.22 * (1.0 - 0.35 * c)));
-    // 2. Crisp bright Cat-Cursor-scale iris oval (for Black eye preset, outline with a crisp white rim!).
+    if dark_face {
+        paint_ellipse_filled(painter, eye_c, rx * 1.14, ry * 1.14, theme::with_alpha(glow_col, 0.22 * (1.0 - 0.35 * c)));
+    }
+    // 2. Crisp bright Cat-Cursor-scale iris oval (dark outline on light fur, white rim for Black eye on dark fur!).
     paint_ellipse_filled(painter, eye_c, rx, ry, iris_col);
-    if is_dark_iris {
+    if is_dark_iris && dark_face {
         paint_ellipse_stroke(painter, eye_c, rx, ry, Stroke::new((2.8 * sc).max(1.2), Color32::WHITE));
+    } else if !dark_face {
+        paint_ellipse_stroke(painter, eye_c, rx, ry, Stroke::new((2.0 * sc).max(0.95), theme::with_alpha(hex(0x261D1A), 0.86)));
     }
 
     // 3. Large velvet-dark gaze-tracking pupil sliding inside the luminous iris ring!
@@ -6836,25 +7405,92 @@ fn paint_cat_cursor_eye(
         }
     }
 
-    // 5. Physical velvet upper-eyelid curtain sweeping smoothly across the top edge mid-blink!
-    if c > 0.10 {
-        let curtain_y = eye_c.y - ry + ry * 0.42 * c;
-        let top_y = center.y - ry_open * 1.28;
-        let lid_poly = vec![
-            pos2(eye_c.x - rx * 1.18, top_y),
-            pos2(eye_c.x + rx * 1.18, top_y),
-            pos2(eye_c.x + rx * 1.12, curtain_y),
-            pos2(eye_c.x, curtain_y + 1.4 * sc * c),
-            pos2(eye_c.x - rx * 1.12, curtain_y),
-        ];
-        painter.add(egui::Shape::convex_polygon(lid_poly, hex(0x04050C), Stroke::NONE));
-        let lash_pts = vec![
-            pos2(eye_c.x - rx * 0.96, curtain_y),
-            pos2(eye_c.x, curtain_y + 1.4 * sc * c),
-            pos2(eye_c.x + rx * 0.96, curtain_y),
-        ];
-        painter.add(egui::Shape::line(lash_pts, Stroke::new((2.2 * sc).max(0.95), theme::with_alpha(iris_col, 0.88 * c))));
+    // 5. Sleek curved upper-eyelid lash arc tracing the top edge of the squashing eye mid-blink
+    // (no opaque forehead rectangle so gradient/patterned skins like Siamese, Calico & Tabby stay 100% clean!).
+    if c > 0.08 {
+        let mut lash_pts = Vec::with_capacity(9);
+        for i in 0..=8 {
+            let u = i as f32 / 8.0;
+            let ang = PI + u * PI;
+            let (sa, ca) = ang.sin_cos();
+            lash_pts.push(pos2(eye_c.x + ca * rx * 0.98, eye_c.y + sa * ry));
+        }
+        let lash_col = if !dark_face {
+            hex(0x261D1A)
+        } else if is_dark_iris {
+            hex(0xE8EEFF)
+        } else {
+            iris_col
+        };
+        painter.add(egui::Shape::line(
+            lash_pts,
+            Stroke::new(((2.0 + 1.3 * c) * sc).max(0.95), theme::with_alpha(lash_col, (0.35 + 0.60 * c).min(0.95))),
+        ));
     }
+}
+
+/// Paint a grumpy eye cleanly clipped below an angled brow chord (zero opaque forehead overpaint!).
+#[allow(clippy::too_many_arguments)]
+fn paint_grumpy_eye(
+    painter: &egui::Painter,
+    center: Pos2,
+    sc: f32,
+    slope_sign: f32, // +1.0 left eye (slopes down-right), -1.0 right eye (slopes down-left)
+    gaze_screen: Vec2,
+    iris_col: Color32,
+    glow_col: Color32,
+    dark_face: bool,
+) {
+    let rx = STD_EYE_RX * sc;
+    let ry = STD_EYE_RY * sc;
+    let brow_y = |px: f32| center.y - ry * 0.36 + (px - center.x) * slope_sign * 0.22;
+
+    let build_clipped = |c: Pos2, erx: f32, ery: f32| -> Vec<Pos2> {
+        let mut pts = Vec::with_capacity(22);
+        for i in 0..20 {
+            let ang = (i as f32 / 20.0) * TAU;
+            let px = c.x + erx * ang.cos();
+            let py = (c.y + ery * ang.sin()).max(brow_y(px));
+            pts.push(pos2(px, py));
+        }
+        pts
+    };
+
+    let is_dark_iris = (iris_col.r() as u16 + iris_col.g() as u16 + iris_col.b() as u16) < 96;
+    if dark_face {
+        let halo_pts = build_clipped(center, rx * 1.12, ry * 1.12);
+        painter.add(egui::Shape::convex_polygon(halo_pts, theme::with_alpha(glow_col, 0.20), Stroke::NONE));
+    }
+    let iris_pts = build_clipped(center, rx, ry);
+    painter.add(egui::Shape::convex_polygon(iris_pts.clone(), iris_col, Stroke::NONE));
+    if is_dark_iris && dark_face {
+        painter.add(egui::Shape::closed_line(iris_pts, Stroke::new((2.6 * sc).max(1.1), Color32::WHITE)));
+    } else if !dark_face {
+        painter.add(egui::Shape::closed_line(iris_pts, Stroke::new((1.9 * sc).max(0.9), theme::with_alpha(hex(0x261D1A), 0.86))));
+    }
+
+    let p_rx = rx * 0.65;
+    let p_ry = ry * 0.68;
+    let max_gx = (rx - p_rx - 0.85 * sc).max(0.25);
+    let max_gy = (ry - p_ry - 0.85 * sc).max(0.20);
+    let glen = gaze_screen.length().max(1.0);
+    let g_clamped = gaze_screen / glen;
+    let pupil_c = center + vec2(g_clamped.x * max_gx, g_clamped.y * max_gy + 1.2 * sc);
+    let pupil_pts = build_clipped(pupil_c, p_rx, p_ry);
+    painter.add(egui::Shape::convex_polygon(pupil_pts, hex(0x050611), Stroke::NONE));
+
+    let glint_pos = pupil_c + vec2(-p_rx * 0.30, -p_ry * 0.14);
+    if glint_pos.y > brow_y(glint_pos.x) + 1.2 * sc {
+        painter.circle_filled(glint_pos, (2.4 * sc).max(0.9), Color32::WHITE);
+    }
+
+    let x0 = center.x - rx * 1.08;
+    let x1 = center.x + rx * 1.08;
+    let brow_col = if dark_face { hex(0xF4ECFF) } else { hex(0x261D1A) };
+    painter.line_segment(
+        [pos2(x0, brow_y(x0)), pos2(x1, brow_y(x1))],
+        Stroke::new((3.8 * sc).max(1.45), brow_col),
+    );
 }
 
 /// Radiate spiky soot-sprite fur tufts outward around Mochi's contour during `CuteAction::PuffUp` (Image 4).
@@ -8987,12 +9623,17 @@ fn paint_sparkle_big_eye(
     let twinkle = 0.5 + 0.5 * (t * 6.5 + phase).sin();
 
     let is_dark_iris = (iris_col.r() as u16 + iris_col.g() as u16 + iris_col.b() as u16) < 96;
+    let dark_face = ACTIVE_FUR.with(|c| c.get().has_dark_face());
     // 1. Soft warm luminous halo around the giant eye
-    paint_ellipse_filled(painter, center, rx * 1.15, ry * 1.15, theme::with_alpha(glow_col, 0.28 + 0.08 * twinkle));
+    if dark_face {
+        paint_ellipse_filled(painter, center, rx * 1.15, ry * 1.15, theme::with_alpha(glow_col, 0.28 + 0.08 * twinkle));
+    }
     // 2. Huge bold colored iris ring (matches Image 6!; Black preset gets crisp luminous white rim!)
     paint_ellipse_filled(painter, center, rx, ry, iris_col);
-    if is_dark_iris {
+    if is_dark_iris && dark_face {
         paint_ellipse_stroke(painter, center, rx, ry, Stroke::new((3.0 * sc).max(1.25), Color32::WHITE));
+    } else if !dark_face {
+        paint_ellipse_stroke(painter, center, rx, ry, Stroke::new((2.2 * sc).max(1.0), theme::with_alpha(hex(0x261D1A), 0.86)));
     } else {
         paint_ellipse_filled(
             painter,
@@ -9048,10 +9689,15 @@ fn paint_heart_sparkle_eye(
     let ry = 22.0 * sc;
     let pulse = 1.0 + 0.06 * (t * 6.0 + phase).sin();
     let is_dark_iris = (iris_col.r() as u16 + iris_col.g() as u16 + iris_col.b() as u16) < 96;
-    paint_ellipse_filled(painter, center, rx * 1.14, ry * 1.14, theme::with_alpha(glow_col, 0.26));
+    let dark_face = ACTIVE_FUR.with(|c| c.get().has_dark_face());
+    if dark_face {
+        paint_ellipse_filled(painter, center, rx * 1.14, ry * 1.14, theme::with_alpha(glow_col, 0.26));
+    }
     paint_ellipse_filled(painter, center, rx, ry, iris_col);
-    if is_dark_iris {
+    if is_dark_iris && dark_face {
         paint_ellipse_stroke(painter, center, rx, ry, Stroke::new((2.8 * sc).max(1.2), Color32::WHITE));
+    } else if !dark_face {
+        paint_ellipse_stroke(painter, center, rx, ry, Stroke::new((2.1 * sc).max(0.95), theme::with_alpha(hex(0x261D1A), 0.86)));
     }
     paint_ellipse_filled(painter, center, rx * 0.85, ry * 0.86, hex(0x050611));
 
@@ -9082,6 +9728,7 @@ fn paint_eyes(
     sc: f32,
     eyes: Eyes,
     eye_color: EyeColor,
+    fur: FurSkin,
     song_accent: Option<Color32>,
     blink_l: f32,
     blink_r: f32,
@@ -9091,6 +9738,9 @@ fn paint_eyes(
 ) {
     let w = (3.8 * sc).max(1.45);
     let ((iris_l, glow_l), (iris_r, glow_r)) = eye_color.resolve_colors(song_accent);
+    let dark_face = fur.has_dark_face();
+    let ink = fur.face_ink();
+    let fur_lid = fur.brow_fill();
     // Cat-Cursor-proportioned big eye centers flanking Mochi's cute `ω` mouth.
     const L_EYE: (f32, f32) = (167.0, 165.0);
     const R_EYE: (f32, f32) = (247.0, 153.0);
@@ -9110,6 +9760,8 @@ fn paint_eyes(
             glow_l,
             Color32::WHITE,
             false,
+            fur_lid,
+            dark_face,
         );
         paint_cat_cursor_eye(
             painter,
@@ -9125,6 +9777,8 @@ fn paint_eyes(
             glow_r,
             Color32::WHITE,
             false,
+            fur_lid,
+            dark_face,
         );
     };
 
@@ -9139,7 +9793,11 @@ fn paint_eyes(
             paint_std_open_pair(blink_l, blink_r, vec2(0.85, -0.35));
         }
         Eyes::Chill | Eyes::Love => {
-            let col = if eyes == Eyes::Love { Color32::WHITE } else { hex(0xF4ECFF) };
+            let col = if dark_face {
+                if eyes == Eyes::Love { Color32::WHITE } else { hex(0xF4ECFF) }
+            } else {
+                ink
+            };
             let lift = if eyes == Eyes::Love { 16.5 } else { 11.5 };
             for (x0, y0, cx, cy, x1, y1) in [
                 (L_EYE.0 - 14.5, L_EYE.1 + 2.0, L_EYE.0, L_EYE.1 + 2.0 - lift, L_EYE.0 + 14.5, L_EYE.1 + 1.0),
@@ -9153,11 +9811,11 @@ fn paint_eyes(
         Eyes::Edm => {
             painter.add(egui::Shape::line(
                 vec![to_face(L_EYE.0 - 12.0, L_EYE.1 - 9.0), to_face(L_EYE.0 + 10.0, L_EYE.1), to_face(L_EYE.0 - 12.0, L_EYE.1 + 9.0)],
-                Stroke::new(w, Color32::WHITE),
+                Stroke::new(w, ink),
             ));
             painter.add(egui::Shape::line(
                 vec![to_face(R_EYE.0 + 12.0, R_EYE.1 - 9.0), to_face(R_EYE.0 - 10.0, R_EYE.1), to_face(R_EYE.0 + 12.0, R_EYE.1 + 9.0)],
-                Stroke::new(w, Color32::WHITE),
+                Stroke::new(w, ink),
             ));
         }
         Eyes::Sad => {
@@ -9169,7 +9827,13 @@ fn paint_eyes(
             paint_sad_lower_tears(painter, to_face, sc, R_EYE, blink_r, 1.0, t, 0.5);
         }
         Eyes::Sleep | Eyes::Spatial => {
-            let (col, dip) = if eyes == Eyes::Spatial { (hex(0xF4ECFF), 14.0) } else { (hex(0xC49BFF), 6.5) };
+            let (col, dip) = if !dark_face {
+                (fur.soft_face_ink(), if eyes == Eyes::Spatial { 14.0 } else { 6.5 })
+            } else if eyes == Eyes::Spatial {
+                (hex(0xF4ECFF), 14.0)
+            } else {
+                (hex(0xC49BFF), 6.5)
+            };
             for (x0, y0, x1, y1) in [
                 (L_EYE.0 - 14.5, L_EYE.1, L_EYE.0 + 14.5, L_EYE.1 - 1.0),
                 (R_EYE.0 - 14.5, R_EYE.1, R_EYE.0 + 14.5, R_EYE.1 - 1.0),
@@ -9180,34 +9844,19 @@ fn paint_eyes(
             }
         }
         Eyes::Offline => {
-            let st = Stroke::new(w, hex(0x94B8FF));
+            let st = Stroke::new(w, if dark_face { hex(0x94B8FF) } else { hex(0x4560B8) });
             for (cx, cy) in [L_EYE, R_EYE] {
                 painter.line_segment([to_face(cx - 10.0, cy - 10.0), to_face(cx + 10.0, cy + 10.0)], st);
                 painter.line_segment([to_face(cx + 10.0, cy - 10.0), to_face(cx - 10.0, cy + 10.0)], st);
             }
         }
         Eyes::Grumpy => {
-            // Identical canonical big round eyes cleanly hooded by angled grumpy brows!
-            paint_std_open_pair(0.0, 0.0, gaze_screen);
-            let lid_l = vec![
-                to_face(L_EYE.0 - 18.0, L_EYE.1 - 19.0),
-                to_face(L_EYE.0 + 18.0, L_EYE.1 - 19.0),
-                to_face(L_EYE.0 + 18.0, L_EYE.1 - 3.0),
-                to_face(L_EYE.0 - 18.0, L_EYE.1 - 10.5),
-            ];
-            let lid_r = vec![
-                to_face(R_EYE.0 - 18.0, R_EYE.1 - 19.0),
-                to_face(R_EYE.0 + 18.0, R_EYE.1 - 19.0),
-                to_face(R_EYE.0 + 18.0, R_EYE.1 - 10.5),
-                to_face(R_EYE.0 - 18.0, R_EYE.1 - 3.0),
-            ];
-            painter.add(egui::Shape::convex_polygon(lid_l, hex(0x04050C), Stroke::NONE));
-            painter.add(egui::Shape::convex_polygon(lid_r, hex(0x04050C), Stroke::NONE));
-            let st = Stroke::new(w, hex(0xF4ECFF));
-            painter.line_segment([to_face(L_EYE.0 - 17.0, L_EYE.1 - 10.0), to_face(L_EYE.0 + 16.0, L_EYE.1 - 3.0)], st);
-            painter.line_segment([to_face(R_EYE.0 - 16.0, R_EYE.1 - 3.0), to_face(R_EYE.0 + 17.0, R_EYE.1 - 10.0)], st);
+            // Mathematically clipped grumpy semi-ellipse eyes (zero opaque forehead lid blocks on patterned skins!).
+            paint_grumpy_eye(painter, to_face(L_EYE.0, L_EYE.1), sc, 1.0, gaze_screen, iris_l, glow_l, dark_face);
+            paint_grumpy_eye(painter, to_face(R_EYE.0, R_EYE.1), sc, -1.0, gaze_screen, iris_r, glow_r, dark_face);
         }
         Eyes::Starstruck => {
+            let star_col = if dark_face { Color32::WHITE } else { hex(0xFFAF24) };
             for (cx, cy) in [L_EYE, R_EYE] {
                 let star = vec![
                     to_face(cx, cy - 17.5),
@@ -9219,8 +9868,11 @@ fn paint_eyes(
                     to_face(cx - 17.5, cy),
                     to_face(cx - 4.5, cy - 4.5),
                 ];
-                painter.add(egui::Shape::convex_polygon(vec![star[0], star[1], star[4], star[7]], Color32::WHITE, Stroke::NONE));
-                painter.add(egui::Shape::convex_polygon(vec![star[2], star[3], star[6], star[5]], Color32::WHITE, Stroke::NONE));
+                painter.add(egui::Shape::convex_polygon(vec![star[0], star[1], star[4], star[7]], star_col, Stroke::NONE));
+                painter.add(egui::Shape::convex_polygon(vec![star[2], star[3], star[6], star[5]], star_col, Stroke::NONE));
+                if !dark_face {
+                    painter.add(egui::Shape::closed_line(star, Stroke::new((1.5 * sc).max(0.75), hex(0x261D1A))));
+                }
             }
         }
         Eyes::DiscoShades => {
@@ -9266,8 +9918,10 @@ fn paint_eyes(
                 let mut pts = vec![[x0, y0]];
                 quad([x0, y0], [(x0 + x1) * 0.5, y0 + 14.5], [x1, y1], 8, &mut pts);
                 let scr: Vec<Pos2> = pts.iter().map(|&[x, y]| to_face(x, y)).collect();
-                painter.add(egui::Shape::line(scr.clone(), Stroke::new(w * 2.0, theme::with_alpha(hex(0xFFA6D6), 0.28))));
-                painter.add(egui::Shape::line(scr, Stroke::new(w * 1.05, Color32::WHITE)));
+                if dark_face {
+                    painter.add(egui::Shape::line(scr.clone(), Stroke::new(w * 2.0, theme::with_alpha(hex(0xFFA6D6), 0.28))));
+                }
+                painter.add(egui::Shape::line(scr, Stroke::new(w * 1.05, ink)));
             }
         }
         Eyes::SparkleBig => {
@@ -9290,7 +9944,7 @@ fn paint_eyes(
             ] {
                 let mut pts = vec![[x0, y0]];
                 quad([x0, y0], [(x0 + x1) * 0.5, y0 - 11.0], [x1, y1], 8, &mut pts);
-                painter.add(egui::Shape::line(pts.iter().map(|&[x, y]| to_face(x, y)).collect(), Stroke::new(w * 1.05, Color32::WHITE)));
+                painter.add(egui::Shape::line(pts.iter().map(|&[x, y]| to_face(x, y)).collect(), Stroke::new(w * 1.05, ink)));
             }
         }
     }
@@ -9416,21 +10070,30 @@ fn paint_teardrop(painter: &egui::Painter, tip_pos: Pos2, radius: f32, alpha: f3
     );
 }
 
-fn paint_mouth(painter: &egui::Painter, to_face: &impl Fn(f32, f32) -> Pos2, sc: f32, mouth: Mouth, t: f32) {
+fn paint_mouth(painter: &egui::Painter, to_face: &impl Fn(f32, f32) -> Pos2, sc: f32, mouth: Mouth, fur: FurSkin, t: f32) {
     let w = (2.5 * sc).max(1.05);
+    let dark_face = fur.has_dark_face();
+    let ink = fur.face_ink();
+    let soft_ink = fur.soft_face_ink();
     match mouth {
         Mouth::W => {
             let mut pts = vec![[200.0, 165.0]];
             quad([200.0, 165.0], [204.0, 171.5], [208.0, 166.0], 5, &mut pts);
             quad([208.0, 166.0], [212.0, 171.5], [216.0, 163.5], 5, &mut pts);
-            painter.add(egui::Shape::line(pts.iter().map(|&[x, y]| to_face(x, y)).collect(), Stroke::new(w, Color32::WHITE)));
+            painter.add(egui::Shape::line(pts.iter().map(|&[x, y]| to_face(x, y)).collect(), Stroke::new(w, ink)));
         }
         Mouth::Open => {
             painter.add(egui::Shape::convex_polygon(
                 vec![to_face(201.0, 164.0), to_face(216.0, 162.0), to_face(208.5, 173.0)],
-                Color32::WHITE,
+                if dark_face { Color32::WHITE } else { hex(0xF38CB8) },
                 Stroke::NONE,
             ));
+            if !dark_face {
+                painter.add(egui::Shape::closed_line(
+                    vec![to_face(201.0, 164.0), to_face(216.0, 162.0), to_face(208.5, 173.0)],
+                    Stroke::new((1.6 * sc).max(0.8), ink),
+                ));
+            }
         }
         Mouth::Sad => {
             // Delicate cute quivering kitten pout (`︵`) that trembles softly during sniffles.
@@ -9451,16 +10114,25 @@ fn paint_mouth(painter: &egui::Painter, to_face: &impl Fn(f32, f32) -> Pos2, sc:
             );
             painter.add(egui::Shape::line(
                 pts.iter().map(|&[x, y]| to_face(x, y)).collect(),
-                Stroke::new(w * 0.92, hex(0xE6F0FF)),
+                Stroke::new(w * 0.92, soft_ink),
             ));
         }
         Mouth::Grumpy => {
             let mut pts = vec![[201.0, 171.0]];
             quad([201.0, 171.0], [208.5, 164.0], [216.0, 170.0], 6, &mut pts);
-            painter.add(egui::Shape::line(pts.iter().map(|&[x, y]| to_face(x, y)).collect(), Stroke::new(w, hex(0xFFA6D6))));
+            painter.add(egui::Shape::line(
+                pts.iter().map(|&[x, y]| to_face(x, y)).collect(),
+                Stroke::new(w, if dark_face { hex(0xFFA6D6) } else { hex(0xC9467A) }),
+            ));
         }
         Mouth::Sleep => {
-            paint_ellipse_stroke(painter, to_face(208.5, 168.0), 3.2 * sc, 2.4 * sc, Stroke::new(w * 0.85, hex(0xC49BFF)));
+            paint_ellipse_stroke(
+                painter,
+                to_face(208.5, 168.0),
+                3.2 * sc,
+                2.4 * sc,
+                Stroke::new(w * 0.85, if dark_face { hex(0xC49BFF) } else { soft_ink }),
+            );
         }
         Mouth::Wavy => {
             let pts = [
@@ -9470,36 +10142,34 @@ fn paint_mouth(painter: &egui::Painter, to_face: &impl Fn(f32, f32) -> Pos2, sc:
                 to_face(213.0, 169.0),
                 to_face(217.0, 165.0),
             ];
-            painter.add(egui::Shape::line(pts.to_vec(), Stroke::new(w, hex(0x94B8FF))));
+            painter.add(egui::Shape::line(
+                pts.to_vec(),
+                Stroke::new(w, if dark_face { hex(0x94B8FF) } else { ink }),
+            ));
         }
         Mouth::SingO => {
-            paint_ellipse_filled(painter, to_face(208.5, 168.0), 5.0 * sc, 6.6 * sc, hex(0x07091C));
-            paint_ellipse_stroke(painter, to_face(208.5, 168.0), 5.0 * sc, 6.6 * sc, Stroke::new(w, Color32::WHITE));
+            paint_ellipse_filled(painter, to_face(208.5, 168.0), 5.0 * sc, 6.6 * sc, if dark_face { hex(0x07091C) } else { hex(0xE87AA8) });
+            paint_ellipse_stroke(painter, to_face(208.5, 168.0), 5.0 * sc, 6.6 * sc, Stroke::new(w, ink));
         }
         Mouth::KaraokeO => {
             let c = to_face(206.0, 171.0);
             paint_ellipse_filled(painter, c, 9.2 * sc, 10.6 * sc, theme::with_alpha(hex(0xFFA6D6), 0.30));
             paint_ellipse_filled(painter, c, 6.6 * sc, 7.8 * sc, hex(0xF396D8));
-            paint_ellipse_stroke(painter, c, 6.6 * sc, 7.8 * sc, Stroke::new((w * 1.05).max(1.1), Color32::WHITE));
+            paint_ellipse_stroke(painter, c, 6.6 * sc, 7.8 * sc, Stroke::new((w * 1.05).max(1.1), ink));
         }
         Mouth::KaraokeSmile => {
             let mut pts = vec![[198.0, 165.0], [217.0, 163.0]];
             quad([217.0, 163.0], [208.0, 180.0], [198.0, 165.0], 8, &mut pts);
             let scr: Vec<Pos2> = pts.iter().map(|&[x, y]| to_face(x, y)).collect();
             painter.add(egui::Shape::convex_polygon(scr.clone(), hex(0xF396D8), Stroke::NONE));
-            painter.add(egui::Shape::closed_line(scr, Stroke::new((w * 1.0).max(1.05), Color32::WHITE)));
-        }
-        Mouth::Mute => {
-            let st = Stroke::new(w, hex(0x94B8FF));
-            painter.line_segment([to_face(204.0, 163.0), to_face(213.0, 171.0)], st);
-            painter.line_segment([to_face(213.0, 163.0), to_face(204.0, 171.0)], st);
+            painter.add(egui::Shape::closed_line(scr, Stroke::new((w * 1.0).max(1.05), ink)));
         }
         Mouth::Wail => {
             // Image 10: Wide dramatic open wailing crimson-pink mouth with tiny cute white cat fangs!
             let mc = to_face(208.0, 174.0);
             paint_ellipse_filled(painter, mc, 11.5 * sc, 10.5 * sc, hex(0x962038));
             paint_ellipse_filled(painter, mc + vec2(0.0, 3.2 * sc), 7.5 * sc, 4.6 * sc, hex(0xFF7B9C));
-            paint_ellipse_stroke(painter, mc, 11.5 * sc, 10.5 * sc, Stroke::new((2.2 * sc).max(0.95), Color32::WHITE));
+            paint_ellipse_stroke(painter, mc, 11.5 * sc, 10.5 * sc, Stroke::new((2.2 * sc).max(0.95), ink));
             // Two tiny white fangs at top left/right of the wailing mouth
             for fx in [-5.5f32, 5.5] {
                 painter.add(egui::Shape::convex_polygon(
@@ -9589,9 +10259,9 @@ mod tests {
         assert_eq!(resolve_mood(s, 0.0, 0.5, false, SongVibe::ChillGroove, 0.0, false, MusicPhase::Climax, 0.62, PartyStyle::Dj, true, false, false, false), Mood::Dj);
         assert_eq!(resolve_mood(s, 0.0, 0.5, false, SongVibe::ChillGroove, 0.0, false, MusicPhase::Climax, 0.62, PartyStyle::Disco, true, false, false, false), Mood::Disco);
 
-        // Volume thresholds: Min <= 10%, Max >= 70%
-        assert_eq!(resolve_mood(s, 0.0, 0.10, false, SongVibe::UpbeatParty, 3.0, false, MusicPhase::Climax, 0.8, PartyStyle::Edm, true, false, false, false), Mood::Mute);
-        assert_eq!(resolve_mood(s, 0.0, 0.50, true, SongVibe::UpbeatParty, 3.0, false, MusicPhase::Climax, 0.8, PartyStyle::Edm, true, false, false, false), Mood::Mute);
+        // Volume threshold: Max >= 70% (low volume / mute stays in normal song mood)
+        assert_eq!(resolve_mood(s, 0.0, 0.10, false, SongVibe::UpbeatParty, 3.0, false, MusicPhase::Climax, 0.8, PartyStyle::Edm, true, false, false, false), Mood::Edm);
+        assert_eq!(resolve_mood(s, 0.0, 0.50, true, SongVibe::UpbeatParty, 3.0, false, MusicPhase::Climax, 0.8, PartyStyle::Edm, true, false, false, false), Mood::Edm);
         assert_eq!(resolve_mood(s, 0.0, 0.70, false, SongVibe::ChillGroove, 0.0, false, MusicPhase::Normal, 0.3, PartyStyle::Edm, true, false, false, false), Mood::MaxVol);
 
         assert_eq!(resolve_mood(s, 0.0, 0.5, false, SongVibe::ChillGroove, 0.0, false, MusicPhase::Normal, 0.3, PartyStyle::Edm, true, true, false, false), Mood::Love);
@@ -9702,7 +10372,6 @@ mod tests {
             CuteAction::Grumpy,
             CuteAction::Pounce,
             CuteAction::Starstruck,
-            CuteAction::Startled,
             CuteAction::LeftPaw,
             CuteAction::RightPaw,
             CuteAction::BothPaws,
@@ -9741,6 +10410,17 @@ mod tests {
             });
             out.textures_delta.clear();
         }
+        // Verify all 7 cat-coat fur skins round-trip their keys and render cleanly on toolbar & Mini View scales.
+        for (i, &skin) in FurSkin::ALL.iter().enumerate() {
+            assert_eq!(FurSkin::from_key(skin.key()), skin);
+            st.fur_skin = skin;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                paint_on_toolbar(&mut st, ui, pos2(1050.0, 720.0), screen, sig, 60.0 + i as f64 * 0.5);
+                paint_on_toolbar_scaled(&mut st, ui, pos2(300.0, 200.0), screen, sig, 60.0 + i as f64 * 0.5, 0.65);
+            });
+            out.textures_delta.clear();
+        }
+        st.fur_skin = FurSkin::Black;
         // Explicitly render Mood::Disco (disco ball + beams + sunglasses + alternating boogie paws).
         st.active_action = None;
         st.mood = Mood::Disco;
@@ -9927,12 +10607,16 @@ mod tests {
             pet_hearts.len()
         );
 
-        // 7. Verify all 13 EyeColor presets (12 static + FollowSong) round-trip cleanly via key() / from_key() and resolve song accent.
-        assert_eq!(EyeColor::ALL.len(), 13);
-        assert_eq!(EyeColor::STATIC_SWATCHES.len(), 12);
+        // 7. Verify all 15 EyeColor presets (14 static incl. 3 heterochromia + FollowSong) round-trip cleanly via key() / from_key() and resolve song accent.
+        assert_eq!(EyeColor::ALL.len(), 15);
+        assert_eq!(EyeColor::STATIC_SWATCHES.len(), 14);
         for ec in EyeColor::ALL {
             assert_eq!(EyeColor::from_key(ec.key()), ec);
             let _ = ec.colors();
+        }
+        for odd in [EyeColor::OddEye, EyeColor::OddPinkCyan, EyeColor::OddEmeraldAmber] {
+            let ((l, _), (r, _)) = odd.colors();
+            assert_ne!(l, r, "heterochromia preset {odd:?} must have distinct left/right iris colors");
         }
         let song_col = Color32::from_rgb(240, 88, 132);
         let ((fi_l, fg_l), (fi_r, fg_r)) = EyeColor::FollowSong.resolve_colors(Some(song_col));
@@ -9940,9 +10624,38 @@ mod tests {
         assert_eq!(fg_r, song_col);
         assert_eq!(fi_l, fi_r);
         assert_eq!(EyeColor::Gold.next(), EyeColor::White);
-        assert_eq!(EyeColor::OddEye.next(), EyeColor::Black);
-        assert_eq!(EyeColor::Silver.next(), EyeColor::FollowSong);
+        assert_eq!(EyeColor::OddEye.next(), EyeColor::Ruby);
+        assert_eq!(EyeColor::Silver.next(), EyeColor::OddPinkCyan);
+        assert_eq!(EyeColor::OddPinkCyan.next(), EyeColor::OddEmeraldAmber);
+        assert_eq!(EyeColor::OddEmeraldAmber.next(), EyeColor::FollowSong);
         assert_eq!(EyeColor::FollowSong.next(), EyeColor::Gold);
+    }
+
+    #[test]
+    fn appearance_picker_places_beside_mochi_without_overlap() {
+        // 1. Main Window: Mochi perched on right side of dock -> full-size popup to the LEFT, >=14pt gap.
+        let main_screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 800.0));
+        let main_hit = Rect::from_min_max(pos2(970.0, 682.0), pos2(1032.0, 730.0));
+        let (pos, align, compact) = appearance_picker_placement(main_hit, main_screen);
+        assert!(!compact, "Main window should use full-size appearance picker");
+        assert_eq!(align, egui::Align2::RIGHT_BOTTOM);
+        assert!(pos.x <= main_hit.left() - 14.0 + 0.01, "Popup right edge must stay clear of Mochi's left flank");
+
+        // 2. Mini View Pill (414×158), centered Mochi -> compact popup to the LEFT, vertically centered, >=8pt gap.
+        let pill_screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(414.0, 158.0));
+        let pill_hit = Rect::from_min_max(pos2(187.0, 53.0), pos2(227.0, 84.0));
+        let (pos, align, compact) = appearance_picker_placement(pill_hit, pill_screen);
+        assert!(compact, "Mini View Pill must use compact picker so it fits inside 158pt height");
+        assert_eq!(align, egui::Align2::RIGHT_CENTER);
+        assert!(pos.x <= pill_hit.left() - 8.0 + 0.01);
+        assert!((pos.y - pill_screen.center().y).abs() < 0.01);
+
+        // 3. Mini View Pill, left-aligned Mochi -> compact popup flips cleanly to the RIGHT of Mochi!
+        let pill_left_hit = Rect::from_min_max(pos2(112.0, 53.0), pos2(152.0, 84.0));
+        let (pos, align, compact) = appearance_picker_placement(pill_left_hit, pill_screen);
+        assert!(compact);
+        assert_eq!(align, egui::Align2::LEFT_CENTER);
+        assert!(pos.x >= pill_left_hit.right() + 8.0 - 0.01);
     }
 
     #[test]
@@ -10251,7 +10964,6 @@ mod tests {
             ("12_dj", Mood::Dj),
             ("13_disco", Mood::Disco),
             ("14_max_vol", Mood::MaxVol),
-            ("15_mute", Mood::Mute),
         ];
 
         for &(name, mood) in moods {
@@ -10275,7 +10987,6 @@ mod tests {
             ("06_grumpy", CuteAction::Grumpy),
             ("07_pounce", CuteAction::Pounce),
             ("08_starstruck", CuteAction::Starstruck),
-            ("09_startled", CuteAction::Startled),
             ("10_left_paw", CuteAction::LeftPaw),
             ("11_right_paw", CuteAction::RightPaw),
             ("12_both_paws", CuteAction::BothPaws),

@@ -13,8 +13,8 @@ android {
         applicationId = "com.muziz.tv"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.2.1"
 
         ndk {
             // Support both 64-bit (modern Google TV / Shield) and 32-bit (Mi Box S / Chromecast Google TV / Sony / TCL).

@@ -16,7 +16,7 @@ echo "==> 2. Building Android TV Universal APK..."
 cd "$ROOT"
 gradle assembleRelease
 
-VER="1.2.0"
+VER="1.2.1"
 OUT_DIR="/Users/datnguyen/Desktop/ytm-rs-custom/AndroidTV"
 mkdir -p "$OUT_DIR"
 cp "$ROOT/app/build/outputs/apk/release/app-release.apk" "$OUT_DIR/Muziz-TV-${VER}-universal.apk"
