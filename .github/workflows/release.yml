@@ -18,14 +18,12 @@ permissions:
 
 jobs:
   macos:
-    # Use macos-15-intel: acquires in ~5s (macos-15 arm64 runners frequently hit 15m capacity
-    # queue cancellations) and builds both x86_64 natively and aarch64 via cross-compilation.
+    # Run BOTH architectures sequentially on ONE single macos-15-intel runner (no matrix!).
+    # Requesting 2 concurrent macOS runners on GitHub Free frequently causes the 2nd job to hit
+    # GitHub's 15-minute runner acquisition timeout ("The job was not acquired by Runner of type
+    # hosted"). One runner shares checkout/crates/cache and stays well within the 6h job limit.
     runs-on: macos-15-intel
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [aarch64, x86_64]
-    name: macOS (${{ matrix.arch }})
+    name: macOS (aarch64 + x86_64)
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
@@ -43,66 +41,61 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.arch }}-apple-darwin
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: muziz-macos-intel-${{ matrix.arch }}
+          key: muziz-macos-intel-all
 
-      - name: Run unit tests
-        if: matrix.arch == 'x86_64'
+      - name: Run unit tests (x86_64)
         run: cargo test --locked --target x86_64-apple-darwin -- update::tests autostart::tests mascot::tests sponsorblock::tests turntable::tests automix::tests reverb::tests sing::tests
 
-      - name: Build release binary
-        env:
-          YTM_VERSION: ${{ steps.ver.outputs.version }}
-          YTM_BUILD_NUMBER: ${{ steps.ver.outputs.build_num }}
-        run: cargo build --release --locked --target ${{ matrix.arch }}-apple-darwin
-
-      - name: Package Muziz DMG & Portable ZIP
-        env:
-          ARCH: ${{ matrix.arch }}
-          VERSION: ${{ steps.ver.outputs.version }}
-          YTM_BUILD_NUMBER: ${{ steps.ver.outputs.build_num }}
-          YTM_SIGN_IDENTITY: "-"
-        run: |
-          bin="target/$ARCH-apple-darwin/release/ytm-rs"
-          stage="out/dmg-$ARCH"
-          dmg="out/Muziz-$VERSION-macos-$ARCH.dmg"
-          mkdir -p "$stage"
-          sh macos/bundle.sh "$bin" "$VERSION" "$stage"
-          ln -s /Applications "$stage/Applications"
-          for try in 1 2 3; do
-            hdiutil create -volname "Muziz" -srcfolder "$stage" -ov -format UDZO "$dmg" && break
-            sleep 10
-          done
-          test -f "$dmg"
-
-          pdir="Muziz-portable-$VERSION-macos-$ARCH"
-          mkdir -p "out/$pdir"
-          sh macos/bundle.sh "$bin" "$VERSION" "out/$pdir" portable
-          cp README.md LICENSE "out/$pdir/"
-          ditto -c -k --norsrc --keepParent "out/$pdir" "out/$pdir.zip"
-
-      - name: Upload directly to GitHub Release
-        # Upload straight to the release with retries instead of routing through the flaky
-        # Actions ArtifactService (which caused CreateArtifact request timeouts).
+      - name: Build, package & upload macOS (aarch64 & x86_64)
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ steps.ver.outputs.tag }}
           VERSION: ${{ steps.ver.outputs.version }}
-          ARCH: ${{ matrix.arch }}
+          YTM_VERSION: ${{ steps.ver.outputs.version }}
+          YTM_BUILD_NUMBER: ${{ steps.ver.outputs.build_num }}
+          YTM_SIGN_IDENTITY: "-"
         run: |
-          dmg="out/Muziz-$VERSION-macos-$ARCH.dmg"
-          zip="out/Muziz-portable-$VERSION-macos-$ARCH.zip"
-          ls -lh "$dmg" "$zip"
+          set -euo pipefail
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --title "Muziz $VERSION" --generate-notes --latest || true
           fi
-          for try in 1 2 3; do
-            gh release upload "$TAG" "$dmg" "$zip" --clobber && break
-            echo "Upload attempt $try failed; retrying in 10s..."
-            sleep 10
+
+          for ARCH in aarch64 x86_64; do
+            echo "=== Building $ARCH-apple-darwin ==="
+            cargo build --release --locked --target "$ARCH-apple-darwin"
+
+            bin="target/$ARCH-apple-darwin/release/ytm-rs"
+            stage="out/dmg-$ARCH"
+            dmg="out/Muziz-$VERSION-macos-$ARCH.dmg"
+            rm -rf "$stage" "$dmg"
+            mkdir -p "$stage"
+            sh macos/bundle.sh "$bin" "$VERSION" "$stage"
+            ln -s /Applications "$stage/Applications"
+            for try in 1 2 3; do
+              hdiutil create -volname "Muziz" -srcfolder "$stage" -ov -format UDZO "$dmg" && break
+              sleep 10
+            done
+            test -f "$dmg"
+
+            pdir="Muziz-portable-$VERSION-macos-$ARCH"
+            zip="out/$pdir.zip"
+            rm -rf "out/$pdir" "$zip"
+            mkdir -p "out/$pdir"
+            sh macos/bundle.sh "$bin" "$VERSION" "out/$pdir" portable
+            cp README.md LICENSE "out/$pdir/"
+            ditto -c -k --norsrc --keepParent "out/$pdir" "$zip"
+            ls -lh "$dmg" "$zip"
+
+            for try in 1 2 3; do
+              gh release upload "$TAG" "$dmg" "$zip" --clobber && break
+              echo "Upload attempt $try for $ARCH failed; retrying in 10s..."
+              sleep 10
+            done
           done
+
           gh release edit "$TAG" --draft=false --latest || true
