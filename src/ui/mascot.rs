@@ -5718,6 +5718,7 @@ pub fn paint_on_toolbar(
 
 /// Paint Mochi scaled proportionally by `scale_mult` (e.g. `0.65` on Mini View — scaling Mochi,
 /// whiskers, sleep `z z z`, particles, and comic speech bubble uniformly).
+#[allow(dead_code)]
 pub fn paint_on_toolbar_scaled(
     st: &mut MascotState,
     ui: &mut Ui,

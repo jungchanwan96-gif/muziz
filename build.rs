@@ -10,6 +10,19 @@ fn main() {
     // older macOS, which it checks before tapping.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,CoreAudio");
+        // Link Clang's compiler-rt (`libclang_rt.osx.a`, universal arm64+x86_64) so Objective-C
+        // `@available(...)` runtime checks (`___isPlatformVersionAtLeast`) inside `ggml-metal`
+        // resolve cleanly even when rustc passes `-nodefaultlibs` during cross-compilation.
+        if let Ok(out) = std::process::Command::new("clang").arg("--print-resource-dir").output()
+            && out.status.success()
+        {
+            let dir = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            let darwin_lib = std::path::PathBuf::from(dir).join("lib").join("darwin");
+            if darwin_lib.join("libclang_rt.osx.a").is_file() {
+                println!("cargo:rustc-link-search=native={}", darwin_lib.display());
+                println!("cargo:rustc-link-lib=static=clang_rt.osx");
+            }
+        }
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {

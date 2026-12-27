@@ -36,6 +36,7 @@ pub fn model_path(data_dir: &Path) -> PathBuf {
 }
 
 /// True when the Whisper model is already downloaded and intact on disk.
+#[allow(dead_code)]
 pub fn model_ready(data_dir: &Path) -> bool {
     std::fs::metadata(model_path(data_dir)).is_ok_and(|m| m.len() >= MIN_MODEL_BYTES)
 }
@@ -99,8 +100,9 @@ pub async fn ensure_model(
 
     let total = resp.content_length().unwrap_or(59_707_625);
     let part = dest.with_extension("bin.part");
-    let mut file = std::fs::File::create(&part)
+    let raw_file = std::fs::File::create(&part)
         .context("Không thể tạo file tạm cho model AI")?;
+    let mut file = std::io::BufWriter::with_capacity(256 * 1024, raw_file);
 
     use std::io::Write;
     let mut resp = resp;
@@ -277,7 +279,11 @@ pub fn transcribe_words(
     params.set_split_on_word(true);
     params.set_suppress_blank(true);
     params.set_suppress_nst(true);
-    params.set_no_speech_thold(0.65);
+    // Singing over loud live/remix backing tracks needs a looser speech gate than dictation
+    // so Whisper doesn't skip melodic chorus lines or reverberant live vocals.
+    params.set_no_speech_thold(0.85);
+    params.set_logprob_thold(-1.2);
+    params.set_entropy_thold(2.8);
     params.set_print_special(false);
     params.set_print_progress(false);
     params.set_print_realtime(false);
@@ -512,8 +518,8 @@ pub fn align_lyrics_to_words(
 
     // Global Needleman-Wunsch DP between `l_words` (rows) and `recognized` (cols).
     // 0 = diag, 1 = up (skip lyric word), 2 = left (skip whisper word)
-    let m = l_words.len();
-    let n = recognized.len();
+    let m = l_words.len().min(2_500);
+    let n = recognized.len().min(3_500);
     let gap_l = -0.85f32;
     let gap_r = -0.55f32;
 

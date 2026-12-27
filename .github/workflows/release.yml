@@ -62,11 +62,10 @@ jobs:
           YTM_BUILD_NUMBER: ${{ steps.ver.outputs.build_num }}
           YTM_SIGN_IDENTITY: "-"
           GGML_NATIVE: "OFF"
+          CARGO_PROFILE_RELEASE_LTO: "thin"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4"
         run: |
           set -euo pipefail
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --title "Muziz $VERSION" --generate-notes --latest || true
-          fi
 
           for ARCH in aarch64 x86_64; do
             echo "=== Building $ARCH-apple-darwin ==="
@@ -99,6 +98,10 @@ jobs:
             cp README.md LICENSE "out/$pdir/"
             ditto -c -k --norsrc --keepParent "out/$pdir" "$zip"
             ls -lh "$dmg" "$zip"
+
+            if ! gh release view "$TAG" >/dev/null 2>&1; then
+              gh release create "$TAG" --title "Muziz $VERSION" --generate-notes --latest || true
+            fi
 
             for try in 1 2 3; do
               gh release upload "$TAG" "$dmg" "$zip" --clobber && break
