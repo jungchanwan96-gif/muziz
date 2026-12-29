@@ -269,26 +269,32 @@ unsafe extern "C" fn vt_output_callback(
         if !base.is_null() && w > 0 && h > 0 && stride >= w * 4 {
             let step = state.max_width.map_or(1, |mw| (w / mw.max(1)).max(1));
             let (ow, oh) = (w / step, h / step);
-            let mut pixels = vec![egui::Color32::BLACK; ow * oh];
+            let total = ow * oh;
+            // Allocate without redundant 8.3 MB zero-fill at 1080p, writing every pixel directly
+            // into spare capacity (halves RAM write traffic per decoded frame).
+            let mut pixels: Vec<egui::Color32> = Vec::with_capacity(total);
+            let spare = &mut pixels.spare_capacity_mut()[..total];
             if step == 1 {
                 for y in 0..h {
                     let src_row = std::slice::from_raw_parts(base.add(y * stride), w * 4);
-                    let dst_row = &mut pixels[y * w..(y + 1) * w];
+                    let dst_row = &mut spare[y * w..(y + 1) * w];
                     // Tight slice-to-slice BGRA -> opaque RGBA swizzle auto-vectorizes to ARM64 NEON.
                     for (dst, px) in dst_row.iter_mut().zip(src_row.chunks_exact(4)) {
-                        *dst = egui::Color32::from_rgb(px[2], px[1], px[0]);
+                        dst.write(egui::Color32::from_rgb(px[2], px[1], px[0]));
                     }
                 }
             } else {
                 for oy in 0..oh {
                     let src_row = std::slice::from_raw_parts(base.add(oy * step * stride), w * 4);
-                    let dst_row = &mut pixels[oy * ow..(oy + 1) * ow];
+                    let dst_row = &mut spare[oy * ow..(oy + 1) * ow];
                     for (ox, dst) in dst_row.iter_mut().enumerate() {
                         let off = ox * step * 4;
-                        *dst = egui::Color32::from_rgb(src_row[off + 2], src_row[off + 1], src_row[off]);
+                        dst.write(egui::Color32::from_rgb(src_row[off + 2], src_row[off + 1], src_row[off]));
                     }
                 }
             }
+            // SAFETY: every element in `0..total` (`oh * ow`) was written above.
+            pixels.set_len(total);
             state.ready.push(Frame {
                 pts,
                 image: egui::ColorImage { size: [ow, oh], source_size: egui::vec2(ow as f32, oh as f32), pixels },

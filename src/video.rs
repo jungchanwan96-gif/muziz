@@ -21,9 +21,9 @@ use crate::innertube::{HlsVariant, VideoSource, VideoStream};
 /// Half-VSync lead tolerance (4 ms) so a frame whose PTS lands right before the display refresh
 /// isn't delayed an entire 16.67 ms refresh interval (eliminating 3:2 / double-frame judder).
 const VSYNC_LEAD: f64 = 0.004;
-/// Number of upcoming compressed HLS segments / MP4 fragments prefetched concurrently (~10-14 s
-/// of buffered video for ~3 MB RAM, eliminating mid-playback network stalls).
-const PREFETCH_AHEAD: usize = 2;
+/// Number of upcoming compressed HLS segments / MP4 fragments prefetched concurrently (~15-20 s
+/// of buffered video for ~4-5 MB RAM, eliminating mid-playback network stalls).
+const PREFETCH_AHEAD: usize = 3;
 /// Decoded this far behind the clock, a frame isn't worth converting: it would never show.
 const LATE: f64 = 0.05;
 /// The clock this far before what's waiting to show is a seek back.
@@ -48,37 +48,73 @@ fn record_bandwidth(bytes: usize, elapsed: Duration) {
     VIDEO_BW_BPS.store(next, Ordering::Relaxed);
 }
 
-/// Adaptive decoded-frame queue capacity: keeps decoded RGBA memory under ~115 MB at 1080p
-/// while compressed prefetch (`PREFETCH_AHEAD = 2` segments) absorbs network jitter.
+/// Adaptive decoded-frame queue capacity: keeps ~0.8-1.2 s of decoded RGBA cushion ahead of
+/// playback so micro-jitter in decode or GPU upload never freezes a frame, while compressed
+/// multi-threaded prefetch (`PREFETCH_AHEAD = 3` segments) absorbs network jitter.
 fn max_ready(height: u32) -> usize {
     if height >= 1080 {
-        14
+        24
     } else if height >= 720 {
-        20
+        30
     } else {
-        28
+        36
+    }
+}
+
+/// Dedicated 2-worker Tokio runtime for video networking so `PREFETCH_AHEAD` segment/fragment
+/// downloads genuinely run concurrently while the video thread decodes frames or waits for queue room.
+fn video_runtime() -> anyhow::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("video-net")
+        .enable_all()
+        .build()
+        .map_err(Into::into)
+}
+
+/// Waits for a background prefetch task to finish while polling `cancel` every 5 ms so seeks,
+/// pauses, and tab switches abort in-flight downloads immediately instead of stalling.
+fn await_prefetch<T: Send + 'static>(
+    rt: &tokio::runtime::Runtime,
+    handle: tokio::task::JoinHandle<anyhow::Result<T>>,
+    cancel: impl Fn() -> bool,
+) -> Option<anyhow::Result<T>> {
+    while !handle.is_finished() {
+        if cancel() {
+            handle.abort();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    match rt.block_on(handle) {
+        Ok(res) => Some(res),
+        Err(e) => Some(Err(anyhow::anyhow!("prefetch task failed: {e}"))),
     }
 }
 
 /// Adaptive bitrate (ABR) variant chooser for `"Auto"` mode.
-/// Downgrades immediately when buffer depth drops dangerously low or throughput dips below
-/// the active variant's bitrate; upgrades with hysteresis after consecutive stable segments
-/// and a healthy decoded buffer so quality never oscillates.
+/// Downgrades only when real throughput drops below the active tier (or BOTH decoded frames
+/// AND compressed prefetch are starved on a borderline link); upgrades with hysteresis after
+/// consecutive stable segments and a healthy decoded buffer so quality never oscillates.
 fn pick_abr_variant(
     variants: &[HlsVariant],
     cur_idx: usize,
     ewma_bps: u64,
     ready_frames: usize,
     ready_cap: usize,
+    prefetched_ready: usize,
     stable_segs: u32,
 ) -> Option<usize> {
     if variants.len() <= 1 || ewma_bps == 0 {
         return None;
     }
     let cur_bw = variants[cur_idx].bandwidth.max(400_000);
-    // Only treat a low decoded frame buffer as starvation after at least one segment has decoded;
-    // right at startup (`stable_segs == 0`, `ready_frames == 0`), avoid falsely downgrading on fast links.
-    let low_buffer = stable_segs >= 1 && ready_frames <= 3;
+    // Only treat a low decoded frame buffer as network starvation when NO prefetched segment is
+    // already sitting in RAM AND measured bandwidth isn't vastly above the current tier.
+    let low_buffer = stable_segs >= 2
+        && ready_frames <= 3
+        && prefetched_ready == 0
+        && ewma_bps < cur_bw.saturating_mul(2);
     if cur_idx > 0 && (low_buffer || ewma_bps < cur_bw.saturating_mul(11) / 10) {
         let fitting = variants[..cur_idx]
             .iter()
@@ -88,7 +124,7 @@ fn pick_abr_variant(
             return Some(target);
         }
     }
-    if cur_idx + 1 < variants.len() && stable_segs >= 2 && ready_frames >= (ready_cap / 2).max(4) {
+    if cur_idx + 1 < variants.len() && stable_segs >= 3 && ready_frames >= (ready_cap / 2).max(4) {
         if let Some(target) = variants
             .iter()
             .enumerate()
@@ -966,7 +1002,7 @@ fn run_hls(
     shared: &Shared,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(!initial_segments.is_empty(), "no HLS video segments");
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let rt = video_runtime()?;
     let mut cur_variant = active_variant.min(variants.len().saturating_sub(1));
     let mut cur_height = variants.get(cur_variant).map_or(stream.height, |v| v.height);
     shared.current_height.store(cur_height, Ordering::Relaxed);
@@ -976,6 +1012,8 @@ fn run_hls(
     if let Some(v) = variants.get(cur_variant) {
         playlist_cache.insert(v.url.clone(), segments.clone());
     }
+    type PlaylistJob = tokio::task::JoinHandle<anyhow::Result<Vec<(f64, String)>>>;
+    let mut abr_playlist_job: Option<(usize, String, PlaylistJob)> = None;
     log::info!(
         "video: {}x{} HLS ({}), {} segments, {} variants",
         stream.width,
@@ -1049,26 +1087,35 @@ fn run_hls(
             continue;
         }
 
-        // Between-segment Auto ABR check: seamlessly switch quality tier to match live throughput.
+        // Between-segment Auto ABR check: fetch target variant playlist asynchronously on the
+        // background runtime so quality transitions NEVER block H.264 decoding.
+        if abr_playlist_job.as_ref().is_some_and(|(_, _, h)| h.is_finished()) {
+            let (_idx, url, handle) = abr_playlist_job.take().unwrap();
+            if let Ok(Ok(segs)) = rt.block_on(handle)
+                && !segs.is_empty()
+            {
+                playlist_cache.insert(url, segs);
+            }
+        }
         if auto && variants.len() > 1 && next < segments.len() {
             let ready_now = shared.frames.lock().unwrap().len();
+            let prefetched_ready = prefetch.iter().filter(|(_, h)| h.is_finished()).count();
             let ewma = estimated_bandwidth_bps();
-            if let Some(target_idx) = pick_abr_variant(variants, cur_variant, ewma, ready_now, ready_cap, stable_segs) {
+            if let Some(target_idx) = pick_abr_variant(variants, cur_variant, ewma, ready_now, ready_cap, prefetched_ready, stable_segs) {
                 let target = &variants[target_idx];
                 let new_segs = if let Some(cached) = playlist_cache.get(&target.url) {
                     Some(cached.clone())
                 } else {
-                    match rt.block_on(fetch_hls_playlist(http, &target.url)) {
-                        Ok(s) if !s.is_empty() => {
-                            playlist_cache.insert(target.url.clone(), s.clone());
-                            Some(s)
+                    if abr_playlist_job.as_ref().is_none_or(|(i, _, _)| *i != target_idx) {
+                        if let Some((_, _, old)) = abr_playlist_job.take() {
+                            old.abort();
                         }
-                        Ok(_) => None,
-                        Err(e) => {
-                            log::debug!("video: ABR playlist fetch failed for {}p ({e:#})", target.height);
-                            None
-                        }
+                        let http_bg = http.clone();
+                        let url_bg = target.url.clone();
+                        let h = rt.spawn(async move { fetch_hls_playlist(&http_bg, &url_bg).await });
+                        abr_playlist_job = Some((target_idx, target.url.clone(), h));
                     }
+                    None
                 };
                 if let Some(new_segs) = new_segs {
                     let target_time = starts[next];
@@ -1110,12 +1157,17 @@ fn run_hls(
             fill_prefetch(&rt, &mut prefetch, &segments, next);
         }
         let raw = if let Some(h) = current_handle {
-            match rt.block_on(h) {
-                Ok(Ok((bytes, elapsed))) => {
+            match await_prefetch(&rt, h, || {
+                shared.stop.load(Ordering::Relaxed)
+                    || shared.paused.load(Ordering::Relaxed)
+                    || seek_target_starts(&starts, idx, clock_secs(status, shared), showing_from(last_out)).is_some()
+            }) {
+                Some(Ok((bytes, elapsed))) => {
                     record_bandwidth(bytes.len(), elapsed);
                     bytes
                 }
-                _ => {
+                None => continue,
+                Some(Err(_)) => {
                     let t0 = Instant::now();
                     match download_segment(&rt, http, &segments[idx].1, || {
                         shared.stop.load(Ordering::Relaxed)
@@ -1198,6 +1250,9 @@ fn run_hls(
         }
     }
     cancel_prefetch(&mut prefetch);
+    if let Some((_, _, h)) = abr_playlist_job.take() {
+        h.abort();
+    }
     Ok(())
 }
 
@@ -1339,7 +1394,7 @@ fn download_segment(rt: &tokio::runtime::Runtime, http: &reqwest::Client, url: &
 }
 
 fn run_mp4(stream: &VideoStream, stream_url: &str, init_end: u64, index: (u64, u64), http: &reqwest::Client, status: &AudioStatus, shared: &Shared) -> anyhow::Result<()> {
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let rt = video_runtime()?;
     // One for all of the video's requests: once on the second host, each goes there.
     let url = RefCell::new(stream_url.to_owned());
     let download = |from: u64, to: u64| Download { rt: &rt, http, url: &url, from, to, resp: None, tries: 0 };
@@ -1433,11 +1488,19 @@ fn run_mp4(stream: &VideoStream, stream_url: &str, init_end: u64, index: (u64, u
         // If fragment `cur_idx` was already prefetched in the background, decode straight from RAM
         // with zero network stall; otherwise stream-decode chunks as they arrive.
         let mut prefetched_bytes: Option<Vec<u8>> = None;
-        if let Some(h) = prefetched_handle
-            && let Ok(Ok((buf, elapsed))) = rt.block_on(h)
-        {
-            record_bandwidth(buf.len(), elapsed);
-            prefetched_bytes = Some(buf);
+        if let Some(h) = prefetched_handle {
+            match await_prefetch(&rt, h, || {
+                shared.stop.load(Ordering::Relaxed)
+                    || shared.paused.load(Ordering::Relaxed)
+                    || seek_target_starts(&starts, cur_idx, clock_secs(status, shared), showing_from(last_out)).is_some()
+            }) {
+                Some(Ok((buf, elapsed))) => {
+                    record_bandwidth(buf.len(), elapsed);
+                    prefetched_bytes = Some(buf);
+                }
+                None => continue,
+                Some(Err(_)) => {}
+            }
         }
 
         if let Some(bytes) = prefetched_bytes {
@@ -1536,10 +1599,15 @@ fn run_mp4(stream: &VideoStream, stream_url: &str, init_end: u64, index: (u64, u
 }
 
 /// Where to start decoding over when the clock has jumped: back before what's waiting to
-/// show, or on past the fragment/segment being decoded, `current`.
+/// show, or significantly ahead past the fragment/segment being decoded (`current`).
+/// Normal playback crossing a segment boundary (`clock` within `1.5s` of `showing_from`)
+/// must NEVER trigger a false seek restart that wipes buffered frames and resets VideoToolbox.
 fn seek_target_starts(starts: &[f64], current: usize, clock: f64, showing_from: f64) -> Option<usize> {
     let at = starts.partition_point(|&s| s <= clock).saturating_sub(1);
-    (clock < showing_from - SEEK_BACK || (at > current && current < starts.len())).then_some(at)
+    let back = clock < showing_from - SEEK_BACK;
+    let ahead_jump = current < starts.len()
+        && (at > current + 1 || (at > current && clock > showing_from + 1.5));
+    (back || ahead_jump).then_some(at)
 }
 
 #[cfg(test)]
@@ -2110,6 +2178,11 @@ mod tests {
         assert_eq!(seek_target(&fragments, 1, 4.0, 7.0), Some(0));
         // Just behind what's ready is no seek.
         assert_eq!(seek_target(&fragments, 1, 6.8, 7.0), None);
+        // Normal playback crossing the segment boundary (showing 11.6s, clock 12.3s) must NOT
+        // falsely reset the decoder and wipe buffered frames!
+        assert_eq!(seek_target(&fragments, 1, 12.3, 11.6), None);
+        // Jumping 2+ segments ahead always seeks immediately.
+        assert_eq!(seek_target(&fragments, 1, 18.2, 11.6), Some(3));
         // Past the last fragment, there's nothing further to go to.
         assert_eq!(seek_target(&fragments, 5, 29.0, 28.0), None);
     }
@@ -2236,25 +2309,44 @@ mod tests {
 
     #[test]
     fn abr_switches_cleanly_with_hysteresis_and_bounds_ram() {
-        assert_eq!(max_ready(1080), 14);
-        assert_eq!(max_ready(720), 20);
-        assert_eq!(max_ready(480), 28);
+        assert_eq!(max_ready(1080), 24);
+        assert_eq!(max_ready(720), 30);
+        assert_eq!(max_ready(480), 36);
         let variants = vec![
             HlsVariant { width: 640, height: 360, fps: 30, bandwidth: 600_000, url: "u360".into() },
             HlsVariant { width: 1280, height: 720, fps: 60, bandwidth: 2_500_000, url: "u720".into() },
             HlsVariant { width: 1920, height: 1080, fps: 60, bandwidth: 5_000_000, url: "u1080".into() },
         ];
-        // Healthy bandwidth + 2 stable segments + healthy buffer -> upgrades 720p -> 1080p.
-        assert_eq!(pick_abr_variant(&variants, 1, 9_000_000, 12, 20, 2), Some(2));
-        // Only 1 stable segment so far -> waits before upgrading (no flapping).
-        assert_eq!(pick_abr_variant(&variants, 1, 9_000_000, 12, 20, 1), None);
+        // Healthy bandwidth + 3 stable segments + healthy buffer -> upgrades 720p -> 1080p.
+        assert_eq!(pick_abr_variant(&variants, 1, 9_000_000, 16, 30, 2, 3), Some(2));
+        // Only 2 stable segments so far -> waits before upgrading (no flapping).
+        assert_eq!(pick_abr_variant(&variants, 1, 9_000_000, 16, 30, 2, 2), None);
         // Startup segment (`stable_segs == 0`, `ready_frames == 0`) on fast network must NOT falsely downgrade!
-        assert_eq!(pick_abr_variant(&variants, 2, 19_000_000, 0, 14, 0), None);
-        // Low buffer at 1080p after playback started -> downgrades immediately.
-        assert_eq!(pick_abr_variant(&variants, 2, 4_000_000, 2, 14, 5), Some(1));
+        assert_eq!(pick_abr_variant(&variants, 2, 19_000_000, 0, 24, 0, 0), None);
+        // Fast 39 Mbps connection with a brief low decoded queue must NOT falsely downgrade!
+        assert_eq!(pick_abr_variant(&variants, 2, 39_000_000, 2, 24, 0, 5), None);
+        // Prefetched segment already waiting in RAM means network is ahead -> never low_buffer downgrade.
+        assert_eq!(pick_abr_variant(&variants, 2, 6_000_000, 2, 24, 1, 5), None);
+        // Low buffer + empty prefetch + borderline bandwidth -> downgrades immediately.
+        assert_eq!(pick_abr_variant(&variants, 2, 4_000_000, 2, 24, 0, 5), Some(1));
         // Slow network at 1080p -> steps down to 360p directly.
-        assert_eq!(pick_abr_variant(&variants, 2, 900_000, 8, 14, 3), Some(0));
+        assert_eq!(pick_abr_variant(&variants, 2, 900_000, 8, 24, 0, 3), Some(0));
         // Marginal network at 720p (between 1.1x and 1.45x of 1080p) -> stays put cleanly.
-        assert_eq!(pick_abr_variant(&variants, 1, 4_000_000, 14, 20, 5), None);
+        assert_eq!(pick_abr_variant(&variants, 1, 4_000_000, 16, 30, 2, 5), None);
+    }
+
+    #[test]
+    fn background_prefetch_runs_while_decode_thread_sleeps() {
+        let rt = video_runtime().expect("multi-thread video runtime");
+        let handle = rt.spawn(async {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            anyhow::Ok(42usize)
+        });
+        // Simulate decode thread sleeping in `wait_room_or_seek` WITHOUT calling `rt.block_on`.
+        // On the old `new_current_thread()` runtime this task would stay stuck forever!
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(handle.is_finished(), "background prefetch must complete while decode thread sleeps");
+        let res = await_prefetch(&rt, handle, || false).expect("not cancelled").expect("ok");
+        assert_eq!(res, 42);
     }
 }
