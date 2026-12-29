@@ -3307,7 +3307,8 @@ mod tests {
 
     #[test]
     fn the_lyrics_proxy_comes_from_the_environment() {
-        assert_eq!(lyrics_proxy(None).as_deref(), Some(LYRICS_PROXY));
+        let configured = crate::source_health::lyrics_urls("better_lyrics_proxy", LYRICS_PROXY).into_iter().next();
+        assert_eq!(lyrics_proxy(None), configured);
         assert_eq!(lyrics_proxy(Some("http://127.0.0.1:8787")).as_deref(), Some("http://127.0.0.1:8787/"));
         assert_eq!(lyrics_proxy(Some(" http://127.0.0.1:8787/ ")).as_deref(), Some("http://127.0.0.1:8787/"));
         for off in ["", "  ", "off", "OFF", " Off "] {
@@ -3317,7 +3318,7 @@ mod tests {
 
     #[test]
     fn the_api_is_asked_directly_only_when_switched_on() {
-        let built_in = Some(LYRICS_PROXY.to_owned());
+        let built_in = lyrics_proxy(None);
         assert_eq!(lyrics_route(None, None), LyricsRoute { proxy: built_in.clone(), direct: false });
         for on in ["1", "true", "TRUE", "on", " On "] {
             assert_eq!(lyrics_route(None, Some(on)), LyricsRoute { proxy: built_in.clone(), direct: true }, "{on:?}");
@@ -3933,8 +3934,11 @@ Two");
     #[ignore]
     async fn smoke_lyrics_1_better_lyrics_proxy() {
         let t0 = std::time::Instant::now();
+        let Some(url) = lyrics_proxy(None) else {
+            eprintln!("[OK] Better Lyrics Proxy: disabled in config/sources.json (skipped)");
+            return;
+        };
         let http = crate::proxy::http();
-        let url = lyrics_proxy(None).expect("lyrics proxy enabled");
         let resp = http.get(&url).timeout(Duration::from_secs(8)).send().await.expect("proxy reachable");
         assert!(resp.status().is_success(), "proxy HTTP {}", resp.status());
         eprintln!("[OK] Better Lyrics Proxy: HTTP {} ({} ms)", resp.status(), t0.elapsed().as_millis());
