@@ -370,7 +370,7 @@ pub fn transcribe_words(
     _pcm_16k: &[f32],
     _lang_hint: Option<&str>,
     _initial_prompt: &str,
-    _on_progress: impl Fn(i32) + Send + Sync + 'static,
+    _on_progress: impl Fn(i32) + Send + std::marker::Sync + 'static,
 ) -> Result<Vec<TimedWord>> {
     anyhow::bail!("Căn lời AI cục bộ hiện chỉ hỗ trợ macOS")
 }
