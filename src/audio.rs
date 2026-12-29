@@ -192,7 +192,7 @@ pub struct AudioStatus {
     /// Real-time 4-stage AI Sound Enhancer (EQ + HF Exciter + M/S Widener + -0.5 dB Limiter).
     ai_sound: Arc<ai_sound::AiSoundParams>,
     /// Real-time Spatial Audio DSP (Mid/Side + Haas + Binaural HRTF + Early Reflections).
-    spatial: Arc<spatial::SpatialParams>,
+    pub spatial: Arc<spatial::SpatialParams>,
     /// Playback speed, applied to each song as it plays.
     speed: Arc<tempo::Speed>,
     /// Synced-lyrics final sung line end timestamp (ms) for `outro_lyric_gen`, letting Automix

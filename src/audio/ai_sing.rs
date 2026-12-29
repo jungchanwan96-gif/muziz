@@ -81,12 +81,18 @@ fn cache_path(data_dir: &Path, video_id: &str) -> PathBuf {
     cache_dir(data_dir).join(format!("{safe}.mzs"))
 }
 
+/// True when this build target supports local ONNX/CoreML MDX-Net inference (Apple Silicon).
+pub const AI_SUPPORTED: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+
 /// Ensure `UVR_MDXNET_1_9703.onnx` is downloaded, reporting progress strings.
 pub async fn ensure_model(
     http: &reqwest::Client,
     data_dir: &Path,
     mut on_progress: impl FnMut(String),
 ) -> Result<PathBuf> {
+    if !AI_SUPPORTED {
+        anyhow::bail!("AI tách giọng MDX-Net chỉ hỗ trợ máy Mac Apple Silicon (M1–M4); đang dùng chế độ DSP giữ bass");
+    }
     let dest = model_path(data_dir);
     if std::fs::metadata(&dest).is_ok_and(|m| m.len() >= MIN_MODEL_BYTES) {
         return Ok(dest);
@@ -833,7 +839,7 @@ fn resample_zero_phase(src: &[f32], src_sr: u32, dst_sr: u32, dst_len: usize) ->
 
 // ------------------------------------------------------------------ ONNX Runtime CoreML/CPU Inference
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn run_mdx_chunk(
     session: &mut ort::session::Session,
     stft: &mut MdxStft,
@@ -863,7 +869,7 @@ fn run_mdx_chunk(
 
 /// Separate a full stereo track progressively into phase-exact `(Instrumental, Vocals)` chunks
 /// inside `stem`, prioritizing the live playhead chunk first so AI Studio engages in ~1–2 seconds.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 pub fn separate_progressive(
     model_file: &Path,
     left_native: &[f32],
@@ -1019,7 +1025,7 @@ pub fn separate_progressive(
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 pub fn separate_progressive(
     _model_file: &Path,
     _left_native: &[f32],
@@ -1028,7 +1034,7 @@ pub fn separate_progressive(
     _data_dir: &Path,
     _on_progress: impl FnMut(usize, usize),
 ) -> Result<()> {
-    anyhow::bail!("Tách giọng AI cục bộ hiện chỉ hỗ trợ macOS")
+    anyhow::bail!("AI tách giọng MDX-Net chỉ hỗ trợ máy Mac Apple Silicon (M1–M4); đang dùng chế độ DSP giữ bass")
 }
 
 /// Decode an entire audio source into planar stereo `(left, right)` clamped to `MAX_STEM_SECS`.
@@ -1170,7 +1176,7 @@ mod tests {
         assert!(vocal_rms < 1e-3, "1000 Hz vocal must be >60 dB gone even with 317-sample seek shift, got {vocal_rms}");
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     #[test]
     #[ignore = "requires local UVR_MDXNET_1_9703.onnx file"]
     fn smoke_mdx_onnx_coreml_inference() {

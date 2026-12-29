@@ -1,6 +1,6 @@
 [package]
 name = "ytm-rs"
-version = "1.8.1"
+version = "1.8.2"
 edition = "2024"
 license = "GPL-3.0-only"
 repository = "https://github.com/jungchanwan96-gif/muziz"
@@ -112,13 +112,17 @@ openssl = { version = "0.10", features = ["vendored"] }
 keyring = { version = "3.6.3", features = ["apple-native"] }
 # Local Metal-accelerated Whisper AI lyrics aligner (ggml-base-q5_1 ~57 MB, downloaded on demand).
 whisper-rs = { version = "0.16", features = ["metal"] }
-# Local CoreML/ONNX AI vocal separator for Muziz Sing (UVR_MDXNET_1_9703.onnx ~29.7 MB, downloaded on demand).
-ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "coreml", "tls-native"] }
 # The traffic lights on the app's own top row (ui/titlebar.rs), the Dock icon (dock_icon.rs),
 # and the menu bar and the Dock's reopen (macos.rs).
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSBitmapImageRep", "NSButton", "NSControl", "NSEvent", "NSGraphics", "NSImage", "NSImageRep", "NSMenu", "NSMenuItem", "NSResponder", "NSScreen", "NSView", "NSWindow", "NSWorkspace"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSAppleEventDescriptor", "NSAppleEventManager", "NSGeometry", "NSObjCRuntime", "NSProcessInfo", "NSString", "NSUserDefaults"] }
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+# Local CoreML/ONNX AI vocal separator for Muziz Sing & AI Object Spatial (UVR_MDXNET_1_9703.onnx ~29.7 MB).
+# Scoped to Apple Silicon because ort-sys 2.0.0-rc.15 only ships prebuilt macOS static binaries for aarch64;
+# Intel x86_64 Macs seamlessly use the bass-safe DSP Sing + KEMAR 360° Spatial fallback.
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "coreml", "tls-native"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 # Recognize song: recording what plays (capture.rs). Newer than rodio's own cpal, for its

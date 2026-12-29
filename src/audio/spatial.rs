@@ -192,6 +192,10 @@ impl SpatialParams {
         self.bits.store(s.to_bits(), Ordering::Relaxed);
     }
 
+    pub fn load(&self) -> Settings {
+        Settings::from_bits(self.bits.load(Ordering::Relaxed))
+    }
+
     pub fn set_ai_active(&self, active: bool) {
         self.ai_active.store(active, Ordering::Relaxed);
     }

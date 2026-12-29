@@ -2999,7 +2999,7 @@ impl Backend {
         let vid = video_id.to_owned();
         let still_wanted = || {
             self.audio.status.wanted_gen.load(Ordering::Relaxed) == generation
-                && self.audio.status.sing.load().enabled
+                && (self.audio.status.sing.load().enabled || self.audio.status.spatial.load().enabled)
         };
         if !still_wanted() {
             return Resp::AiSingDone { generation };
@@ -3092,7 +3092,7 @@ impl Backend {
                 anyhow::bail!("Âm thanh quá ngắn để tách giọng AI");
             }
             if audio.status.wanted_gen.load(Ordering::Relaxed) != generation
-                || !audio.status.sing.load().enabled
+                || (!audio.status.sing.load().enabled && !audio.status.spatial.load().enabled)
             {
                 return Ok(());
             }
