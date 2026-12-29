@@ -956,6 +956,10 @@ pub struct App {
     ai_sound: crate::audio::ai_sound::Settings,
     /// Real-time Apple Music Sing-style vocal separator (vocal level & separation profile).
     sing: crate::audio::sing::Settings,
+    /// `(generation, video_id)` for which local MDX-Net AI vocal separation was requested.
+    ai_sing_asked: Option<(u64, String)>,
+    /// Live status banner shown inside the Muziz Sing popover (`(generation, status, ai_live)`).
+    ai_sing_status: Option<(u64, String, bool)>,
     /// Playback speed: whether it's on (saved, and it puts a button in the player bar),
     /// and the speed (not saved: 1× each launch).
     tempo_on: bool,
@@ -973,8 +977,9 @@ pub struct App {
     handoff: bool,
     /// The sleep timer, when it's set (not saved).
     sleep: Option<Sleep>,
-    /// SponsorBlock segments for a video, and when one was last skipped.
+    /// SponsorBlock segments for a video, prefetched cache, and when one was last skipped.
     segments: Option<(String, Vec<crate::sponsorblock::Segment>)>,
+    segments_cache: std::collections::HashMap<String, Vec<crate::sponsorblock::Segment>>,
     segment_skipped: f64,
     /// A-B repeat's stretch, and when it last went back to its start.
     ab_loop: Option<ab_loop::AbLoop>,
@@ -1639,6 +1644,8 @@ impl App {
                     .unwrap_or(crate::audio::sing::DEFAULT_VOCAL_LEVEL),
                 mode: get("sing_mode").as_deref().map(crate::audio::sing::SingMode::from_key).unwrap_or_default(),
             },
+            ai_sing_asked: None,
+            ai_sing_status: None,
             tempo_on: get("tempo").is_some_and(|v| v == "1"),
             speed: 1.0,
             keep_pitch: get("keep_pitch").is_none_or(|v| v == "1"),
@@ -1646,6 +1653,7 @@ impl App {
             reverb: 0,
             reverb_room: get("reverb_room").map(|v| crate::audio::reverb::RoomSize::from_key(&v)).unwrap_or_default(),
             segments: None,
+            segments_cache: Default::default(),
             segment_skipped: f64::NEG_INFINITY,
             ab_loop: None,
             loop_sought: None,

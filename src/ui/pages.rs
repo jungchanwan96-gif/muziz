@@ -6188,174 +6188,6 @@ pub(super) fn liner_eq_panel(app: &mut App, ui: &mut Ui, width: f32) {
     }
 }
 
-/// Liner-style AI Sound Enhancer popover panel (4-stage Hi-Res DSP control).
-pub(super) fn ai_sound_panel(app: &mut App, ui: &mut Ui, width: f32) {
-    use crate::audio::ai_sound::{AiSoundMode, DEFAULT_INTENSITY};
-    let vi = eq_is_vi();
-    let before = app.ai_sound;
-
-    ui.set_width(width);
-    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-
-    // 1. Header: Row 1 = "AI Sound" + Hi-Res badge (left) & Liner toggle (right);
-    //            Row 2 = Subtitle below (full width, zero overlap with toggle).
-    let sub_str = if vi {
-        "Tái tạo độ thoáng & chi tiết âm thanh thời gian thực"
-    } else {
-        "Real-time Hi-Res clarity & harmonic restoration"
-    };
-    let toggle_col_w = 56.0;
-    let tg = ui.painter().layout_no_wrap("AI Sound".to_owned(), theme::semibold(15.5), theme::text());
-    let title_w = tg.size().x;
-    let sg = ui.painter().layout(sub_str.to_owned(), theme::regular(11.5), theme::text_dim(), width);
-    let sub_y = 28.0;
-    let hdr_h = (sub_y + sg.size().y + 2.0).max(46.0);
-    let (hdr_rect, _) = ui.allocate_exact_size(vec2(width, hdr_h), Sense::hover());
-    ui.painter().galley(pos2(hdr_rect.left(), hdr_rect.top() + 3.0), tg, theme::text());
-
-    // Subtle Hi-Res pill badge next to title (glows softly when enabled)
-    let badge_rect = Rect::from_min_size(pos2(hdr_rect.left() + title_w + 8.0, hdr_rect.top() + 4.0), vec2(46.0, 17.0));
-    let badge_fill = if app.ai_sound.enabled {
-        theme::with_alpha(APP_ICON_ACCENT, 0.28)
-    } else {
-        theme::glass(0.08)
-    };
-    let badge_stroke = if app.ai_sound.enabled {
-        theme::with_alpha(APP_ICON_ACCENT_HOVER, 0.72)
-    } else {
-        theme::glass(0.10)
-    };
-    ui.painter().rect_filled(badge_rect, 8.5, badge_fill);
-    ui.painter().rect_stroke(badge_rect, 8.5, egui::Stroke::new(1.0, badge_stroke), egui::StrokeKind::Inside);
-    let badge_col = if app.ai_sound.enabled { Color32::WHITE } else { theme::text_faint() };
-    let bg = ui.painter().layout_no_wrap("HI-RES".to_owned(), theme::semibold(9.5), badge_col);
-    ui.painter().galley(pos2(badge_rect.center().x - bg.size().x * 0.5, badge_rect.center().y - bg.size().y * 0.5), bg, badge_col);
-
-    ui.painter().galley(pos2(hdr_rect.left(), hdr_rect.top() + sub_y), sg, theme::text_dim());
-
-    let mut toggle_ui = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(
-        pos2(hdr_rect.right() - toggle_col_w, hdr_rect.top()),
-        pos2(hdr_rect.right(), hdr_rect.top() + 24.0),
-    )));
-    toggle_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        liner_toggle(ui, &mut app.ai_sound.enabled, "AI Sound");
-    });
-
-    ui.add_space(12.0);
-
-    // 2. Mode Segmented Tabs (`Cân bằng` | `Rõ lời` | `Trầm ấm`)
-    let tabs_h = 34.0;
-    let (tabs_rect, _) = ui.allocate_exact_size(vec2(width, tabs_h), Sense::hover());
-    ui.painter().rect_filled(tabs_rect, 10.0, theme::glass(0.055));
-    ui.painter().rect_stroke(tabs_rect, 10.0, egui::Stroke::new(1.0, theme::glass(0.08)), egui::StrokeKind::Inside);
-    let (active_fill, active_rim, active_fg) = theme::active_tab_colors(ui.ctx());
-    let inner_tabs = tabs_rect.shrink(3.0);
-    let tab_w = inner_tabs.width() / AiSoundMode::ALL.len() as f32;
-    let active_idx = AiSoundMode::ALL.iter().position(|&m| m == app.ai_sound.mode).unwrap_or(0) as f32;
-    let slide_idx = theme::anim_spring_tier(ui.ctx(), ui.scope_id().with("ai-sound-tab-slide"), active_idx, theme::SpringTier::Tap);
-    let pill_r = Rect::from_min_size(pos2(inner_tabs.left() + slide_idx * tab_w, inner_tabs.top()), vec2(tab_w, inner_tabs.height()));
-    let pill_fill = if app.ai_sound.enabled { active_fill } else { theme::glass(0.15) };
-    let pill_stroke = if app.ai_sound.enabled { active_rim } else { theme::glass(0.14) };
-    ui.painter().rect_filled(pill_r, 7.0, pill_fill);
-    ui.painter().rect_stroke(pill_r, 7.0, egui::Stroke::new(1.0, pill_stroke), egui::StrokeKind::Inside);
-    for (idx, mode) in AiSoundMode::ALL.into_iter().enumerate() {
-        let tr = Rect::from_min_size(pos2(inner_tabs.left() + idx as f32 * tab_w, inner_tabs.top()), vec2(tab_w, inner_tabs.height()));
-        let active = app.ai_sound.mode == mode;
-        let resp = ui
-            .interact(tr, ui.scope_id().with(("ai-sound-mode", idx)), Sense::click())
-            .on_hover_text(mode.desc(vi))
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
-        if !active && h > 0.0 {
-            ui.painter().rect_filled(tr, 7.0, theme::glass(0.07 * h));
-        }
-        let col = if active {
-            if app.ai_sound.enabled { active_fg } else { Color32::WHITE }
-        } else {
-            theme::lerp_color(theme::text_dim(), theme::text(), h)
-        };
-        let font = if active { theme::semibold(12.5) } else { theme::regular(12.5) };
-        let g = ui.painter().layout_no_wrap(mode.label(vi).to_owned(), font, col);
-        ui.painter().galley(pos2(tr.center().x - g.size().x * 0.5, tr.center().y - g.size().y * 0.5), g, col);
-        if resp.clicked() {
-            app.ai_sound.mode = mode;
-            app.ai_sound.enabled = true;
-        }
-    }
-
-    ui.add_space(7.0);
-    let desc_g = ui.painter().layout(app.ai_sound.mode.desc(vi).to_owned(), theme::regular(11.5), theme::text_faint(), width);
-    let (dr, _) = ui.allocate_exact_size(vec2(width, desc_g.size().y), Sense::hover());
-    ui.painter().galley(dr.min, desc_g, theme::text_faint());
-
-    ui.add_space(12.0);
-
-    // 3. Intensity Slider (`0%` – `100%`, default `70%`, double-click to reset)
-    let lbl_h = 18.0;
-    let (lr, _) = ui.allocate_exact_size(vec2(width, lbl_h), Sense::hover());
-    let int_lbl = if vi { "Cường độ tái tạo" } else { "Enhancement intensity" };
-    let lg = ui.painter().layout_no_wrap(int_lbl.to_owned(), theme::semibold(12.5), theme::text());
-    ui.painter().galley(pos2(lr.left(), lr.top()), lg, theme::text());
-    let pct = (app.ai_sound.intensity.clamp(0.0, 1.0) * 100.0).round() as u32;
-    let pg = ui.painter().layout_no_wrap(format!("{pct}%"), theme::semibold(12.5), if app.ai_sound.enabled { Color32::WHITE } else { theme::text_dim() });
-    ui.painter().galley(pos2(lr.right() - pg.size().x, lr.top()), pg, if app.ai_sound.enabled { Color32::WHITE } else { theme::text_dim() });
-
-    ui.add_space(6.0);
-    let slider_h = 24.0;
-    let (srect, sresp) = ui.allocate_exact_size(vec2(width, slider_h), Sense::click_and_drag());
-    let sresp = sresp
-        .on_hover_text(if vi { "Kéo để chỉnh cường độ · Nhấp đúp về 70%" } else { "Drag to adjust · Double-click for 70%" })
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let track_l = srect.left() + 7.0;
-    let track_r = srect.right() - 7.0;
-    if sresp.double_clicked() {
-        app.ai_sound.intensity = DEFAULT_INTENSITY;
-    } else if (sresp.dragged() || sresp.clicked())
-        && let Some(p) = sresp.interact_pointer_pos()
-    {
-        let v = ((p.x - track_l) / (track_r - track_l).max(1.0)).clamp(0.0, 1.0);
-        app.ai_sound.intensity = (v * 100.0).round() / 100.0;
-        if !app.ai_sound.enabled {
-            app.ai_sound.enabled = true;
-        }
-    }
-    let sh = theme::anim_bool(ui.ctx(), sresp.id.with("h"), sresp.hovered() || sresp.dragged(), 0.12);
-    let frac = app.ai_sound.intensity.clamp(0.0, 1.0);
-    let cy = srect.center().y;
-    let thumb_x = egui::lerp(track_l..=track_r, frac);
-    widgets::paint_unified_slider(ui.painter(), track_l, track_r, cy, track_l, thumb_x, sh, app.accent_color(), app.ai_sound.enabled, false);
-
-    ui.add_space(10.0);
-
-    // 4. Compact Studio Mastering DSP pipeline pills
-    let stages = ["Dyn EQ", "Transient", "DSEE", "LR4 M/S", "-0.5 dB"];
-    let gap = 4.0;
-    let chip_w = (width - gap * (stages.len() - 1) as f32) / stages.len() as f32;
-    let (cr, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
-    for (idx, lbl) in stages.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(cr.left() + idx as f32 * (chip_w + gap), cr.top()), vec2(chip_w, 22.0));
-        let fill = if app.ai_sound.enabled {
-            theme::with_alpha(APP_ICON_ACCENT, 0.14)
-        } else {
-            theme::glass(0.05)
-        };
-        let stroke = if app.ai_sound.enabled {
-            theme::with_alpha(APP_ICON_ACCENT_HOVER, 0.34)
-        } else {
-            theme::glass(0.07)
-        };
-        ui.painter().rect_filled(r, 6.0, fill);
-        ui.painter().rect_stroke(r, 6.0, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
-        let col = if app.ai_sound.enabled { theme::with_alpha(Color32::WHITE, 0.88) } else { theme::text_faint() };
-        let g = ui.painter().layout_no_wrap((*lbl).to_owned(), theme::regular(9.5), col);
-        ui.painter().galley(pos2(r.center().x - g.size().x * 0.5, r.center().y - g.size().y * 0.5), g, col);
-    }
-
-    if app.ai_sound != before {
-        app.sync_ai_sound();
-    }
-}
-
 /// Apple Music Sing-style popover opened from the Sing button right beside Lyrics in the player bar:
 /// real-time vocal volume slider (`0%` pure karaoke → `100%` full vocal), quick presets, and mode selector.
 pub(super) fn sing_panel(app: &mut App, ui: &mut Ui, width: f32) {
@@ -6367,11 +6199,12 @@ pub(super) fn sing_panel(app: &mut App, ui: &mut Ui, width: f32) {
     ui.set_width(width);
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
-    // 1. Header: Sing icon + "Muziz Sing" + KARAOKE pill + Liner toggle switch + subtitle.
+    // 1. Header: Sing icon + "Muziz Sing" + AI STUDIO / KARAOKE pill + Liner toggle switch + subtitle.
+    let ai_live = app.sing.enabled && app.audio.sing_ai_active();
     let sub_str = if vi {
-        "Tách giọng ca sĩ thời gian thực · Giữ nguyên Bass & Stereo"
+        "Tách giọng AI chuẩn phòng thu · Giữ 100% Bass & Nhạc nền"
     } else {
-        "Real-time vocal attenuation · Preserves Bass & Stereo"
+        "Studio AI vocal separation · Preserves 100% Bass & Backing"
     };
     let toggle_col_w = 56.0;
     let tg = ui.painter().layout_no_wrap("Muziz Sing".to_owned(), theme::semibold(15.5), theme::text());
@@ -6391,7 +6224,9 @@ pub(super) fn sing_panel(app: &mut App, ui: &mut Ui, width: f32) {
     let title_x = hdr_rect.left() + 25.0;
     ui.painter().galley(pos2(title_x, hdr_rect.top() + 3.0), tg, theme::text());
 
-    let badge_rect = Rect::from_min_size(pos2(title_x + title_w + 8.0, hdr_rect.top() + 4.0), vec2(58.0, 17.0));
+    let badge_text = if ai_live { "AI STUDIO" } else { "KARAOKE" };
+    let badge_w = if ai_live { 64.0 } else { 58.0 };
+    let badge_rect = Rect::from_min_size(pos2(title_x + title_w + 8.0, hdr_rect.top() + 4.0), vec2(badge_w, 17.0));
     let badge_fill = if app.sing.enabled {
         theme::with_alpha(accent, 0.24)
     } else {
@@ -6405,7 +6240,7 @@ pub(super) fn sing_panel(app: &mut App, ui: &mut Ui, width: f32) {
     ui.painter().rect_filled(badge_rect, 8.5, badge_fill);
     ui.painter().rect_stroke(badge_rect, 8.5, egui::Stroke::new(1.0, badge_stroke), egui::StrokeKind::Inside);
     let badge_col = if app.sing.enabled { Color32::WHITE } else { theme::text_faint() };
-    let bg = ui.painter().layout_no_wrap("KARAOKE".to_owned(), theme::semibold(9.0), badge_col);
+    let bg = ui.painter().layout_no_wrap(badge_text.to_owned(), theme::semibold(9.0), badge_col);
     ui.painter().galley(pos2(badge_rect.center().x - bg.size().x * 0.5, badge_rect.center().y - bg.size().y * 0.5), bg, badge_col);
 
     ui.painter().galley(pos2(hdr_rect.left(), hdr_rect.top() + sub_y), sg, theme::text_dim());
@@ -6550,6 +6385,48 @@ pub(super) fn sing_panel(app: &mut App, ui: &mut Ui, width: f32) {
     let desc_g = ui.painter().layout(app.sing.mode.desc(vi).to_owned(), theme::regular(11.5), theme::text_faint(), width);
     let (dr, _) = ui.allocate_exact_size(vec2(width, desc_g.size().y), Sense::hover());
     ui.painter().galley(dr.min, desc_g, theme::text_faint());
+
+    // 5. Live AI / DSP Engine status pill while Muziz Sing is enabled
+    if app.sing.enabled {
+        let (status_line, is_ai) = if ai_live {
+            let extra = app
+                .ai_sing_status
+                .as_ref()
+                .filter(|(g, _, _)| *g == app.generation)
+                .map(|(_, s, _)| s.as_str());
+            match extra {
+                Some(s) if s.contains('%') => (format!("✦ {s}"), true),
+                _ => (
+                    if vi {
+                        "✦ AI Studio đang hoạt động · Bass & nhạc nền nguyên bản".to_owned()
+                    } else {
+                        "✦ Studio AI active · Full Bass & Instrumental".to_owned()
+                    },
+                    true,
+                ),
+            }
+        } else if let Some((_, s, _)) = app.ai_sing_status.as_ref().filter(|(g, _, _)| *g == app.generation) {
+            (format!("⏳ {s}"), false)
+        } else {
+            (
+                if vi {
+                    "DSP giữ bass & bù âm lượng đang chạy tạm".to_owned()
+                } else {
+                    "Bass-safe DSP fallback active".to_owned()
+                },
+                false,
+            )
+        };
+        ui.add_space(9.0);
+        let st_col = if is_ai { accent } else { theme::text_dim() };
+        let st_g = ui.painter().layout(status_line, theme::semibold(11.0), st_col, width - 16.0);
+        let (sr_rect, _) = ui.allocate_exact_size(vec2(width, st_g.size().y + 10.0), Sense::hover());
+        let st_fill = if is_ai { theme::with_alpha(accent, 0.14) } else { theme::glass(0.06) };
+        let st_rim = if is_ai { theme::with_alpha(accent, 0.42) } else { theme::glass(0.10) };
+        ui.painter().rect_filled(sr_rect, 8.0, st_fill);
+        ui.painter().rect_stroke(sr_rect, 8.0, egui::Stroke::new(1.0, st_rim), egui::StrokeKind::Inside);
+        ui.painter().galley(pos2(sr_rect.left() + 8.0, sr_rect.top() + 5.0), st_g, st_col);
+    }
 
     if app.sing != before {
         if app.sing.enabled && app.stereo.mono {
@@ -6728,43 +6605,14 @@ fn stereo_settings(app: &mut App, ui: &mut Ui) {
     divider(ui);
     let vi = eq_is_vi();
     let ai_before = app.ai_sound;
-    let ai_title = "AI Sound";
+    let ai_title = "Hi-Res Lossless";
     let ai_desc = if vi {
-        "Tái tạo âm thanh chuẩn Hi-Res 6 tầng thời gian thực: Dynamic EQ thích ứng · Phục hồi Transient · DSEE Harmonic Exciter chống chói · Phân tần LR4 M/S · True-Peak Limiter 4× (-0.5 dB)."
+        "Tái tạo dải siêu cao chuẩn DSEE (STFT), mở rộng độ động vi mô 3 dải, hài âm Analog 2× Oversampling và đầu ra 48 kHz nguyên bản."
     } else {
-        "Real-time 6-stage Hi-Res mastering engine: Adaptive Dynamic EQ · Micro-Transient Shaper · Dual-Band DSEE Exciter with Sibilance Guard · 3-Band LR4 M/S · 4× True-Peak Lookahead Limiter (-0.5 dB)."
+        "STFT DSEE high-frequency restoration, 3-band micro-dynamic expansion, 2× oversampled analog harmonics, and native 48 kHz path."
     };
     setting_row(ui, ai_title, Some(ai_desc), |ui| {
         toggle(ui, &mut app.ai_sound.enabled, ai_title);
-    });
-    ui.add_enabled_ui(app.ai_sound.enabled, |ui| {
-        divider(ui);
-        let mode_title = if vi { "Chế độ AI Sound" } else { "AI Sound mode" };
-        setting_row(ui, mode_title, Some(app.ai_sound.mode.desc(vi)), |ui| {
-            let btn = dropdown_button(ui, app.ai_sound.mode.label(vi), 180.0, mode_title);
-            widgets::menu_popup(&btn).show(|ui| {
-                widgets::menu_body(ui, 180.0);
-                for mode in crate::audio::ai_sound::AiSoundMode::ALL {
-                    if option_row(ui, mode.label(vi), mode == app.ai_sound.mode).clicked() {
-                        app.ai_sound.mode = mode;
-                        ui.close();
-                    }
-                }
-            });
-        });
-        divider(ui);
-        let int_title = if vi { "Cường độ AI Sound" } else { "AI Sound intensity" };
-        let int_desc = if vi {
-            "Điều chỉnh mượt mức độ tác động của cả 6 tầng xử lý Hi-Res (mặc định 70%)."
-        } else {
-            "Smoothly scales all 6 real-time Hi-Res mastering stages (default 70%)."
-        };
-        setting_row_wide(ui, int_title, Some(int_desc), SLIDER_W, |ui| {
-            let mut pct = (app.ai_sound.intensity * 100.0).round();
-            if step_slider(ui, &mut pct, (0.0, 100.0, 5.0), Some(70.0), |v| format!("{}%", v.round() as u32), int_title).changed() {
-                app.ai_sound.intensity = (pct / 100.0).clamp(0.0, 1.0);
-            }
-        });
     });
     if app.ai_sound != ai_before {
         app.sync_ai_sound();

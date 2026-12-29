@@ -1,6 +1,6 @@
 [package]
 name = "ytm-rs"
-version = "1.7.0"
+version = "1.8.1"
 edition = "2024"
 license = "GPL-3.0-only"
 repository = "https://github.com/jungchanwan96-gif/muziz"
@@ -112,6 +112,8 @@ openssl = { version = "0.10", features = ["vendored"] }
 keyring = { version = "3.6.3", features = ["apple-native"] }
 # Local Metal-accelerated Whisper AI lyrics aligner (ggml-base-q5_1 ~57 MB, downloaded on demand).
 whisper-rs = { version = "0.16", features = ["metal"] }
+# Local CoreML/ONNX AI vocal separator for Muziz Sing (UVR_MDXNET_1_9703.onnx ~29.7 MB, downloaded on demand).
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "coreml", "tls-native"] }
 # The traffic lights on the app's own top row (ui/titlebar.rs), the Dock icon (dock_icon.rs),
 # and the menu bar and the Dock's reopen (macos.rs).
 objc2 = "0.6"

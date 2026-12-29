@@ -2414,7 +2414,12 @@ pub(super) fn spatial_menu_items(app: &mut App, ui: &mut Ui) {
 fn spatial_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accent: Color32, dot_floor: f32) {
     let on = app.spatial.enabled && !app.stereo.mono;
     let tip = if on {
-        crate::tr!("player-spatial-on", mode = app.spatial.mode.label())
+        let base = crate::tr!("player-spatial-on", mode = app.spatial.mode.label());
+        if app.audio.spatial_ai_active() {
+            format!("{base} · AI Object 3D")
+        } else {
+            base
+        }
     } else {
         crate::tr!("player-spatial-off").to_owned()
     };
@@ -2519,22 +2524,24 @@ fn sing_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accent
     });
 }
 
-/// The player bar's AI Sound button (right beside Spatial Audio): opens the 4-stage
-/// Hi-Res AI Sound Enhancer popover (`Balanced` / `Vocal` / `Bass` + Intensity slider).
+/// The player bar's Hi-Res Lossless button (right beside Spatial Audio): single click
+/// toggles the master-tuned Hi-Res Lossless restoration engine directly ON/OFF.
 fn ai_sound_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, accent: Color32, dot_floor: f32) {
     let on = app.ai_sound.enabled;
     let vi = crate::i18n::current().starts_with("vi");
-    let pct = (app.ai_sound.intensity.clamp(0.0, 1.0) * 100.0).round() as u32;
-    let tip = if on {
-        format!("AI Sound · {} ({pct}%)", app.ai_sound.mode.label(vi))
-    } else if vi {
-        "AI Sound · Tắt".to_owned()
-    } else {
-        "AI Sound · Off".to_owned()
+    let tip = match (on, vi) {
+        (true, true) => "Hi-Res Lossless · Đang bật (48 kHz)",
+        (false, true) => "Hi-Res Lossless · Tắt",
+        (true, false) => "Hi-Res Lossless · On (48 kHz)",
+        (false, false) => "Hi-Res Lossless · Off",
     };
-    let resp = named(ui.interact(r, ui.scope_id().with("ai-sound-bar"), Sense::click()), &tip)
-        .on_hover_text(&tip)
+    let resp = named(ui.interact(r, ui.scope_id().with("ai-sound-bar"), Sense::click()), tip)
+        .on_hover_text(tip)
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        app.ai_sound.enabled = !app.ai_sound.enabled;
+        app.sync_ai_sound();
+    }
     let h_raw = widgets::icon_hover(ui.ctx(), resp.id, resp.hovered());
     let h = h_raw.clamp(0.0, 1.0);
     if h > 0.0 {
@@ -2548,14 +2555,6 @@ fn ai_sound_button(app: &mut App, ui: &mut Ui, r: Rect, size: f32, rest: f32, ac
     if on {
         widgets::paint_active_dot(ui.painter(), pos2(r.center().x, (r.bottom() + 3.0).min(dot_floor)), accent_lit);
     }
-    let popup = widgets::panel_popup(&resp, 14, 10.0)
-        .align(egui::RectAlign::TOP_END)
-        .align_alternatives(&[egui::RectAlign::BOTTOM_END]);
-    popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        let inner_w = 336.0;
-        ui.set_width(inner_w);
-        super::pages::ai_sound_panel(app, ui, inner_w);
-    });
 }
 
 /// The player bar's Equalizer button (replacing Speed & Effects): opens Liner's 10-band

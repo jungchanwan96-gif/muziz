@@ -138,6 +138,8 @@ pub enum Req {
     SyncPairOffset { mv_id: String, studio_id: String },
     /// Align unsynced plain lyrics directly against the track's audio stream via local Metal Whisper AI.
     AlignLyricsAi { video_id: String, plain: crate::lyrics::Lyrics, duration_ms: i32 },
+    /// Separate studio vocal stem via local CoreML/ONNX MDX-Net AI for Muziz Sing.
+    SeparateVocalsAi { video_id: String, generation: u64, playhead_secs: f64 },
     /// The animated cover standing in for a song's cover, if it has one.
     Canvas(Track),
     /// Resolve and download a track ahead of time so skipping to it is instant.
@@ -214,6 +216,7 @@ impl Req {
             Req::Segments { .. } => "SponsorBlock",
             Req::SyncMvOffset { .. } | Req::SyncPairOffset { .. } => "MV Audio Sync",
             Req::AlignLyricsAi { .. } => "AI căn lời",
+            Req::SeparateVocalsAi { .. } => "Muziz Sing AI",
             Req::ArtistPicture { .. } => crate::tr!("discord-artist-photo"),
             Req::LyricsExtras { .. } => crate::tr!("settings-translation"),
             Req::Art { .. } => crate::tr!("discord-album-art"),
@@ -253,7 +256,7 @@ impl Req {
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::SongRating { .. } | Req::Art { .. } | Req::Radio { smart: true, .. } | Req::Prefetch { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::PrefetchLyrics(_) | Req::Segments { .. } | Req::SyncMvOffset { .. } | Req::SyncPairOffset { .. } | Req::AlignLyricsAi { .. } | Req::ArtistPicture { .. } | Req::MusicVideo(_) | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::Related { .. } | Req::Reachable | Req::KeptListed { .. })
+        matches!(self, Req::Suggest { .. } | Req::Account | Req::Channels | Req::ServerQueue | Req::SongRating { .. } | Req::Art { .. } | Req::Radio { smart: true, .. } | Req::Prefetch { .. } | Req::StageNext { .. } | Req::GaplessStarted { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::PrefetchLyrics(_) | Req::Segments { .. } | Req::SyncMvOffset { .. } | Req::SyncPairOffset { .. } | Req::AlignLyricsAi { .. } | Req::SeparateVocalsAi { .. } | Req::ArtistPicture { .. } | Req::MusicVideo(_) | Req::LyricsExtras { .. } | Req::Comments { .. } | Req::CommentsPage { .. } | Req::CommentAction { .. } | Req::Related { .. } | Req::Reachable | Req::KeptListed { .. })
     }
 }
 
@@ -601,6 +604,12 @@ pub enum Resp {
     AiAlignDone { video_id: String, aligned: crate::lyrics::Lyrics },
     /// AI alignment could not align this track (shown as a gentle toast).
     AiAlignFailed { video_id: String, reason: String },
+    /// Live status update while downloading MDX-Net AI model or progressively separating vocals.
+    AiSingProgress { generation: u64, status: String, ai_live: bool },
+    /// Completed studio AI vocal separation for `generation`.
+    AiSingDone { generation: u64 },
+    /// AI vocal separation failed (fallback DSP remains active smoothly).
+    AiSingFailed { video_id: String, generation: u64, reason: String },
     /// Who submitted a song's saved Unison lyrics, found after they were shown crediting
     /// Unison alone: each source's credit.
     UnisonCredit { video_id: String, credits: Vec<(lyrics::Provider, lyrics::UnisonCredit)> },
@@ -2011,6 +2020,9 @@ impl Backend {
                 Req::AlignLyricsAi { video_id, plain, duration_ms } => {
                     self.run_ai_lyrics_align(&video_id, plain, duration_ms).await
                 }
+                Req::SeparateVocalsAi { video_id, generation, playhead_secs } => {
+                    self.run_ai_vocal_separate(&video_id, generation, playhead_secs).await
+                }
                 Req::ArtistPicture { id, name } => {
                     let found = ytm::search_cards(api, &name, ytm::Filter::Artists, false).await?;
                     Resp::ArtistPicture { pic: artist_pic(&found, &id, &name), id }
@@ -2983,6 +2995,157 @@ impl Backend {
         }
     }
 
+    async fn run_ai_vocal_separate(&self, video_id: &str, generation: u64, playhead_secs: f64) -> Resp {
+        let vid = video_id.to_owned();
+        let still_wanted = || {
+            self.audio.status.wanted_gen.load(Ordering::Relaxed) == generation
+                && self.audio.status.sing.load().enabled
+        };
+        if !still_wanted() {
+            return Resp::AiSingDone { generation };
+        }
+
+        // Resolve external catalog IDs (am:/sp:/zg:/dz:/sc:) to the active stream's actual
+        // YouTube/audio ID when `self.current` is already open for this playing generation.
+        let (effective_vid, preopened_shared) = {
+            let cur = self.current.lock().unwrap();
+            match cur.as_ref() {
+                Some((id, s)) if id == &vid => (id.clone(), Some(s.clone())),
+                Some((id, s)) if crate::model::is_external_id(&vid) => (id.clone(), Some(s.clone())),
+                _ => (vid.clone(), None),
+            }
+        };
+        let vid = effective_vid;
+
+        // Fast path: already separated & cached on disk (< 30 ms, instant AI studio karaoke).
+        if let Some(cached) = crate::audio::ai_sing::StemTrack::load_from_disk(&self.data_dir, &vid, 0) {
+            if still_wanted() {
+                let ph = (playhead_secs.max(0.0) * cached.sample_rate as f64).round() as usize;
+                cached.set_playhead(ph);
+                self.audio.set_sing_stem(generation, Some(cached));
+            }
+            return Resp::AiSingDone { generation };
+        }
+
+        let send_progress = |status: String, ai_live: bool| {
+            let _ = self.tx.send(Resp::AiSingProgress {
+                generation,
+                status,
+                ai_live,
+            });
+            (self.wake)();
+        };
+
+        let model_file = match crate::audio::ai_sing::ensure_model(&self.http(), &self.data_dir, |s| {
+            send_progress(s, false);
+        })
+        .await
+        {
+            Ok(p) => p,
+            Err(e) => return Resp::AiSingFailed { video_id: vid, generation, reason: format!("{e:#}") },
+        };
+
+        if !still_wanted() {
+            return Resp::AiSingDone { generation };
+        }
+
+        send_progress("Đang chuẩn bị âm thanh cho AI tách giọng…".to_owned(), false);
+        let shared = {
+            let cur = preopened_shared.or_else(|| {
+                self.current.lock().unwrap().as_ref().filter(|(id, _)| id == &vid).map(|(_, s)| s.clone())
+            });
+            match cur {
+                Some(s) => s,
+                None => match tokio::time::timeout(std::time::Duration::from_secs(10), self.open_stream(&vid, true)).await {
+                    Ok(Ok(s)) => s,
+                    Ok(Err(e)) => {
+                        return Resp::AiSingFailed {
+                            video_id: vid,
+                            generation,
+                            reason: format!("Không mở được luồng nhạc: {e:#}"),
+                        };
+                    }
+                    Err(_) => {
+                        return Resp::AiSingFailed {
+                            video_id: vid,
+                            generation,
+                            reason: "Quá thời gian mở luồng nhạc".to_owned(),
+                        };
+                    }
+                },
+            }
+        };
+
+        let tx_prog = self.tx.clone();
+        let wake_prog = self.wake.clone();
+        let vid_prog = vid.clone();
+        let data_dir = self.data_dir.clone();
+        let audio = self.audio.clone();
+
+        let res = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+            let dec = stream::decoder(shared, false)
+                .map_err(|e| anyhow::anyhow!("Không giải mã được âm thanh: {e:#}"))?;
+            let ch = rodio::Source::channels(&dec).get() as usize;
+            let sr = rodio::Source::sample_rate(&dec).get();
+            let (left, right) = crate::audio::ai_sing::decode_planar_stereo(dec, ch, sr);
+            if left.len() < sr as usize * 2 {
+                anyhow::bail!("Âm thanh quá ngắn để tách giọng AI");
+            }
+            if audio.status.wanted_gen.load(Ordering::Relaxed) != generation
+                || !audio.status.sing.load().enabled
+            {
+                return Ok(());
+            }
+
+            let stem = Arc::new(crate::audio::ai_sing::StemTrack::new(
+                vid_prog.clone(),
+                sr,
+                left.len(),
+            ));
+            let ph_frame = (playhead_secs.max(0.0) * sr as f64).round() as usize;
+            stem.set_playhead(ph_frame);
+            // Publish the progressive stem handle BEFORE chunk 0 finishes so SingStemSource
+            // crossfades into studio AI the very instant the active chunk completes (~1 s).
+            audio.set_sing_stem(generation, Some(stem.clone()));
+
+            let _ = tx_prog.send(Resp::AiSingProgress {
+                generation,
+                status: "Đang tách giọng AI (CoreML)…".to_owned(),
+                ai_live: false,
+            });
+            (wake_prog)();
+
+            crate::audio::ai_sing::separate_progressive(
+                &model_file,
+                &left,
+                &right,
+                &stem,
+                &data_dir,
+                |done, total| {
+                    let pct = (done * 100) / total.max(1);
+                    let _ = tx_prog.send(Resp::AiSingProgress {
+                        generation,
+                        status: if done >= total {
+                            "AI tách giọng chuẩn phòng thu · Sẵn sàng".to_owned()
+                        } else {
+                            format!("AI đang tách giọng… {pct}% ({done}/{total} đoạn)")
+                        },
+                        ai_live: done >= 1,
+                    });
+                    (wake_prog)();
+                },
+            )?;
+            Ok(())
+        })
+        .await;
+
+        match res {
+            Ok(Ok(())) => Resp::AiSingDone { generation },
+            Ok(Err(e)) => Resp::AiSingFailed { video_id: vid, generation, reason: format!("{e:#}") },
+            Err(e) => Resp::AiSingFailed { video_id: vid, generation, reason: format!("Lỗi luồng AI Sing: {e}") },
+        }
+    }
+
     /// The song's length from its stream, for a track listed without one (some home,
     /// radio and queue rows). Without a duration Better Lyrics only finds plain lyrics,
     /// so wait for playback to resolve the stream, up to 15 s. The player's own duration
@@ -3283,7 +3446,14 @@ impl Backend {
                     // Pre-decode the first Tempo block and warm head blocks off the audio thread
                     // so the real-time callback never stalls on the network at handoff.
                     let song_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
-                    let tempo = Box::new(crate::audio::tempo::Tempo::new(decoder, this.audio.status.speed_arc(), std::time::Duration::ZERO, song_ms.clone()));
+                    let stemmed = crate::audio::ai_sing::SingStemSource::new(
+                        decoder,
+                        generation,
+                        std::time::Duration::ZERO,
+                        this.audio.status.sing.clone(),
+                        this.audio.status.sing_stem.clone(),
+                    );
+                    let tempo = Box::new(crate::audio::tempo::Tempo::new(stemmed, this.audio.status.speed_arc(), std::time::Duration::ZERO, song_ms.clone()));
                     shared2.warm_head(std::time::Duration::from_secs(1));
                     if valid() {
                         this.audio.send(AudioCmd::QueueNext { after, generation, tempo, song_ms, shared: shared2, fallback_duration_ms });

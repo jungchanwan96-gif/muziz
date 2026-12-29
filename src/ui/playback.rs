@@ -861,7 +861,27 @@ impl App {
         // Likewise a song's music video.
         let carried = if kept || (at.is_zero() && !swap) { None } else { self.playing_as().cloned() };
         // A link's time is a new play starting partway in: no picking up, as from 0:00.
-        let from = linked.unwrap_or(at);
+        let mut from = linked.unwrap_or(at);
+        // When SponsorBlock is enabled and we already prefetched segments for this track,
+        // start directly past any leading MV non-music intro so Automix crossfades cleanly
+        // straight into the music instead of jumping mid-fade 100 ms later!
+        let mut pre_skipped_intro = false;
+        let plays_listed_directly = !crate::model::is_external_id(&track.id)
+            && (carried.is_some() || self.song_of_current(&track).is_none());
+        if self.sponsorblock && from.is_zero() && !swap && !kept && plays_listed_directly {
+            let check_id = carried.as_ref().map(|s| s.id.as_str()).unwrap_or(track.id.as_str());
+            if let Some(segs) = self.segments_cache.get(check_id) {
+                let dur_opt = carried.as_ref().and_then(|s| s.duration).or(track.duration).map(f64::from);
+                if let Some(intro) = segs
+                    .iter()
+                    .find(|s| s.start <= 2.0 && s.end > 1.5 && dur_opt.is_none_or(|d| s.fits(d) && s.end < d - 5.0))
+                {
+                    from = Duration::from_secs_f64(intro.end);
+                    pre_skipped_intro = true;
+                    log::info!("sponsorblock: pre-skipping intro 0.0–{:.1} s for Automix", intro.end);
+                }
+            }
+        }
         self.queue.started();
         self.clear_staged();
         self.resume_at = None;
@@ -889,7 +909,7 @@ impl App {
             self.mascot.on_crossfade_transition();
         }
         self.audio.send(if do_handoff {
-            AudioCmd::Handoff
+            AudioCmd::Handoff { auto_end: self.handoff }
         } else if from.is_zero() {
             AudioCmd::Stop
         } else {
@@ -916,6 +936,11 @@ impl App {
         // Background art follows the track; lyrics and segments, what plays.
         self.request_art();
         self.refresh_lyrics(shown);
+        if pre_skipped_intro {
+            self.mv_intro_skipped = Some("Đã bỏ qua intro MV".to_owned());
+        }
+        self.sync_outro_lyric_end();
+        self.sync_outro_sb_end();
         self.top_up();
         if let Some(at) = resumed {
             self.toast(crate::tr!("status-resumed-at", time = super::fmt_time(at.as_secs() as u32)));
@@ -1018,13 +1043,21 @@ impl App {
         (self.speed - 1.0).abs() > 0.001 || self.transpose != 0 || self.reverb > 0
     }
 
-    /// Push Spatial Audio settings to the audio engine (automatically bypassed while Mono is on).
-    pub(super) fn sync_spatial(&self) {
+    /// Push Spatial Audio settings to the audio engine (automatically bypassed while Mono is on)
+    /// and trigger shared AI MDX-Net vocal/instrumental separation for AI Object 3D spatialization.
+    pub(super) fn sync_spatial(&mut self) {
         let mut effective = self.spatial;
         if self.stereo.mono {
             effective.enabled = false;
         }
         self.audio.set_spatial(effective);
+        if effective.enabled {
+            self.ensure_ai_sing_stem();
+        } else if !self.sing.enabled || self.stereo.mono {
+            self.ai_sing_asked = None;
+            self.ai_sing_status = None;
+            self.audio.set_sing_stem(0, None);
+        }
     }
 
     /// Push AI Sound settings to the audio engine (click-free 30 ms glide).
@@ -1032,13 +1065,104 @@ impl App {
         self.audio.set_ai_sound(self.ai_sound);
     }
 
-    /// Push Muziz Sing vocal separator settings to the audio engine (click-free 30 ms glide).
-    pub(super) fn sync_sing(&self) {
+    /// Push the current track's final synced lyric line end timestamp (ms) to the audio engine
+    /// so Automix can launch right after the singer finishes into an instrumental outro.
+    pub(super) fn sync_outro_lyric_end(&self) {
+        let Some(playing_id) = self.playing_id() else {
+            self.audio.set_outro_lyric_end(self.generation, None);
+            return;
+        };
+        let end_ms = self
+            .lyrics
+            .as_ref()
+            .filter(|(id, _)| id == playing_id)
+            .and_then(|(_, set)| {
+                let p = self.lyric_prefs.choose(playing_id, set)?;
+                let l = set.get(p)?;
+                if l.sync == crate::lyrics::Sync::None {
+                    return None;
+                }
+                l.lines
+                    .iter()
+                    .rev()
+                    .find(|line| !line.instrumental && !line.text.trim().is_empty())
+                    .and_then(|line| {
+                        let e = if line.dur > 0 { line.end() } else { line.start.saturating_add(3200) };
+                        (e > 0).then_some(e as u64)
+                    })
+            });
+        self.audio.set_outro_lyric_end(self.generation, end_ms);
+    }
+
+    /// Push a SponsorBlock non-music outro start timestamp (ms) to the audio engine so Automix
+    /// dissolves cleanly BEFORE hitting an MV outro skit/credits instead of cutting abruptly.
+    pub(super) fn sync_outro_sb_end(&self) {
+        if !self.sponsorblock {
+            self.audio.set_outro_sb_end(self.generation, None);
+            return;
+        }
+        let Some(playing_id) = self.playing_id() else {
+            self.audio.set_outro_sb_end(self.generation, None);
+            return;
+        };
+        let duration = self
+            .audio
+            .status
+            .duration()
+            .map(|d| d.as_secs_f64())
+            .or_else(|| self.playing_track().and_then(|t| t.duration).map(f64::from));
+        let end_ms = duration.and_then(|dur| {
+            let segs = self
+                .segments
+                .as_ref()
+                .filter(|(id, _)| id == playing_id)
+                .map(|(_, s)| s)
+                .or_else(|| self.segments_cache.get(playing_id))?;
+            segs.iter()
+                .filter(|s| s.fits(dur) && s.end >= dur - 1.5 && s.start > 15.0)
+                .map(|s| (s.start * 1000.0).round() as u64)
+                .min()
+        });
+        self.audio.set_outro_sb_end(self.generation, end_ms);
+    }
+
+    /// Push Muziz Sing vocal separator settings to the audio engine (click-free 30 ms glide)
+    /// and trigger studio AI MDX-Net vocal stem separation for the playing track when enabled.
+    pub(super) fn sync_sing(&mut self) {
         let mut effective = self.sing;
         if self.stereo.mono {
             effective.enabled = false;
         }
         self.audio.set_sing(effective);
+        if effective.enabled {
+            self.ensure_ai_sing_stem();
+        } else if !self.spatial.enabled || self.stereo.mono {
+            self.ai_sing_asked = None;
+            self.ai_sing_status = None;
+            self.audio.set_sing_stem(0, None);
+        }
+    }
+
+    /// Request local CoreML/ONNX MDX-Net vocal/instrumental separation for the playing track
+    /// when either Muziz Sing OR Spatial Audio (AI Object 3D) is enabled (deduplicated per
+    /// `(generation, video_id)` so Sing & Spatial share one single separation pass + disk cache).
+    pub(super) fn ensure_ai_sing_stem(&mut self) {
+        if (!self.sing.enabled && !self.spatial.enabled) || self.stereo.mono {
+            return;
+        }
+        let Some(video_id) = self.playing_id().map(str::to_owned) else { return };
+        let generation = self.generation;
+        if self.ai_sing_asked.as_ref().is_some_and(|(g, id)| *g == generation && id == &video_id) {
+            return;
+        }
+        self.ai_sing_asked = Some((generation, video_id.clone()));
+        self.ai_sing_status = Some((generation, "Đang khởi động AI tách giọng…".to_owned(), false));
+        let playhead_secs = self.current_at().as_secs_f64();
+        self.backend.request(Req::SeparateVocalsAi {
+            video_id,
+            generation,
+            playhead_secs,
+        });
     }
 
     /// Quick-toggle Muziz Sing (Karaoke vocal attenuation) on/off.
@@ -1216,6 +1340,8 @@ impl App {
         }
         self.request_art();
         self.refresh_lyrics(shown);
+        self.sync_outro_lyric_end();
+        self.sync_outro_sb_end();
         self.top_up();
         self.prefetch_next();
     }
@@ -1304,6 +1430,11 @@ impl App {
         }
         // What plays: a song version's segments are its own.
         let Some(video_id) = self.playing_id().map(str::to_owned) else { return };
+        if let Some(cached) = self.segments_cache.get(&video_id).cloned() {
+            self.segments = Some((video_id, cached));
+            self.sync_outro_sb_end();
+            return;
+        }
         self.backend.request(Req::Segments { video_id });
     }
 
@@ -1449,7 +1580,11 @@ impl App {
             // With A-B repeat, a skip to its end or past goes back to its start, as reaching
             // the end would; any other stays in the song, which doesn't finish while it loops.
             Some((start, end)) if pos >= end || seg.end >= end => self.loop_back(start),
-            None if seg.end >= duration - 1.0 => self.auto_advance(self.repeats_one()),
+            None if seg.end >= duration - 1.0 => {
+                self.handoff = true;
+                self.auto_advance(self.repeats_one());
+                self.handoff = false;
+            }
             _ => self.audio.send(AudioCmd::Seek(Duration::from_secs_f64(seg.end))),
         }
     }
@@ -1461,7 +1596,11 @@ impl App {
                 self.backend.request(Req::Prefetch { video_id: t.id.clone(), song_of: self.song_of(&t) });
             }
             // Warm upcoming track's lyrics in the background so Next / auto-advance shows lyrics in 0 ms.
-            self.backend.request(Req::PrefetchLyrics(t));
+            self.backend.request(Req::PrefetchLyrics(t.clone()));
+            // Warm upcoming track's SponsorBlock segments so MV intros skip BEFORE Automix starts.
+            if self.sponsorblock && !crate::model::is_external_id(&t.id) && !self.segments_cache.contains_key(&t.id) {
+                self.backend.request(Req::Segments { video_id: t.id });
+            }
         }
         self.prefetch_upcoming_music_video();
     }

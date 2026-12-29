@@ -56,11 +56,13 @@ impl RoomSize {
 }
 
 /// What the UI wants, read by the device's thread: the amount, 0 to 100, and the room,
-/// plus a transient pause-tail bloom flag triggered when pausing smoothly.
+/// plus transient pause-tail bloom & Automix contrast hall wash.
 #[derive(Default)]
 pub struct ReverbParams {
     bits: AtomicU32,
     pause_tail: AtomicBool,
+    /// Temporary silky Concert Hall wet mix (`0.0..=0.28`, f32 bits) for Automix contrast transitions.
+    automix_wash: AtomicU32,
 }
 
 impl ReverbParams {
@@ -71,6 +73,11 @@ impl ReverbParams {
     /// Engage or release the natural concert-hall reverb tail when the listener pauses.
     pub fn set_pause_tail(&self, on: bool) {
         self.pause_tail.store(on, Ordering::Relaxed);
+    }
+
+    /// Set transient silky Hall wash (`0.0..=0.28`) used to blend contrasting songs (Upbeat ↔ Ballad).
+    pub fn set_automix_wash(&self, wet: f32) {
+        self.automix_wash.store(wet.clamp(0.0, 0.28).to_bits(), Ordering::Relaxed);
     }
 }
 
@@ -171,6 +178,10 @@ pub struct Reverb {
     /// Current transient pause-tail wet contribution (`0.0..=PAUSE_TAIL_WET`).
     tail_mix: f32,
     seen_pause_tail: bool,
+    /// Smoothly glided Automix contrast hall wash (`0.0..=0.28`).
+    wash_mix: f32,
+    wash_step_up: f32,
+    wash_step_down: f32,
     /// The mix it's gliding to, 0 to `MAX_WET`, and where it is.
     want: f32,
     mix: f32,
@@ -194,6 +205,9 @@ impl Reverb {
             tail_hold_left: 0,
             tail_mix: 0.0,
             seen_pause_tail: false,
+            wash_mix: 0.0,
+            wash_step_up: 0.28 / (rate as f32 * 0.450).max(1.0),
+            wash_step_down: 0.28 / (rate as f32 * 0.950).max(1.0),
             want: 0.0,
             mix: 0.0,
             feedback: 0.0,
@@ -233,10 +247,18 @@ impl Reverb {
         } else if self.tail_mix > 0.0 {
             self.tail_mix = (self.tail_mix - self.tail_step_down).max(0.0);
         }
+        let wash_target = f32::from_bits(self.params.automix_wash.load(Ordering::Relaxed)).clamp(0.0, 0.28);
+        if self.wash_mix != wash_target {
+            if wash_target > self.wash_mix {
+                self.wash_mix = (self.wash_mix + self.wash_step_up).min(wash_target);
+            } else {
+                self.wash_mix = (self.wash_mix - self.wash_step_down).max(wash_target);
+            }
+        }
         if self.mix != self.want {
             self.mix = if self.mix < self.want { (self.mix + self.step).min(self.want) } else { (self.mix - self.step).max(self.want) };
         }
-        let eff_mix = self.mix.max(self.tail_mix);
+        let eff_mix = self.mix.max(self.tail_mix).max(self.wash_mix);
         if eff_mix == 0.0 {
             self.sides = None;
             return false;

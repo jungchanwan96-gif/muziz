@@ -31,7 +31,16 @@ impl App {
         }
         while let Ok(ev) = self.ch.audio_rx.try_recv() {
             match ev {
-                AudioEvent::Started { generation } => self.queue.confirm_playback(generation),
+                AudioEvent::Started { generation } => {
+                    self.queue.confirm_playback(generation);
+                    if generation == self.generation {
+                        self.sync_outro_lyric_end();
+                        self.sync_outro_sb_end();
+                        if self.sing.enabled || self.spatial.enabled {
+                            self.ensure_ai_sing_stem();
+                        }
+                    }
+                }
                 AudioEvent::Finished { generation } if generation == self.generation && self.sleep == Some(Sleep::SongEnd) => {
                     self.left_at_end();
                     self.sleep_at_song_end();
@@ -71,7 +80,12 @@ impl App {
                 }
                 AudioEvent::Ending { .. } => {}
                 AudioEvent::PrepareNext { generation } => self.stage_next(generation),
-                AudioEvent::GaplessAdvanced { generation } => self.on_gapless_advanced(generation),
+                AudioEvent::GaplessAdvanced { generation } => {
+                    self.on_gapless_advanced(generation);
+                    if self.sing.enabled || self.spatial.enabled {
+                        self.ensure_ai_sing_stem();
+                    }
+                }
                 AudioEvent::Interrupted { generation, at, failure } if generation == self.generation => self.recover(at, failure),
                 AudioEvent::Interrupted { .. } => {}
                 AudioEvent::Error(e) => self.toast(e),
@@ -528,6 +542,7 @@ impl App {
                         None
                     };
                     self.lyrics = Some((video_id.clone(), lyrics));
+                    self.sync_outro_lyric_end();
                     if let Some(plain) = auto_plain {
                         self.trigger_ai_align(video_id, plain);
                     }
@@ -549,6 +564,7 @@ impl App {
                     self.lyric_view.reset();
                     self.video_lyric_view.reset();
                 }
+                self.sync_outro_lyric_end();
                 self.toast("✦ Đã căn khớp lời bài hát bằng AI!");
             }
             Resp::AiAlignFailed { video_id, reason } => {
@@ -557,6 +573,30 @@ impl App {
                 }
                 log::warn!("ai-align failed for {video_id}: {reason}");
                 self.toast(format!("Căn lời AI: {reason}"));
+            }
+            Resp::AiSingProgress { generation, status, ai_live } => {
+                if generation == self.generation && self.sing.enabled {
+                    self.ai_sing_status = Some((generation, status, ai_live));
+                }
+            }
+            Resp::AiSingDone { generation } => {
+                if generation == self.generation && self.sing.enabled {
+                    self.ai_sing_status = Some((
+                        generation,
+                        "AI tách giọng chuẩn phòng thu · Giữ 100% Bass & Nhạc nền".to_owned(),
+                        true,
+                    ));
+                }
+            }
+            Resp::AiSingFailed { video_id, generation, reason } => {
+                log::warn!("ai-sing failed for {video_id} (gen {generation}): {reason}");
+                if generation == self.generation && self.sing.enabled {
+                    self.ai_sing_status = Some((
+                        generation,
+                        "Đang dùng chế độ DSP giữ bass (AI tạm không khả dụng)".to_owned(),
+                        false,
+                    ));
+                }
             }
             Resp::UnisonCredit { video_id, credits } => {
                 if let Some((id, set)) = &mut self.lyrics
@@ -577,11 +617,16 @@ impl App {
                 self.artist_pics.insert(id, pic);
             }
             Resp::Segments { video_id, segments } => {
+                if self.segments_cache.len() >= 256 {
+                    self.segments_cache.clear();
+                }
+                self.segments_cache.insert(video_id.clone(), segments.clone());
                 if self.playing_id() == Some(video_id.as_str()) {
                     log::info!("sponsorblock: {} segment(s) for {video_id}", segments.len());
                     let has_intro = segments.iter().any(|s| s.non_music && s.start <= 1.5 && s.end > 1.5);
                     let has_any_leading = segments.iter().any(|s| s.start <= 1.5 && s.end > 1.5);
                     self.segments = Some((video_id.clone(), segments));
+                    self.sync_outro_sb_end();
                     // Trigger background acoustic cross-correlation when playing a YouTube video
                     // (even if YouTube omitted `musicVideoType`) or when SponsorBlock marks any
                     // leading skip segment so studio lyrics lock to exact vocal timing.

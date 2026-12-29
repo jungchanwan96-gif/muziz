@@ -50,7 +50,7 @@ jobs:
       - name: Run unit tests (x86_64)
         env:
           GGML_NATIVE: "OFF"
-        run: cargo test --locked --target x86_64-apple-darwin -- update::tests autostart::tests mascot::tests sponsorblock::tests turntable::tests automix::tests reverb::tests sing::tests ai_align::tests
+        run: cargo test --locked --target x86_64-apple-darwin -- update::tests autostart::tests mascot::tests sponsorblock::tests turntable::tests automix::tests reverb::tests sing::tests ai_sing::tests ai_align::tests spatial::tests ai_sound::tests
 
       - name: Build, package & upload macOS (aarch64 & x86_64)
         env:

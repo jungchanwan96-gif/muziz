@@ -210,25 +210,30 @@ const DRAIN: usize = 8192;
 /// the next one's.
 const BLOCK: usize = 1024;
 
-/// Per-track temporary DJ beatmatch multiplier that holds `start_ratio` across the beat-locked
-/// crossfade core and smoothly glides back to `1.0` without shifting vocal pitch.
+/// Per-track temporary DJ beatmatch + harmonic pitch multiplier that holds `start_ratio`
+/// and `start_pitch` across the beat-locked crossfade core, then glides smoothly back to
+/// natural `1.0x` tempo and pitch over `glide_ms`.
 #[derive(Clone, Copy)]
 struct AutomixRamp {
     start_ratio: f32,
+    start_pitch: f32,
     hold_ms: f64,
     glide_ms: f64,
     start_song_ms: f64,
 }
 
 impl AutomixRamp {
-    fn ratio(self, song_ms: f64) -> Option<f32> {
+    /// Returns `Some((tempo_mult, pitch_mult))` while active, or `None` once settled at `(1.0, 1.0)`.
+    fn factors(self, song_ms: f64) -> Option<(f32, f32)> {
         let elapsed = (song_ms - self.start_song_ms).max(0.0);
         if elapsed <= self.hold_ms {
-            Some(self.start_ratio)
+            Some((self.start_ratio, self.start_pitch))
         } else if elapsed < self.hold_ms + self.glide_ms && self.glide_ms > 0.0 {
             let u = ((elapsed - self.hold_ms) / self.glide_ms).clamp(0.0, 1.0) as f32;
             let s = u * u * (3.0 - 2.0 * u);
-            Some(self.start_ratio + (1.0 - self.start_ratio) * s)
+            let tempo = self.start_ratio + (1.0 - self.start_ratio) * s;
+            let pitch = self.start_pitch + (1.0 - self.start_pitch) * s;
+            Some((tempo, pitch))
         } else {
             None
         }
@@ -307,13 +312,18 @@ impl<S: rodio::Source> Tempo<S> {
         t
     }
 
-    /// Beatmatch this track by starting at `start_ratio` (preserving pitch) for `hold_ms`,
-    /// then gliding smoothly back to normal `1.0x` tempo over `glide_ms`.
-    pub fn with_automix_ramp(mut self, start_ratio: f32, hold_ms: u32, glide_ms: u32) -> Self {
-        if (start_ratio - 1.0).abs() >= 0.004 && (hold_ms > 0 || glide_ms > 0) {
+    /// Beatmatch this track by starting at `start_ratio` (`0.88..=1.12`) and optional subtle
+    /// harmonic pitch shift `pitch_semitones` (`-1 | 0 | 1`) for `hold_ms`, then gliding smoothly
+    /// back to normal `1.0x` tempo & natural pitch over `glide_ms`.
+    pub fn with_automix_ramp(mut self, start_ratio: f32, pitch_semitones: i32, hold_ms: u32, glide_ms: u32) -> Self {
+        let start_pitch = pitch_ratio(pitch_semitones.clamp(-1, 1));
+        if ((start_ratio - 1.0).abs() >= 0.004 || (start_pitch - 1.0).abs() >= 0.004)
+            && (hold_ms > 0 || glide_ms > 0)
+        {
             let start_song_ms = (self.first as f64 + self.t) * 1000.0 / self.rate.get() as f64;
             self.automix = Some(AutomixRamp {
-                start_ratio: start_ratio.clamp(0.92, 1.08),
+                start_ratio: start_ratio.clamp(0.88, 1.12),
+                start_pitch,
                 hold_ms: hold_ms as f64,
                 glide_ms: glide_ms as f64,
                 start_song_ms,
@@ -376,8 +386,12 @@ impl<S: rodio::Source> Tempo<S> {
         let (mut stretch, _) = self.speed.stages();
         if let Some(ramp) = self.automix {
             let song_ms = (self.first as f64 + self.t) * 1000.0 / self.rate.get() as f64;
-            match ramp.ratio(song_ms) {
-                Some(mult) => stretch = (stretch * mult).clamp(MIN_SPEED, MAX_SPEED),
+            match ramp.factors(song_ms) {
+                Some((tempo_mult, pitch_mult)) => {
+                    // Divide by `pitch_mult` because `next_frame` resamples by `pitch_mult`,
+                    // keeping total tempo strictly equal to `stretch * tempo_mult`.
+                    stretch = (stretch * tempo_mult / pitch_mult).clamp(MIN_SPEED, MAX_SPEED);
+                }
                 None => self.automix = None,
             }
         }
@@ -524,7 +538,19 @@ impl<S: rodio::Source> Tempo<S> {
     /// The next frame, resampled to the pitch (and, not keeping it, the speed), onto
     /// `out`. False once the song's over.
     fn next_frame(&mut self) -> bool {
-        let (_, ratio) = self.speed.stages();
+        let (_, mut ratio) = self.speed.stages();
+        if let Some(ramp) = self.automix {
+            let cur_ms = self
+                .mid_ms
+                .get(self.mid_t as usize)
+                .copied()
+                .unwrap_or_else(|| (self.first as f64 + self.t) * 1000.0 / self.rate.get() as f64);
+            if let Some((_, pitch_mult)) = ramp.factors(cur_ms)
+                && (pitch_mult - 1.0).abs() > 1e-4
+            {
+                ratio = (ratio * pitch_mult).clamp(0.5, MAX_RATIO);
+            }
+        }
         if ratio == 1.0 {
             self.mid_t = self.mid_t.round();
         } else if self.kernel.ratio != ratio {
@@ -935,7 +961,7 @@ mod tests {
         let speed = Arc::new(Speed::default());
         let pos = Arc::new(AtomicU64::new(0));
         // 3s at +6% beatmatch hold (1.0s) + 1.0s glide -> 1.0x for remaining second.
-        let t = Tempo::new(sine(440.0, 3.0), speed, Duration::ZERO, pos.clone()).with_automix_ramp(1.06, 1000, 1000);
+        let t = Tempo::new(sine(440.0, 3.0), speed, Duration::ZERO, pos.clone()).with_automix_ramp(1.06, 0, 1000, 1000);
         let out: Vec<f32> = t.collect();
         let left = left(&out);
         let played_secs = left.len() as f32 / RATE as f32;

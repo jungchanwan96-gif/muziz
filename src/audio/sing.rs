@@ -17,7 +17,7 @@
 
 use std::f32::consts::PI;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use realfft::{ComplexToReal, RealFftPlanner, RealToComplex, num_complex::Complex};
 
@@ -102,11 +102,26 @@ pub struct SingParams {
     /// - bits 1..3: mode (0 = Karaoke, 1 = Soft)
     /// - bits 8..15: vocal_level percentage (0..=100)
     packed: AtomicU32,
+    /// `true` while the studio AI vocal stem (`ai_sing::SingStemSource`) is actively supplying
+    /// separated vocal audio for the current playback position, so the real-time STFT DSP
+    /// fallback smoothly glides to 0% bypass (zero double-processing).
+    ai_active: AtomicBool,
 }
 
 impl SingParams {
     pub fn new() -> Self {
-        Self { packed: AtomicU32::new(Self::pack(Settings::default())) }
+        Self {
+            packed: AtomicU32::new(Self::pack(Settings::default())),
+            ai_active: AtomicBool::new(false),
+        }
+    }
+
+    pub fn set_ai_active(&self, active: bool) {
+        self.ai_active.store(active, Ordering::Relaxed);
+    }
+
+    pub fn ai_active(&self) -> bool {
+        self.ai_active.load(Ordering::Relaxed)
     }
 
     fn pack(s: Settings) -> u32 {
@@ -184,6 +199,8 @@ pub struct Sing {
     /// Smoothed wet mix (`0.0` off .. `1.0` on) and vocal level (`0.0` .. `1.0`).
     wet: f32,
     vocal_level: f32,
+    /// Smoothed RMS loudness makeup gain (`1.0 ..= 1.95`) so fallback DSP preserves backing volume.
+    makeup_gain: f32,
     ramp_step: f32,
     /// Active STFT warmup flag: cleared when fully bypassed to reset stale state cleanly on re-enable.
     primed: bool,
@@ -203,47 +220,43 @@ impl Sing {
             .map(|n| (PI * n as f32 / FFT_LEN as f32).sin())
             .collect();
 
-        // Center vocal band weight:
-        // - <= 88 Hz: 0.0 (preserves 100% of sub-bass & deep kick punch)
-        // - 88..142 Hz: smooth raised-cosine ramp 0.0 -> 1.0 (catches deep male chest vocals too)
-        // - 142..9500 Hz: 1.0 (full vocal fundamental, harmonics, formants & sibilance)
-        // - 9500..13500 Hz: smooth cosine taper 1.0 -> 0.40 (clears vocal air/breath)
-        // - 13500..16500 Hz: smooth taper 0.40 -> 0.0 (keeps top stereo shimmer)
+        // Bass-safe center vocal band weight (fallback DSP while AI stem is loading):
+        // - <= 175 Hz: 0.0 (preserves 100% of sub-bass, bass guitar body & kick punch)
+        // - 175..260 Hz: smooth raised-cosine ramp 0.0 -> 1.0
+        // - 260..7500 Hz: 1.0 (lead vocal core, harmonics & presence)
+        // - 7500..11500 Hz: smooth cosine taper 1.0 -> 0.0 (keeps hi-hats, cymbals & stereo air intact)
         let band_weight: Vec<f32> = (0..BINS)
             .map(|k| {
                 let f = k as f32 * sr / FFT_LEN as f32;
-                if f <= 88.0 {
+                if f <= 175.0 {
                     0.0
-                } else if f < 142.0 {
-                    let t = (f - 88.0) / (142.0 - 88.0);
+                } else if f < 260.0 {
+                    let t = (f - 175.0) / (260.0 - 175.0);
                     0.5 - 0.5 * (PI * t).cos()
-                } else if f <= 9500.0 {
+                } else if f <= 7500.0 {
                     1.0
-                } else if f < 13500.0 {
-                    let t = (f - 9500.0) / (13500.0 - 9500.0);
-                    1.0 - 0.60 * (0.5 - 0.5 * (PI * t).cos())
-                } else if f < 16500.0 {
-                    let t = (f - 13500.0) / (16500.0 - 13500.0);
-                    0.40 * (0.5 + 0.5 * (PI * t).cos())
+                } else if f < 11500.0 {
+                    let t = (f - 7500.0) / (11500.0 - 7500.0);
+                    0.5 + 0.5 * (PI * t).cos()
                 } else {
                     0.0
                 }
             })
             .collect();
 
-        // Core vocal formant zone (`200 Hz – 5.2 kHz`) where stereo plate reverb & vocal doublers live.
+        // Core vocal formant zone (`260 Hz – 4.8 kHz`) for gentle stereo reverb attenuation.
         let formant_weight: Vec<f32> = (0..BINS)
             .map(|k| {
                 let f = k as f32 * sr / FFT_LEN as f32;
-                if f <= 180.0 || f >= 6200.0 {
+                if f <= 240.0 || f >= 5400.0 {
                     0.0
-                } else if f < 300.0 {
-                    let t = (f - 180.0) / (300.0 - 180.0);
+                } else if f < 360.0 {
+                    let t = (f - 240.0) / (360.0 - 240.0);
                     0.5 - 0.5 * (PI * t).cos()
-                } else if f <= 4400.0 {
+                } else if f <= 3800.0 {
                     1.0
                 } else {
-                    let t = (f - 4400.0) / (6200.0 - 4400.0);
+                    let t = (f - 3800.0) / (5400.0 - 3800.0);
                     0.5 + 0.5 * (PI * t).cos()
                 }
             })
@@ -283,6 +296,7 @@ impl Sing {
             env_smooth: vec![0.0; BINS],
             wet: if init.enabled { 1.0 } else { 0.0 },
             vocal_level: init.vocal_level,
+            makeup_gain: 1.0,
             ramp_step,
             primed: false,
         }
@@ -304,20 +318,25 @@ impl Sing {
         self.pan_smooth.fill(0.0);
         self.vocal_env.fill(0.0);
         self.env_smooth.fill(0.0);
+        self.makeup_gain = 1.0;
         self.primed = false;
     }
 
-    /// Process one stereo frame in place. Returns `true` when Sing is actively modifying audio
-    /// (allowing the output limiter to guard any subtle makeup gain).
+    /// Process one stereo frame in place. Returns `true` when fallback DSP is actively modifying
+    /// audio (allowing the output limiter to guard any loudness makeup gain).
     pub fn process(&mut self, frame: &mut [f32]) -> bool {
         if frame.len() < 2 {
             return false;
         }
         let s = self.params.load();
-        let target_wet = if s.enabled { 1.0 } else { 0.0 };
+        // When studio AI vocal stem separation is actively running for the current chunk,
+        // smoothly bypass the Mid/Side DSP fallback so vocals are removed cleanly without
+        // touching bass or centered instruments.
+        let dsp_needed = s.enabled && !self.params.ai_active();
+        let target_wet = if dsp_needed { 1.0 } else { 0.0 };
 
-        // Fast zero-CPU / zero-latency bypass when completely OFF.
-        if !s.enabled && self.wet <= 1e-5 {
+        // Fast zero-CPU / zero-latency bypass when completely OFF or superseded by AI stem.
+        if !dsp_needed && self.wet <= 1e-5 {
             if self.primed {
                 self.reset_buffers();
             }
@@ -401,24 +420,28 @@ impl Sing {
         let removal_base = 1.0 - vocal;
         if removal_base > 1e-6 {
             let (max_center, pan_limit, reverb_gate_max) = match mode {
-                // Full 100% orthogonal center null + ±35% off-center pan cancellation +
-                // strong stereo vocal reverb/doubler attenuation near 0%.
-                SingMode::Karaoke => (1.0_f32, 0.35_f32, 0.72_f32),
+                // Full 100% center vocal null + off-center pan cancellation + gentle stereo
+                // reverb suppression (capped at 0.26 so backing instruments never duck/collapse).
+                SingMode::Karaoke => (1.0_f32, 0.30_f32, 0.26_f32),
                 // Gentler lead attenuation preserving backing harmonies & acoustic warmth.
-                SingMode::Soft => (0.86_f32, 0.18_f32, 0.22_f32),
+                SingMode::Soft => (0.85_f32, 0.16_f32, 0.08_f32),
             };
 
-            // Pass 1: track per-bin vocal presence envelope (fast attack, ~110 ms plate-reverb decay)
-            // and per-bin coherent pan projection `Re(S · M*) / |M|²`.
+            // Pass 1: track per-bin vocal presence envelope (only on strongly centered vocal
+            // formants `center_ratio > 0.62`, leaving wide stereo instruments untouched) and
+            // per-bin coherent pan projection `Re(S · M*) / |M|²`.
+            let mut in_energy = 0.0_f64;
             for k in 0..BINS {
+                let l = self.spec_l[k];
+                let r = self.spec_r[k];
+                in_energy += (l.norm_sqr() + r.norm_sqr()) as f64;
+
                 let bw = self.band_weight[k];
                 if bw <= 1e-5 {
                     self.pan_smooth[k] *= 0.8;
                     self.vocal_env[k] *= 0.8;
                     continue;
                 }
-                let l = self.spec_l[k];
-                let r = self.spec_r[k];
                 let m_re = 0.5 * (l.re + r.re);
                 let m_im = 0.5 * (l.im + r.im);
                 let s_re = 0.5 * (l.re - r.re);
@@ -428,7 +451,7 @@ impl Sing {
 
                 // Instantaneous coherent pan offset of center-dominant sources (0 when dead center).
                 let center_ratio = me / (me + se + 1e-12);
-                let raw_pan = if center_ratio > 0.32 && me > 1e-10 {
+                let raw_pan = if center_ratio > 0.38 && me > 1e-10 {
                     let dot = s_re * m_re + s_im * m_im;
                     (dot / (me + 1e-12)).clamp(-pan_limit, pan_limit)
                 } else {
@@ -436,19 +459,19 @@ impl Sing {
                 };
                 self.pan_smooth[k] = 0.42 * raw_pan + 0.58 * self.pan_smooth[k];
 
-                // Active vocal formant detector: fires when center energy strongly exceeds side
-                // in the vocal formant region, then decays over ~110 ms to catch stereo reverb tails.
+                // Active vocal formant detector: only fires when center energy strongly dominates
+                // side energy (>62%), avoiding pumping on wide chords & stereo percussion.
                 let fw = self.formant_weight[k];
-                let active = if fw > 0.0 && center_ratio > 0.45 {
-                    ((center_ratio - 0.45) / 0.55).clamp(0.0, 1.0) * fw
+                let active = if fw > 0.0 && center_ratio > 0.62 {
+                    ((center_ratio - 0.62) / 0.38).clamp(0.0, 1.0) * fw
                 } else {
                     0.0
                 };
                 let prev = self.vocal_env[k];
                 self.vocal_env[k] = if active > prev {
-                    0.70 * active + 0.30 * prev
+                    0.65 * active + 0.35 * prev
                 } else {
-                    0.12 * active + 0.88 * prev
+                    0.15 * active + 0.85 * prev
                 };
             }
 
@@ -460,15 +483,16 @@ impl Sing {
                     0.22 * self.vocal_env[k - 1] + 0.56 * self.vocal_env[k] + 0.22 * self.vocal_env[k + 1];
             }
 
-            // Reverb/doubler gate scales up smoothly as slider approaches 0% (0.0 at >= 45%, full at 0%).
-            let reverb_drive = ((0.45 - vocal).max(0.0) / 0.45).powf(1.25) * reverb_gate_max;
-            // Subtle stereo instrumental body makeup so pure karaoke beat still sounds full & punchy.
-            let side_makeup = 1.0 + 0.14 * removal_base;
+            // Reverb/doubler gate scales up smoothly as slider approaches 0% (0.0 at >= 40%).
+            let reverb_drive = ((0.40 - vocal).max(0.0) / 0.40).powf(1.25) * reverb_gate_max;
 
-            // Pass 2: orthogonal Mid cancellation + off-center pan subtraction + vocal reverb gate.
+            // Pass 2: orthogonal Mid cancellation + off-center pan subtraction + gentle reverb gate,
+            // measuring post-subtraction energy for automatic RMS loudness compensation.
+            let mut out_energy = 0.0_f64;
             for k in 0..BINS {
                 let bw = self.band_weight[k];
                 if bw <= 1e-5 {
+                    out_energy += (self.spec_l[k].norm_sqr() + self.spec_r[k].norm_sqr()) as f64;
                     continue;
                 }
                 let l = self.spec_l[k];
@@ -481,7 +505,7 @@ impl Sing {
                 let m_atten = (removal_base * max_center * bw).clamp(0.0, 1.0);
                 let m_keep = 1.0 - m_atten;
 
-                // 1) Cancel center vocal cleanly (0.0 at vocal_level = 0% in Karaoke mode!).
+                // 1) Cancel center vocal cleanly (0.0 at vocal_level = 0% in Karaoke mode).
                 let m_out_re = m_re * m_keep;
                 let m_out_im = m_im * m_keep;
 
@@ -490,15 +514,45 @@ impl Sing {
                 let mut s_out_re = s_re - p * m_re;
                 let mut s_out_im = s_im - p * m_im;
 
-                // 3) Attenuate stereo vocal reverb & doubler bleed in active vocal formant bins.
+                // 3) Gently tame stereo vocal reverb tails in active vocal formant bins.
                 let rev_atten = (reverb_drive * self.env_smooth[k]).clamp(0.0, reverb_gate_max);
-                let s_gain = (1.0 - rev_atten) * side_makeup;
+                let s_gain = 1.0 - rev_atten;
                 s_out_re *= s_gain;
                 s_out_im *= s_gain;
 
-                self.spec_l[k] = Complex::new(m_out_re + s_out_re, m_out_im + s_out_im);
-                self.spec_r[k] = Complex::new(m_out_re - s_out_re, m_out_im - s_out_im);
+                let nl = Complex::new(m_out_re + s_out_re, m_out_im + s_out_im);
+                let nr = Complex::new(m_out_re - s_out_re, m_out_im - s_out_im);
+                out_energy += (nl.norm_sqr() + nr.norm_sqr()) as f64;
+                self.spec_l[k] = nl;
+                self.spec_r[k] = nr;
             }
+
+            // Pass 3: Smooth RMS Auto-Loudness Compensation so enabling fallback Sing never
+            // drops backing music volume (up to +5.8 dB smoothly, bass gently boosted less than
+            // stereo mids so sub-bass stays tight while instruments stay full and loud).
+            let target_makeup = if out_energy > 1e-8 && in_energy > out_energy {
+                let ratio = (in_energy / out_energy).sqrt() as f32;
+                // Blend 75% toward full RMS restoration, capped at 1.95 (+5.8 dB).
+                (1.0 + (ratio - 1.0) * 0.75 * removal_base).clamp(1.0, 1.95)
+            } else {
+                1.0
+            };
+            // Smooth ~160 ms time constant (zero pumping between beats).
+            let alpha = if target_makeup > self.makeup_gain { 0.06 } else { 0.12 };
+            self.makeup_gain += alpha * (target_makeup - self.makeup_gain);
+
+            if self.makeup_gain > 1.001 {
+                let g_mid_high = self.makeup_gain;
+                let g_bass = 1.0 + (self.makeup_gain - 1.0) * 0.55;
+                for k in 0..BINS {
+                    let bw = self.band_weight[k];
+                    let g = g_bass + (g_mid_high - g_bass) * bw;
+                    self.spec_l[k] *= g;
+                    self.spec_r[k] *= g;
+                }
+            }
+        } else {
+            self.makeup_gain = 1.0;
         }
 
         // Enforce strictly real DC & Nyquist bins required by realfft c2r.
@@ -588,13 +642,14 @@ mod tests {
         for i in 0..total {
             let t = i as f32 / sr;
             let bass = 0.35 * (2.0 * PI * 75.0 * t).sin();
+            let bass_body = 0.25 * (2.0 * PI * 155.0 * t).sin();
             let center_vocal = 0.38 * (2.0 * PI * 1000.0 * t).sin();
             // Slightly off-center panned vocal (L = 1.15x, R = 0.85x) at 1650 Hz.
             let panned_vocal = 0.30 * (2.0 * PI * 1650.0 * t).sin();
             // Wide stereo guitar/synth at 620 Hz.
             let synth_side = 0.30 * (2.0 * PI * 620.0 * t).sin();
-            let l = bass + center_vocal + 1.15 * panned_vocal + synth_side;
-            let r = bass + center_vocal + 0.85 * panned_vocal - synth_side;
+            let l = bass + bass_body + center_vocal + 1.15 * panned_vocal + synth_side;
+            let r = bass + bass_body + center_vocal + 0.85 * panned_vocal - synth_side;
             ref_l.push(l);
             let mut f = [l, r];
             sing.process(&mut f);
@@ -607,12 +662,29 @@ mod tests {
         let center_db = 20.0 * (rms_of_tone(tail_out, sr, 1000.0) / rms_of_tone(tail_ref, sr, 1000.0)).log10();
         let panned_db = 20.0 * (rms_of_tone(tail_out, sr, 1650.0) / rms_of_tone(tail_ref, sr, 1650.0)).log10();
         let bass_db = 20.0 * (rms_of_tone(tail_out, sr, 75.0) / rms_of_tone(tail_ref, sr, 75.0)).log10();
+        let bass_body_db = 20.0 * (rms_of_tone(tail_out, sr, 155.0) / rms_of_tone(tail_ref, sr, 155.0)).log10();
         let side_db = 20.0 * (rms_of_tone(tail_out, sr, 620.0) / rms_of_tone(tail_ref, sr, 620.0)).log10();
 
         assert!(center_db < -45.0, "center vocal at 0% should be completely nulled (>45 dB drop), got {center_db:.1} dB");
-        assert!(panned_db < -30.0, "slightly panned vocal at 0% should drop >30 dB, got {panned_db:.1} dB");
-        assert!(bass_db.abs() < 1.0, "75 Hz sub-bass should stay intact, got {bass_db:.1} dB");
-        assert!(side_db.abs() < 2.0, "wide stereo instrument should stay intact, got {side_db:.1} dB");
+        assert!(panned_db < -28.0, "slightly panned vocal at 0% should drop >28 dB, got {panned_db:.1} dB");
+        assert!(bass_db >= -0.5, "75 Hz sub-bass must never drop, got {bass_db:.1} dB");
+        assert!(bass_body_db >= -0.5, "155 Hz bass/kick body must stay full, got {bass_body_db:.1} dB");
+        assert!(side_db >= -0.5, "wide stereo instrument must stay full/compensated, got {side_db:.1} dB");
+    }
+
+    #[test]
+    fn ai_active_flag_cleanly_bypasses_dsp_fallback() {
+        let params = Arc::new(SingParams::new());
+        params.set(Settings { enabled: true, vocal_level: 0.0, mode: SingMode::Karaoke });
+        params.set_ai_active(true);
+        let mut sing = Sing::new(params, 48_000);
+        // After glide (~30 ms = 1440 samples), DSP returns false (full zero-CPU bypass).
+        let mut active = true;
+        for _ in 0..3_000 {
+            let mut f = [0.25, 0.25];
+            active = sing.process(&mut f);
+        }
+        assert!(!active, "DSP fallback must completely bypass once ai_active is set");
     }
 
     #[test]
