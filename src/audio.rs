@@ -21,6 +21,7 @@ pub mod ai_sing;
 pub mod ai_sound;
 pub mod automix;
 pub mod eq;
+pub mod export;
 pub mod limiter;
 pub mod reverb;
 pub mod sing;
@@ -2161,7 +2162,7 @@ impl Iterator for Bridge {
                 }
             }
             if let Some(st) = &mut self.stereo {
-                st.process(&mut self.frame);
+                st.process_cooperative(&mut self.frame, spatial_active);
                 if st.boosts() {
                     self.limiter.boost();
                 }

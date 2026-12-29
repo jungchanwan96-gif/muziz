@@ -716,6 +716,11 @@ pub struct App {
     picked_cover: Arc<std::sync::Mutex<Option<PickedCover>>>,
     /// Settings › Advanced › Export or Import: the file picked, handed over from its thread.
     settings_file: Arc<std::sync::Mutex<Option<settings_file::Picked>>>,
+    /// Native system Save/Folder dialog result for Download (MP3 on Music tab, MP4 on Video tab).
+    picked_download: Arc<std::sync::Mutex<Option<actions::PickedDownload>>>,
+    /// Active & recently finished MP3/MP4 export tasks displayed in the floating Download Progress HUD.
+    active_exports: Vec<actions::ExportTask>,
+    next_export_id: u64,
     /// Preferences just imported, saved again over the ones in use as the app restarts.
     imported: Option<std::collections::BTreeMap<String, String>>,
     liked: HashSet<String>,
@@ -1429,6 +1434,9 @@ impl App {
             picked_uploads: Default::default(),
             picked_cover: Default::default(),
             settings_file: Default::default(),
+            picked_download: Default::default(),
+            active_exports: Vec::new(),
+            next_export_id: 1,
             imported: None,
             liked: HashSet::new(),
             download_liked: get("download_liked").is_some_and(|v| v == "1"),
@@ -2883,6 +2891,7 @@ impl eframe::App for App {
             self.upload_files(files);
         }
         self.settings_file_picked(ctx, frame);
+        self.download_picked(now);
         transfer::poll(self, ctx, now);
         self.tick_updates(ctx, now);
         let wayland = integrations::is_wayland(frame);
@@ -3216,6 +3225,7 @@ impl eframe::App for App {
             // Any shape: by every edge and corner, unlike the strip.
             titlebar::resize_edges(&ctx);
             shell::toast(self, &ctx, now);
+        shell::export_hud(self, &ctx, now);
             self.mini.fade_in(&ctx, now, Color32::BLACK);
             dev_screenshot(&ctx, now);
             self.autoscroll.after_frame(&ctx);
@@ -3234,6 +3244,7 @@ impl eframe::App for App {
                 titlebar::resize_sides(&ctx);
                 // "Sign in to like songs" and such: shown here too, not timed out unseen.
                 shell::toast(self, &ctx, now);
+        shell::export_hud(self, &ctx, now);
                 self.mini.fade_in(&ctx, now, shell::base_color(self));
             }
             dev_screenshot(&ctx, now);
@@ -3505,6 +3516,7 @@ impl eframe::App for App {
         shell::suggestions(self, &ctx);
         recognize::inline(self, &ctx);
         shell::toast(self, &ctx, now);
+        shell::export_hud(self, &ctx, now);
         fly_player::paint_overlay(&ctx, now);
         dissolve::paint_overlay(&ctx, now);
         heart_fx::paint_overlay(&ctx, now);

@@ -287,6 +287,13 @@ impl Shared {
         self.inner.lock().unwrap().blocks.iter().all(Option::is_some)
     }
 
+    /// Fraction `0.0..=1.0` of blocks currently downloaded in memory.
+    pub fn progress_fraction(&self) -> f32 {
+        let inner = self.inner.lock().unwrap();
+        let total = inner.blocks.len().max(1);
+        (inner.fetched as f32 / total as f32).clamp(0.0, 1.0)
+    }
+
     /// How much of the song's start is in memory, unbroken: reading that far won't wait
     /// on the download. (Estimated from its bytes, outside HLS.)
     pub fn head_in_memory(&self) -> Duration {

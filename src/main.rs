@@ -47,6 +47,7 @@ mod lyrics_cache;
 mod macos;
 mod m4a;
 mod media;
+mod media_export;
 mod model;
 mod node;
 mod notify;

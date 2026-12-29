@@ -4540,6 +4540,284 @@ pub fn toast(app: &mut App, ctx: &egui::Context, now: f64) {
     }
 }
 
+/// Floating frosted-glass Download Progress (%) HUD tucked cleanly at the top-right right
+/// underneath the header controls. Shows real-time `0% -> 100%` progress bar + active stage,
+/// turns emerald green with a 1-click "Mở tệp" Finder action on success, and crimson red with
+/// exact error details on failure.
+pub fn export_hud(app: &mut App, ctx: &egui::Context, now: f64) {
+    if app.active_exports.is_empty() {
+        return;
+    }
+    let hud_id = egui::Id::unique("export-progress-hud");
+    let hovered = ctx.pointer_hover_pos().is_some_and(|p| {
+        ctx.memory(|m| m.area_rect(hud_id).is_some_and(|r| r.contains(p)))
+    });
+
+    // Auto-expire finished cards once their dwell time has elapsed (pausing while hovered).
+    if !hovered {
+        app.active_exports.retain(|t| match &t.state {
+            super::actions::ExportState::Running => true,
+            super::actions::ExportState::Done { finished_at, .. } => now - *finished_at < 9.5,
+            super::actions::ExportState::Failed { finished_at, .. } => now - *finished_at < 14.5,
+        });
+    }
+    if app.active_exports.is_empty() {
+        return;
+    }
+
+    let screen = ctx.content_rect();
+    if screen.height() < 220.0 {
+        return;
+    }
+    let look = app.look();
+    let pad_x = if app.np_open {
+        look.now_playing
+            .fullscreen_padding
+            .filter(|_| app.fullscreen)
+            .map(|[px, _]| px)
+            .unwrap_or_else(|| {
+                if app.fullscreen {
+                    (screen.width() * 0.032).clamp(24.0, 56.0)
+                } else {
+                    (screen.width() * 0.025).clamp(20.0, 36.0)
+                }
+            })
+    } else {
+        28.0
+    };
+    let top_y = if app.np_open {
+        let top_pad = if app.fullscreen {
+            look.now_playing
+                .fullscreen_padding
+                .map(|[_, py]| py)
+                .unwrap_or(22.0)
+        } else {
+            f32::from(super::titlebar::top_margin(20, 44.0))
+        };
+        screen.top() + top_pad + 44.0 + 12.0
+    } else {
+        let bar_h = look.app.search_look.height.max(44.0);
+        screen.top() + f32::from(super::titlebar::top_margin(20, bar_h)) + bar_h + 12.0
+    };
+    let accent = app.accent_color();
+    let mut dismiss_ids: Vec<u64> = Vec::new();
+    let mut open_paths: Vec<std::path::PathBuf> = Vec::new();
+    let mut need_repaint = false;
+
+    egui::Area::new(hud_id)
+        .order(egui::Order::Tooltip)
+        .pivot(Align2::RIGHT_TOP)
+        .fixed_pos(Pos2::new(screen.right() - pad_x, top_y))
+        .show(ctx, |ui| {
+            ui.set_width(348.0);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            let glass = app.look().app.glass.toast.filter(|_| crate::shader::glass_ready());
+            let fill = if glass.is_some() { theme::menu_fill() } else { theme::menu_fill_solid() };
+
+            for task in app.active_exports.iter().rev().take(3) {
+                let (accent_col, badge_bg, status_icon, status_label) = match &task.state {
+                    super::actions::ExportState::Running => (
+                        accent,
+                        theme::with_alpha(accent, 0.22),
+                        icon::DOWNLOAD,
+                        None,
+                    ),
+                    super::actions::ExportState::Done { .. } => {
+                        let ok = Color32::from_rgb(34, 197, 94);
+                        (ok, theme::with_alpha(ok, 0.22), icon::CHECK, Some("Tải thành công"))
+                    }
+                    super::actions::ExportState::Failed { .. } => {
+                        let err = Color32::from_rgb(239, 68, 68);
+                        (err, theme::with_alpha(err, 0.22), icon::X, Some("Tải thất bại"))
+                    }
+                };
+
+                let enter = if theme::anim_off() {
+                    1.0
+                } else {
+                    theme::smootherstep(((now - task.started_at) / theme::secs(0.24)) as f32)
+                };
+                if enter < 1.0 {
+                    need_repaint = true;
+                }
+
+                let card_rect_id = egui::Id::unique(("export-card-rect", task.id));
+                if let (Some(g), Some(last_rect)) = (glass, ui.data(|d| d.get_temp::<Rect>(card_rect_id))) {
+                    crate::shader::frost(
+                        ui.painter(),
+                        last_rect,
+                        crate::shader::Frost { look: g, radius: 14.0, opacity: enter, fade: 0.0 },
+                    );
+                }
+
+                let frame_resp = egui::Frame::new()
+                    .fill(fill)
+                    .stroke(egui::Stroke::new(1.0, theme::with_alpha(accent_col, 0.35)))
+                    .corner_radius(14)
+                    .inner_margin(egui::Margin::symmetric(14, 12))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 8],
+                        blur: 24,
+                        spread: 0,
+                        color: theme::shade(0.45),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(320.0);
+                        ui.spacing_mut().item_spacing.y = 6.0;
+
+                        // Row 1: status icon + MP3/MP4 pill + title + live % or close button
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let (icon_r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+                            let pulse = if matches!(task.state, super::actions::ExportState::Running) {
+                                need_repaint = true;
+                                0.78 + 0.22 * ((now * 4.2).sin() as f32)
+                            } else {
+                                1.0
+                            };
+                            ui.painter().circle_filled(icon_r.center(), 13.0, badge_bg.gamma_multiply(pulse));
+                            icon_at(ui, icon_r.center(), status_icon, 13.5, accent_col);
+
+                            // Format pill ("MP3" / "MP4")
+                            let pill_galley = ui.painter().layout_no_wrap(
+                                task.format.clone(),
+                                theme::semibold(10.0),
+                                accent_col,
+                            );
+                            let (pill_r, _) = ui.allocate_exact_size(
+                                vec2(pill_galley.size().x + 12.0, 18.0),
+                                Sense::hover(),
+                            );
+                            ui.painter().rect_filled(pill_r, 6.0, badge_bg);
+                            ui.painter().galley(
+                                pos2(pill_r.left() + 6.0, pill_r.center().y - pill_galley.size().y / 2.0),
+                                pill_galley,
+                                accent_col,
+                            );
+
+                            // Right-hand % badge or dismiss button
+                            let right_w = if matches!(task.state, super::actions::ExportState::Running) { 46.0 } else { 22.0 };
+                            let title_w = (ui.available_width() - right_w - 8.0).max(80.0);
+                            let header_txt = match status_label {
+                                Some(st) => format!("{st} · {}", task.title),
+                                None => task.title.clone(),
+                            };
+                            let (tr, _) = ui.allocate_exact_size(vec2(title_w, 18.0), Sense::hover());
+                            widgets::text_at(ui, tr.min, &header_txt, theme::semibold(12.5), theme::text(), title_w);
+
+                            if matches!(task.state, super::actions::ExportState::Running) {
+                                let pct_txt = format!("{}%", task.pct);
+                                let pg = ui.painter().layout_no_wrap(pct_txt, theme::semibold(13.0), accent_col);
+                                let (pr, _) = ui.allocate_exact_size(vec2(right_w, 18.0), Sense::hover());
+                                ui.painter().galley(
+                                    pos2(pr.right() - pg.size().x, pr.center().y - pg.size().y / 2.0),
+                                    pg,
+                                    accent_col,
+                                );
+                            } else {
+                                let (cr, cresp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+                                let cresp = cresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if cresp.hovered() {
+                                    ui.painter().circle_filled(cr.center(), 10.0, theme::glass(0.14));
+                                }
+                                icon_at(ui, cr.center(), icon::X, 11.5, theme::text_dim());
+                                if cresp.clicked() {
+                                    dismiss_ids.push(task.id);
+                                }
+                            }
+                        });
+
+                        // Row 2: Live stage / filename / error reason
+                        let stage_color = match &task.state {
+                            super::actions::ExportState::Failed { .. } => Color32::from_rgb(252, 165, 165),
+                            _ => theme::text_dim(),
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&task.stage).font(theme::regular(11.5)).color(stage_color),
+                            )
+                            .truncate(),
+                        );
+
+                        // Row 3: Smooth progress bar (0..100%)
+                        let target_frac = match &task.state {
+                            super::actions::ExportState::Running => (task.pct as f32 / 100.0).clamp(0.02, 1.0),
+                            super::actions::ExportState::Done { .. } => 1.0,
+                            super::actions::ExportState::Failed { .. } => (task.pct as f32 / 100.0).max(0.12),
+                        };
+                        let smooth = ctx.animate_value_with_time(
+                            egui::Id::unique(("export-bar", task.id)),
+                            target_frac,
+                            0.18,
+                        );
+                        if (smooth - target_frac).abs() > 0.002 {
+                            need_repaint = true;
+                        }
+                        let (bar_r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
+                        ui.painter().rect_filled(bar_r, 2.5, theme::glass(0.14));
+                        let fill_w = (bar_r.width() * smooth).max(5.0).min(bar_r.width());
+                        let fill_r = Rect::from_min_size(bar_r.min, vec2(fill_w, bar_r.height()));
+                        ui.painter().rect_filled(fill_r, 2.5, accent_col);
+
+                        // Row 4 (Done only): active effects summary + 1-click "Mở tệp" button
+                        if let super::actions::ExportState::Done { path, effects, .. } = &task.state {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let fx_txt = if effects.is_empty() {
+                                    "Âm thanh chuẩn 48 kHz".to_owned()
+                                } else {
+                                    effects.join(" · ")
+                                };
+                                let btn_w = 78.0;
+                                let fx_w = (ui.available_width() - btn_w - 8.0).max(60.0);
+                                let (fr, _) = ui.allocate_exact_size(vec2(fx_w, 22.0), Sense::hover());
+                                widgets::text_at(
+                                    ui,
+                                    pos2(fr.left(), fr.center().y - 6.0),
+                                    &fx_txt,
+                                    theme::regular(10.5),
+                                    theme::text_faint(),
+                                    fx_w,
+                                );
+
+                                let (br, bresp) = ui.allocate_exact_size(vec2(btn_w, 22.0), Sense::click());
+                                let bresp = bresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                let bg = if bresp.hovered() {
+                                    theme::with_alpha(accent_col, 0.32)
+                                } else {
+                                    badge_bg
+                                };
+                                ui.painter().rect_filled(br, 7.0, bg);
+                                icon_at(ui, pos2(br.left() + 13.0, br.center().y), icon::FOLDER_OPEN, 11.5, accent_col);
+                                let lg = ui.painter().layout_no_wrap("Mở tệp".to_owned(), theme::semibold(11.0), accent_col);
+                                ui.painter().galley(
+                                    pos2(br.left() + 24.0, br.center().y - lg.size().y / 2.0),
+                                    lg,
+                                    accent_col,
+                                );
+                                if bresp.clicked() {
+                                    open_paths.push(path.clone());
+                                }
+                            });
+                        }
+                    });
+                ui.data_mut(|d| d.insert_temp(card_rect_id, frame_resp.response.rect));
+            }
+        });
+
+    for id in dismiss_ids {
+        app.active_exports.retain(|t| t.id != id);
+    }
+    for p in open_paths {
+        crate::downloads::show_file(&p);
+    }
+    if need_repaint {
+        ctx.request_repaint();
+    } else if !app.active_exports.is_empty() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(400));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{BG_BRIGHTNESS, BG_SPEED, QUEUE_W, autoplay_toggle, bar_right_buttons, cover_least_x, cover_play_rect, least_tail, left_transport, load_anim_speed, load_factor, fitted_sidebar_w, load_queue_w, logo_in_bar, parse_sidebar_w, save_anim_speed, search_box_layout, song_left_fold, tempo_parts, transport_button, transport_dx};

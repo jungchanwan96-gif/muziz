@@ -91,6 +91,10 @@ impl StereoParams {
     pub fn set(&self, s: Settings) {
         self.0.store(s.to_bits(), Ordering::Relaxed);
     }
+
+    pub fn load(&self) -> Settings {
+        Settings::from_bits(self.0.load(Ordering::Relaxed))
+    }
 }
 
 /// Each side's gain at `pan`, -1 (all left) to 1. Constant power, so the music stays as
@@ -263,6 +267,12 @@ impl Stereo {
 
     /// One frame, its channels in the device's order (front left and right first).
     pub fn process(&mut self, frame: &mut [f32]) {
+        self.process_cooperative(frame, false);
+    }
+
+    /// Process one frame, automatically bypassing Bauer crossfeed whenever Spatial Audio is
+    /// active so KEMAR 3D binaural separation is never collapsed back toward mono.
+    pub fn process_cooperative(&mut self, frame: &mut [f32], spatial_active: bool) {
         if self.params.0.load(Ordering::Relaxed) != self.bits {
             self.read();
         }
@@ -272,7 +282,8 @@ impl Stereo {
         let [l, r, ..] = frame else { return };
         self.glide();
         let mut x = [*l, *r];
-        if self.mix > 0.0
+        if !spatial_active
+            && self.mix > 0.0
             && let Some(c) = self.coefs
         {
             let wet = self.crossfeed(c, x);

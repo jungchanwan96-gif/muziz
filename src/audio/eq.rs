@@ -356,6 +356,19 @@ impl EqParams {
         self.no_clip.store(no_clip, Ordering::Relaxed);
         self.version.fetch_add(1, Ordering::Release);
     }
+
+    pub fn is_on(&self) -> bool {
+        self.on.load(Ordering::Relaxed)
+    }
+
+    pub fn clone_snapshot(&self) -> std::sync::Arc<Self> {
+        let on = self.on.load(Ordering::Relaxed);
+        let gains: Gains = std::array::from_fn(|i| f32::from_bits(self.gains[i].load(Ordering::Relaxed)));
+        let no_clip = self.no_clip.load(Ordering::Relaxed);
+        let out = std::sync::Arc::new(Self::default());
+        out.set(on, &gains, no_clip);
+        out
+    }
 }
 
 /// Settings are looked at, and gains moved, this many times a second.

@@ -75,9 +75,20 @@ pub enum Req {
     SongRating { video_id: String, round: u64 },
     /// Upload audio files to the account's library.
     Upload(Vec<PathBuf>),
-    /// Save a song's audio to the downloads folder. `for_video`: the music video it's the
-    /// song version of, which then plays it from the file (offline too).
-    Download { track: Track, for_video: Option<String> },
+    /// Save a song (MP3 on Music tab) or music video (MP4 on Video tab) to `save_path` (picked via
+    /// the native system Save dialog), with an immutable snapshot of all active audio DSP effects
+    /// baked into the audio track (Hi-Res Lossless, Spatial Audio, Muziz Sing, EQ, Reverb, Stereo).
+    Download {
+        download_id: u64,
+        track: Track,
+        for_video: Option<String>,
+        save_path: Option<PathBuf>,
+        as_video: bool,
+        video_id_override: Option<String>,
+        video_quality: u32,
+        clock_offset_ms: i64,
+        effects: crate::audio::export::ExportEffects,
+    },
     /// Download the songs of an album or playlist (`target`; fetched whole when `tracks`
     /// is `None`) or of a selection (`target` `None`). Songs already downloaded are
     /// skipped. More than `LARGE_DOWNLOAD` to go asks first (`Resp::ConfirmDownload`)
@@ -583,7 +594,9 @@ pub enum Resp {
     ServerQueue(ytm::ServerQueue),
     /// Upload finished: how many files went up, and which failed.
     Uploaded { done: usize, failed: Vec<String> },
-    Downloaded { title: String, path: PathBuf },
+    DownloadProgress { id: u64, title: String, format: String, pct: u8, stage: String },
+    Downloaded { id: u64, title: String, format: String, path: PathBuf, effects: Vec<String> },
+    DownloadFailed { id: u64, title: String, format: String, reason: String },
     /// A song taken out of the downloads folder, with the path it had (`None`: it was already gone).
     Deleted { id: String, title: String, path: Option<PathBuf> },
     /// Songs deleted as no playlist kept downloaded lists them any more.
@@ -2138,19 +2151,65 @@ impl Backend {
                         false => Resp::KeptDeleted(deleted.into_iter().map(|(id, _)| id).collect()),
                     }
                 }
-                Req::Download { track: t, for_video } => {
-                    let (path, _) = self.download(&t, for_video.clone(), false, None).await?;
-                    // The listener's from now on, even if a playlist kept downloaded had it
-                    // already or is downloading it now.
-                    let ids: Vec<String> = std::iter::once(t.id.clone()).chain(for_video).collect();
-                    self.claim_downloads(ids).await?;
-                    // Its lyrics too, for offline; the download is done without waiting for them.
-                    let (this, song) = (self.clone(), t.clone());
-                    tokio::spawn(async move {
-                        let found = this.lyrics_for(&song, false).await.sources.len();
-                        log::info!("download {}: lyrics from {found} source(s) kept", song.id);
-                    });
-                    Resp::Downloaded { title: t.title, path }
+                Req::Download {
+                    download_id,
+                    track: t,
+                    for_video,
+                    save_path,
+                    as_video,
+                    video_id_override,
+                    video_quality,
+                    clock_offset_ms,
+                    effects,
+                } => {
+                    let format = if as_video { "MP4".to_owned() } else { "MP3".to_owned() };
+                    match self
+                        .download_exported(
+                            Some(download_id),
+                            &t,
+                            for_video.clone(),
+                            false,
+                            None,
+                            save_path,
+                            as_video,
+                            video_id_override,
+                            video_quality,
+                            clock_offset_ms,
+                            effects,
+                        )
+                        .await
+                    {
+                        Ok((path, _, applied_fx)) => {
+                            // The listener's from now on, even if a playlist kept downloaded had it
+                            // already or is downloading it now.
+                            let ids: Vec<String> = std::iter::once(t.id.clone()).chain(for_video).collect();
+                            let _ = self.claim_downloads(ids).await;
+                            // Its lyrics too, for offline; the download is done without waiting for them.
+                            if !as_video {
+                                let (this, song) = (self.clone(), t.clone());
+                                tokio::spawn(async move {
+                                    let found = this.lyrics_for(&song, false).await.sources.len();
+                                    log::info!("download {}: lyrics from {found} source(s) kept", song.id);
+                                });
+                            }
+                            Resp::Downloaded {
+                                id: download_id,
+                                title: t.title,
+                                format,
+                                path,
+                                effects: applied_fx,
+                            }
+                        }
+                        Err(e) => {
+                            log::warn!("download {} ({format}) failed: {e:#}", t.id);
+                            Resp::DownloadFailed {
+                                id: download_id,
+                                title: t.title,
+                                format,
+                                reason: format!("{e:#}"),
+                            }
+                        }
+                    }
                 }
                 Req::DownloadMany { target, title, tracks, confirmed, kept } => match self.queue_downloads(target, title, tracks, confirmed, me, kept).await? {
                     Some(r) => r,
@@ -3988,12 +4047,42 @@ impl Backend {
         })
     }
 
-    /// Download a song into the downloads folder, at the best quality the account gets, in
-    /// the format the setting says.
-    /// `behind_player`: each part waits while the playing song still needs some of its own.
-    /// Returns the file, and whether this saved it (false: it was there already).
-    /// `folder`: the album's or playlist's own it goes in.
-    async fn download(&self, t: &Track, for_video: Option<String>, behind_player: bool, folder: Option<crate::downloads::ListFolder>) -> anyhow::Result<(PathBuf, bool)> {
+    /// Download a song (MP3 on Music tab) or video (MP4 on Video tab), baking every active live
+    /// audio effect (Muziz Sing AI/DSP, EQ, Hi-Res Lossless, Reverb, Spatial Audio 3D, Stereo,
+    /// Limiter) directly into the exported file and emitting live `0..=100%` progress updates.
+    #[allow(clippy::too_many_arguments)]
+    async fn download_exported(
+        &self,
+        download_id: Option<u64>,
+        t: &Track,
+        for_video: Option<String>,
+        behind_player: bool,
+        folder: Option<crate::downloads::ListFolder>,
+        save_path: Option<PathBuf>,
+        as_video: bool,
+        video_id_override: Option<String>,
+        video_quality: u32,
+        clock_offset_ms: i64,
+        effects: crate::audio::export::ExportEffects,
+    ) -> anyhow::Result<(PathBuf, bool, Vec<String>)> {
+        let format_label = if as_video { "MP4".to_owned() } else { "MP3".to_owned() };
+        let tx_prog = self.tx.clone();
+        let wake_prog = self.wake.clone();
+        let title_prog = t.title.clone();
+        let fmt_prog = format_label.clone();
+        let emit_progress = move |pct: u8, stage: String| {
+            if let Some(id) = download_id {
+                let _ = tx_prog.send(Resp::DownloadProgress {
+                    id,
+                    title: title_prog.clone(),
+                    format: fmt_prog.clone(),
+                    pct: pct.min(100),
+                    stage,
+                });
+                (wake_prog)();
+            }
+        };
+
         // One save of a song at a time: one on its way already, this waits and takes its file.
         let _saving = loop {
             if self.batch.lock().unwrap().saving.insert(t.id.clone()) {
@@ -4001,46 +4090,252 @@ impl Backend {
             }
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         };
-        if let Some(path) = reuse_download(&t.id, for_video.clone()).await {
-            return Ok((path, false));
+        // Only short-circuit to an existing file on batch downloads without an explicit Save dialog path.
+        if save_path.is_none() && !as_video
+            && let Some(path) = reuse_download(&t.id, for_video.clone()).await
+        {
+            return Ok((path, false, Vec::new()));
         }
-        let opus = crate::downloads::format() == crate::downloads::FileFormat::Opus;
+
+        emit_progress(2, "Đang kết nối nguồn âm thanh…".to_owned());
+
+        // Resolve external catalog IDs (Apple Music / Spotify / Zing / Deezer / SoundCloud) to a
+        // playable YouTube ID so every integrated source can be exported cleanly.
+        let audio_id = if model::is_external_id(&t.id) {
+            if let Some(found) = self.song_version(&t.id, Some(t), std::time::Duration::from_secs(6)).await {
+                found.id
+            } else if let Ok(Some(found)) = ytm::searched_song(&self.api, t, false).await {
+                found.id
+            } else {
+                anyhow::bail!("Không tìm thấy nguồn âm thanh để tải bài \"{}\"", t.title);
+            }
+        } else {
+            t.id.clone()
+        };
+
         let ahead: Option<stream::Ahead> = behind_player.then(|| {
             let current = self.current.clone();
             Arc::new(move || current.lock().unwrap().as_ref().map(|(_, s)| s.clone())) as stream::Ahead
         });
+
+        let audio_end_pct: u8 = if as_video { 22 } else { 30 };
         let mut tries = 0;
         let shared = loop {
             tries += 1;
-            let (source, s) = self.resolve(&t.id, if opus { Want::Opus } else { Want::Aac }).await?;
-            log::info!("download {}: {} bytes from {source:?}", t.id, s.size);
-            anyhow::ensure!(!opus || s.opus || !crate::downloads::opus_only(), "this song has no Opus stream, and downloads are set to skip it");
+            let (source, s) = match self.resolve(&audio_id, Want::Opus).await {
+                Ok(pair) => pair,
+                Err(_) => self.resolve(&audio_id, Want::Aac).await?,
+            };
+            log::info!("download {} (audio {}): {} bytes from {source:?}", t.id, audio_id, s.size);
             anyhow::ensure!(s.starts.is_none(), "downloads need the file stream");
-            // Saved as a tagged .m4a or .opus, which a feed's MP3 isn't.
             anyhow::ensure!(!matches!(s.media, stream::Media::Feed(_)), "episodes of podcasts added by RSS can't be downloaded");
             let shared = s.buffer(false);
-            self.note_refusal(&shared, source, &t.id);
-            let refresh = Some(self.refresher(source, &t.id, &s));
+            self.note_refusal(&shared, source, &audio_id);
+            let refresh = Some(self.refresher(source, &audio_id, &s));
+
+            // Poll audio download block progress smoothly while `download_behind` streams bytes.
+            let poll_shared = shared.clone();
+            let poll_emit = emit_progress.clone();
+            let poll_stop = Arc::new(AtomicBool::new(false));
+            let poll_stop_bg = poll_stop.clone();
+            let poller = tokio::spawn(async move {
+                let mut last_pct = 4u8;
+                while !poll_stop_bg.load(Ordering::Relaxed) {
+                    let frac = poll_shared.progress_fraction();
+                    let pct = 5 + (frac * (audio_end_pct - 5) as f32).round() as u8;
+                    if pct > last_pct {
+                        last_pct = pct;
+                        poll_emit(pct, format!("Đang tải âm thanh… {}%", (frac * 100.0).round() as u8));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                }
+            });
+
             stream::download_behind(self.http(), s.media, s.user_agent, shared.clone(), refresh, ahead.clone()).await;
-            if let Some(done) = download_ended(&t.id, shared, tries)? {
+            poll_stop.store(true, Ordering::Relaxed);
+            poller.abort();
+
+            if let Some(done) = download_ended(&audio_id, shared, tries)? {
                 break done;
             }
         };
-        let audio = shared.bytes().ok_or_else(|| anyhow::anyhow!("the download stopped early"))?;
-        let cover = match model::pick(&t.thumbs, 120).map(|u| sized(u, 1200)) {
-            Some(url) => async { self.http().get(url).send().await?.error_for_status()?.bytes().await }.await.ok().map(|b| b.to_vec()),
-            None => None,
-        };
-        let (mut t, duration_ms, loudness) = (t.clone(), shared.duration_ms, shared.loudness_db);
-        // Not every list gives a song's plays (album pages often don't): keep them with the download.
-        if t.plays.is_none() {
-            match ytm::song_plays(&self.api, &t).await {
-                Ok(plays) => t.plays = plays,
-                Err(e) => log::debug!("download {}: no play count: {e:#}", t.id),
+
+        emit_progress(audio_end_pct + 2, "Đang giải mã âm thanh…".to_owned());
+
+        // Decode audio to planar stereo PCM for full-fidelity offline DSP rendering.
+        let shared_dec = shared.clone();
+        let (left, right, sr) = tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<f32>, Vec<f32>, u32)> {
+            let dec = stream::decoder(shared_dec, false)
+                .map_err(|e| anyhow::anyhow!("Không giải mã được âm thanh để xuất: {e:#}"))?;
+            let ch = rodio::Source::channels(&dec).get() as usize;
+            let sr = rodio::Source::sample_rate(&dec).get();
+            let (l, r) = crate::audio::ai_sing::decode_planar_stereo(dec, ch, sr);
+            anyhow::ensure!(!l.is_empty(), "Luồng âm thanh rỗng");
+            Ok((l, r, sr))
+        })
+        .await??;
+
+        let ai_start_pct: u8 = if as_video { 26 } else { 34 };
+        let ai_end_pct: u8 = if as_video { 42 } else { 56 };
+
+        // If Muziz Sing or AI Object Spatial Audio is active on Apple Silicon, attach or compute
+        // the studio MDX-Net dual-stem so the exported file keeps studio vocal separation too.
+        let mut stem: Option<Arc<crate::audio::ai_sing::StemTrack>> = None;
+        if crate::audio::ai_sing::AI_SUPPORTED && effects.needs_ai_stem() {
+            if let Some(cached) = crate::audio::ai_sing::StemTrack::load_from_disk(&self.data_dir, &audio_id, 0) {
+                stem = Some(cached);
+                emit_progress(ai_end_pct, "Đã nạp AI stem chuẩn phòng thu".to_owned());
+            } else if effects.sing.enabled || crate::audio::ai_sing::model_ready(&self.data_dir) {
+                let emit_dl = emit_progress.clone();
+                if let Ok(model_file) = crate::audio::ai_sing::ensure_model(&self.http(), &self.data_dir, move |s| {
+                    emit_dl(ai_start_pct, s);
+                })
+                .await
+                {
+                    let st = Arc::new(crate::audio::ai_sing::StemTrack::new(audio_id.clone(), sr, left.len()));
+                    let (l_sep, r_sep, st_sep, dd) = (left.clone(), right.clone(), st.clone(), self.data_dir.clone());
+                    let emit_sep = emit_progress.clone();
+                    let sep_res = tokio::task::spawn_blocking(move || {
+                        crate::audio::ai_sing::separate_progressive(&model_file, &l_sep, &r_sep, &st_sep, &dd, |done, total| {
+                            let span = (ai_end_pct - ai_start_pct) as usize;
+                            let pct = ai_start_pct + ((done * span) / total.max(1)) as u8;
+                            emit_sep(pct, format!("AI đang tách giọng… ({done}/{total})"));
+                        })
+                    })
+                    .await;
+                    if let Ok(Ok(())) = sep_res {
+                        stem = Some(st);
+                    }
+                }
             }
         }
-        let path = tokio::task::spawn_blocking(move || crate::downloads::save(&t, &audio, duration_ms, loudness, cover, for_video, folder.as_ref())).await??;
-        Ok((path, true))
+
+        // Render audio through the exact active DSP chain (Sing -> EQ -> Hi-Res -> Reverb -> Spatial -> Stereo -> Limiter).
+        let dsp_start_pct: u8 = ai_end_pct + 2;
+        let dsp_end_pct: u8 = if as_video { 58 } else { 86 };
+        let fx_summary = effects.summary();
+        let dsp_label = if fx_summary.is_empty() {
+            "Đang chuẩn hóa âm thanh 48 kHz…".to_owned()
+        } else {
+            format!("Đang áp hiệu ứng ({})…", fx_summary.join(" + "))
+        };
+        emit_progress(dsp_start_pct, dsp_label.clone());
+
+        let fx_clone = effects.clone();
+        let emit_dsp = emit_progress.clone();
+        let dsp_label_bg = dsp_label.clone();
+        let exported = tokio::task::spawn_blocking(move || {
+            crate::audio::export::render_with_effects_progress(&fx_clone, &left, &right, sr, stem, |p| {
+                let span = (dsp_end_pct - dsp_start_pct) as u32;
+                let pct = dsp_start_pct + ((p as u32 * span) / 100) as u8;
+                emit_dsp(pct, dsp_label_bg.clone());
+            })
+        })
+        .await?;
+        log::info!(
+            "download {}: rendered {} ms @ {} Hz, format={}, effects={:?}",
+            t.id,
+            exported.duration_ms,
+            exported.sample_rate,
+            format_label,
+            exported.effects
+        );
+
+        let ffmpeg = crate::media_export::ensure_ffmpeg(&self.http(), &self.data_dir).await?;
+        let ext = if as_video { "mp4" } else { "mp3" };
+        let (dest, list_id) = match save_path {
+            Some(mut p) => {
+                if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
+                    p.set_extension(ext);
+                }
+                (p, None)
+            }
+            None => crate::downloads::allocate_export_path(t, ext, folder.as_ref())?,
+        };
+
+        let mut track_meta = t.clone();
+        if track_meta.plays.is_none() && !model::is_external_id(&track_meta.id) {
+            if let Ok(plays) = ytm::song_plays(&self.api, &track_meta).await {
+                track_meta.plays = plays;
+            }
+        }
+
+        if as_video {
+            let vid_target = video_id_override.unwrap_or_else(|| audio_id.clone());
+            emit_progress(60, "Đang lấy luồng video H.264…".to_owned());
+            let vd = self.api.visitor_data(false).await?;
+            let max_h: u64 = if video_quality == 0 { 1080 } else { video_quality.into() };
+            let vstream = innertube::video_stream(&self.http(), &vid_target, &vd, max_h)
+                .await
+                .map_err(|e| anyhow::anyhow!("Không lấy được luồng video MP4: {e:#}"))?;
+            let vheight = vstream.height;
+            let tmp_dir = self.data_dir.join("tmp_export");
+            let emit_vid = emit_progress.clone();
+            let video_tmp = crate::media_export::download_video_to_temp_progress(
+                &self.http(),
+                &vstream,
+                &tmp_dir,
+                &vid_target,
+                move |done, total| {
+                    let pct = 61 + ((done * 27) / total.max(1)) as u8;
+                    emit_vid(pct, format!("Đang tải video {vheight}p… ({done}/{total} đoạn)"));
+                },
+            )
+            .await?;
+            emit_progress(91, "Đang ghép video MP4 & âm thanh đã xử lý…".to_owned());
+            let (dest_mux, track_mux, video_tmp_mux) = (dest.clone(), track_meta.clone(), video_tmp.clone());
+            let mux_res = tokio::task::spawn_blocking(move || {
+                let res = crate::media_export::mux_mp4(
+                    &ffmpeg,
+                    &video_tmp_mux,
+                    &exported.interleaved,
+                    exported.sample_rate,
+                    clock_offset_ms,
+                    &dest_mux,
+                    &track_mux,
+                );
+                let _ = std::fs::remove_file(&video_tmp_mux);
+                res
+            })
+            .await?;
+            mux_res?;
+        } else {
+            emit_progress(89, "Đang xuất MP3 320 kbps & gắn ảnh bìa…".to_owned());
+            let cover = match model::pick(&t.thumbs, 120).map(|u| sized(u, 1200)) {
+                Some(url) => async { self.http().get(url).send().await?.error_for_status()?.bytes().await }.await.ok().map(|b| b.to_vec()),
+                None => None,
+            };
+            let (dest_mp3, track_mp3) = (dest.clone(), track_meta.clone());
+            tokio::task::spawn_blocking(move || {
+                crate::media_export::encode_mp3(
+                    &ffmpeg,
+                    &exported.interleaved,
+                    exported.sample_rate,
+                    &dest_mp3,
+                    &track_mp3,
+                    cover.as_deref(),
+                )
+            })
+            .await??;
+        }
+
+        emit_progress(99, "Đang hoàn tất lưu tệp…".to_owned());
+        let (duration_ms, loudness_db) = (exported.duration_ms.max(shared.duration_ms), shared.loudness_db);
+        let dest_reg = dest.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::downloads::register_exported(&track_meta, dest_reg, duration_ms, loudness_db, for_video, list_id);
+        })
+        .await?;
+        emit_progress(100, "Hoàn tất!".to_owned());
+        Ok((dest, true, exported.effects))
+    }
+
+    /// Download a song into the downloads folder (used by batch/playlist downloads), preserving
+    /// every active audio effect and saving as 320 kbps MP3.
+    async fn download(&self, t: &Track, for_video: Option<String>, behind_player: bool, folder: Option<crate::downloads::ListFolder>) -> anyhow::Result<(PathBuf, bool)> {
+        let fx = crate::audio::export::ExportEffects::capture(&self.audio.status);
+        let (path, saved, _) = self.download_exported(None, t, for_video, behind_player, folder, None, false, None, 0, 0, fx).await?;
+        Ok((path, saved))
     }
 
     /// Queue the songs of an album, playlist or selection that aren't downloaded yet (see

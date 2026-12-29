@@ -12,7 +12,114 @@ use super::queue::{QueueFill, QueueList};
 use super::undo::Undo;
 use super::{Action, App, Dialog, LibTab, NpTab, Page, SongCredits, Unlike, palette, transfer};
 
+/// Visual state of one active or recently completed MP3/MP4 export card in the Download Progress HUD.
+pub(super) enum ExportState {
+    Running,
+    Done {
+        path: std::path::PathBuf,
+        effects: Vec<String>,
+        finished_at: f64,
+    },
+    Failed {
+        finished_at: f64,
+    },
+}
+
+/// One item shown in the floating Download Progress (%) HUD.
+pub(super) struct ExportTask {
+    pub id: u64,
+    pub title: String,
+    pub format: String,
+    pub pct: u8,
+    pub stage: String,
+    pub state: ExportState,
+    pub started_at: f64,
+}
+
+/// Native system file/folder dialog result handed back from the picker thread to `App`.
+pub(super) enum PickedDownload {
+    Single {
+        track: Track,
+        for_video: Option<String>,
+        save_path: std::path::PathBuf,
+        as_video: bool,
+        video_id_override: Option<String>,
+        video_quality: u32,
+        clock_offset_ms: i64,
+    },
+    Many {
+        target: Option<Target>,
+        title: String,
+        tracks: Option<Vec<Track>>,
+        dest_dir: std::path::PathBuf,
+    },
+}
+
 impl App {
+    /// Drain a completed native Save/Folder dialog choice and dispatch the processed download.
+    pub(super) fn download_picked(&mut self, now: f64) {
+        let Some(picked) = self.picked_download.lock().unwrap().take() else { return };
+        match picked {
+            PickedDownload::Single {
+                track,
+                for_video,
+                save_path,
+                as_video,
+                video_id_override,
+                video_quality,
+                clock_offset_ms,
+            } => {
+                if let Some(parent) = save_path.parent() {
+                    crate::downloads::set_folder(parent.to_path_buf());
+                }
+                // Force-sync every UI audio toggle into `AudioStatus` before capturing the immutable
+                // export snapshot so Hi-Res, Spatial Audio, Muziz Sing, EQ, and Reverb always match 1:1.
+                self.set_eq();
+                self.audio.set_stereo(self.stereo);
+                self.sync_ai_sound();
+                self.sync_spatial();
+                self.sync_sing();
+                let effects = crate::audio::export::ExportEffects::capture(&self.audio.status);
+                let fx_list = effects.summary();
+                let fmt = if as_video { "MP4".to_owned() } else { "MP3".to_owned() };
+                let download_id = self.next_export_id;
+                self.next_export_id = self.next_export_id.wrapping_add(1).max(1);
+
+                let stage = if fx_list.is_empty() {
+                    "Đang khởi động tải xuống…".to_owned()
+                } else {
+                    format!("Sẽ giữ hiệu ứng: {}", fx_list.join(" + "))
+                };
+                self.active_exports.push(ExportTask {
+                    id: download_id,
+                    title: track.title.clone(),
+                    format: fmt.clone(),
+                    pct: 1,
+                    stage,
+                    state: ExportState::Running,
+                    started_at: now,
+                });
+                if self.active_exports.len() > 4 {
+                    self.active_exports.remove(0);
+                }
+                self.backend.request(Req::Download {
+                    download_id,
+                    track,
+                    for_video,
+                    save_path: Some(save_path),
+                    as_video,
+                    video_id_override,
+                    video_quality,
+                    clock_offset_ms,
+                    effects,
+                });
+            }
+            PickedDownload::Many { target, title, tracks, dest_dir } => {
+                crate::downloads::set_folder(dest_dir);
+                self.backend.request(Req::DownloadMany { target, title, tracks, confirmed: false, kept: None });
+            }
+        }
+    }
     pub(super) fn heard_like_action(&self, like: bool) -> Option<Action> {
         Some(Action::LikeHeard { like, video_id: self.playing_id()?.to_owned(), generation: self.generation })
     }
@@ -318,13 +425,67 @@ impl App {
                 }
             }
             Action::Download(track) => {
-                self.toast(crate::tr!("status-downloading", title = track.title.as_str()));
-                // The song version playing for a music video: that video plays the file too.
-                let for_video = if self.playing_as().is_some_and(|s| s.id == track.id && !s.has_video()) { self.current_id().map(str::to_owned) } else { None };
-                self.backend.request(Req::Download { track, for_video });
+                let shown_vid = self.shown_video().cloned();
+                let is_current = self.current().is_some_and(|c| c.id == track.id)
+                    || self.playing_as().is_some_and(|s| s.id == track.id)
+                    || shown_vid.as_ref().is_some_and(|v| v.id == track.id);
+                let as_video = is_current && shown_vid.is_some();
+                let video_id_override = as_video.then(|| shown_vid.as_ref().map(|v| v.id.clone())).flatten();
+                let clock_offset_ms = if as_video { self.video_clock_offset_ms() } else { 0 };
+                let video_quality = self.video_quality;
+                let for_video = if !as_video && self.playing_as().is_some_and(|s| s.id == track.id && !s.has_video()) {
+                    self.current_id().map(str::to_owned)
+                } else {
+                    None
+                };
+                let ext = if as_video { "mp4" } else { "mp3" };
+                let default_name = crate::downloads::suggested_filename(&track, ext);
+                let default_dir = crate::downloads::folder();
+                let _ = std::fs::create_dir_all(&default_dir);
+                let fx = crate::audio::export::active_effects_summary(&self.audio.status);
+                let title = match (as_video, fx.is_empty()) {
+                    (true, true) => "Lưu video MP4".to_owned(),
+                    (true, false) => format!("Lưu video MP4 ({})", fx.join(" + ")),
+                    (false, true) => "Lưu nhạc MP3 (320 kbps)".to_owned(),
+                    (false, false) => format!("Lưu nhạc MP3 ({})", fx.join(" + ")),
+                };
+                let filter_label = if as_video { "MP4 Video" } else { "MP3 Audio" };
+                let slot = self.picked_download.clone();
+                let wake = self.backend.clone();
+                std::thread::spawn(move || {
+                    let dialog = rfd::FileDialog::new()
+                        .set_title(&title)
+                        .set_directory(&default_dir)
+                        .set_file_name(&default_name)
+                        .add_filter(filter_label, &[ext]);
+                    if let Some(save_path) = super::picking(|| dialog.save_file()) {
+                        *slot.lock().unwrap() = Some(PickedDownload::Single {
+                            track,
+                            for_video,
+                            save_path,
+                            as_video,
+                            video_id_override,
+                            video_quality,
+                            clock_offset_ms,
+                        });
+                        wake.wake();
+                    }
+                });
             }
             Action::DownloadMany(target, title, tracks) => {
-                self.backend.request(Req::DownloadMany { target, title, tracks, confirmed: false, kept: None });
+                let default_dir = crate::downloads::folder();
+                let _ = std::fs::create_dir_all(&default_dir);
+                let slot = self.picked_download.clone();
+                let wake = self.backend.clone();
+                std::thread::spawn(move || {
+                    let dialog = rfd::FileDialog::new()
+                        .set_title("Chọn thư mục lưu danh sách tải xuống (MP3)")
+                        .set_directory(&default_dir);
+                    if let Some(dest_dir) = super::picking(|| dialog.pick_folder()) {
+                        *slot.lock().unwrap() = Some(PickedDownload::Many { target, title, tracks, dest_dir });
+                        wake.wake();
+                    }
+                });
             }
             Action::DeleteDownload(t) => self.backend.request(Req::Delete { track: t }),
             Action::CancelDownload(key) => {

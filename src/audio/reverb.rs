@@ -79,6 +79,18 @@ impl ReverbParams {
     pub fn set_automix_wash(&self, wet: f32) {
         self.automix_wash.store(wet.clamp(0.0, 0.28).to_bits(), Ordering::Relaxed);
     }
+
+    /// Snapshot only the listener's own reverb amount/room (excluding transient pause/automix washes)
+    /// for clean offline export rendering.
+    pub fn clone_user_only(&self) -> std::sync::Arc<Self> {
+        let out = std::sync::Arc::new(Self::default());
+        out.bits.store(self.bits.load(Ordering::Relaxed), Ordering::Relaxed);
+        out
+    }
+
+    pub fn amount(&self) -> u8 {
+        (self.bits.load(Ordering::Relaxed) & 0xff) as u8
+    }
 }
 
 /// The combs' and all-passes' lengths at 44.1 kHz, in samples: Freeverb's, which share

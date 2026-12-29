@@ -845,7 +845,94 @@ fn is_opus(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "opus")
 }
 
+fn is_mp3(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3"))
+}
+
+/// Safe default filename for a track export (`Artist - Title.mp3` or `Artist - Title.mp4`).
+pub fn suggested_filename(t: &Track, ext: &str) -> String {
+    format!("{}.{ext}", file_stem(t))
+}
+
+/// Allocate a unique destination path inside the downloads folder (or list subfolder) for a
+/// processed `.mp3` / `.mp4` export when the user didn't supply a custom `save_path`.
+pub fn allocate_export_path(t: &Track, ext: &str, list: Option<&ListFolder>) -> anyhow::Result<(PathBuf, Option<String>)> {
+    let (mine, dirs, root) = {
+        let st = STATE.read().unwrap();
+        (st.index.get(&t.id).map(|e| (e.path.clone(), e.list.clone())), folders(&st.index), st.folder.clone())
+    };
+    let kept = mine
+        .as_ref()
+        .and_then(|(p, list)| Some((p.parent()?, list.as_ref()?)))
+        .filter(|(d, _)| d.parent().is_some_and(|r| same_dir(r, &root)));
+    let (folder, list_id) = match (kept, list) {
+        (Some((dir, id)), _) => (dir.to_path_buf(), Some(id.clone())),
+        (None, Some(l)) => (list_dir(&dirs, &root, l), Some(l.id.clone())),
+        (None, None) => (root, None),
+    };
+    std::fs::create_dir_all(&folder)?;
+    let mine_path = mine.map(|(p, _)| p);
+    let stem = file_stem(t);
+    let mut path = folder.join(format!("{stem}.{ext}"));
+    let mut n = 2;
+    while path.exists() && Some(&path) != mine_path.as_ref() {
+        path = folder.join(format!("{stem} ({n}).{ext}"));
+        n += 1;
+    }
+    Ok((path, list_id))
+}
+
+/// Register an already-written exported `.mp3` or `.mp4` file in `downloads.json` so it shows up
+/// in Library › Downloads, supports Show in Finder, and plays offline cleanly.
+pub fn register_exported(
+    t: &Track,
+    path: PathBuf,
+    duration_ms: u64,
+    loudness_db: Option<f32>,
+    stands_for: Option<String>,
+    list: Option<String>,
+) {
+    let _writing = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let mut st = STATE.write().unwrap();
+        let (mut first, mut videos, kept_for) = st
+            .index
+            .get(&t.id)
+            .map(|e| (e.stands_for.clone(), e.videos.clone(), e.kept_for.clone()))
+            .unwrap_or_default();
+        if let Some(v) = stands_for {
+            add_video(&mut first, &mut videos, &v);
+        }
+        let song = first.is_some().then(|| t.clone());
+        let track = Some(t.clone());
+        st.gone.remove(&t.id);
+        st.index.insert(
+            t.id.clone(),
+            Entry { path, duration_ms, loudness_db, stands_for: first, videos, song, track, list, kept_for },
+        );
+        st.saved.push(t.id.clone());
+        st.relink();
+    }
+    drop(_writing);
+    write_index();
+}
+
 fn read_tags(path: &Path) -> anyhow::Result<FileTags> {
+    if is_mp3(path) {
+        use lofty::prelude::*;
+        let tagged = lofty::probe::Probe::open(path)?.read()?;
+        let Some(tag) = tagged.primary_tag() else { return Ok(FileTags::default()) };
+        let front = tag.pictures().iter().find(|p| p.pic_type() == lofty::picture::PictureType::CoverFront);
+        return Ok(FileTags {
+            title: tag.title().map(|s| s.into_owned()),
+            artists: tag.artist().map(|s| vec![s.into_owned()]).unwrap_or_default(),
+            album: tag.album().map(|s| s.into_owned()),
+            track_nr: tag.track().and_then(|n| u16::try_from(n).ok()),
+            explicit: false,
+            cover: front.or_else(|| tag.pictures().first()).map(|p| p.data().to_vec()),
+            lyrics: tag.get_string(ItemKey::Lyrics).map(str::to_owned),
+        });
+    }
     if is_opus(path) {
         use lofty::ogg::OggPictureStorage;
         let tag = opus_tags(path)?;
@@ -942,8 +1029,8 @@ fn retag(video_id: &str) {
 
 /// Write the lyrics tag `video_id`'s file should have, when it has something else.
 fn tag_lyrics(audio: &Path, video_id: &str, set: &LyricsSet) {
-    // Only .m4a and .opus files are tagged (title, cover and all).
-    if !audio.extension().is_some_and(|e| e == "m4a" || e == "opus") {
+    // Only .m4a, .opus, .mp3, and .mp4 files are tagged.
+    if !audio.extension().is_some_and(|e| e == "m4a" || e == "opus" || e == "mp3" || e == "mp4") {
         return;
     }
     // What it should hold is worked out once it's this one's turn, so a write that waited
@@ -964,6 +1051,9 @@ fn tag_lyrics(audio: &Path, video_id: &str, set: &LyricsSet) {
 /// something else. Written to a copy that then takes the file's place, as a download
 /// is: a write cut short (the app quit, the disk full) leaves the song as it was.
 fn write_lyrics(audio: &Path, want: Option<&str>) -> anyhow::Result<()> {
+    if is_mp3(audio) {
+        return crate::media_export::write_mp3_lyrics(audio, want);
+    }
     let ext = audio.extension().and_then(|e| e.to_str()).unwrap_or_default();
     let part = audio.with_extension(format!("{ext}.lyrics.part"));
     let written = (|| -> anyhow::Result<()> {

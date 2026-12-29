@@ -477,12 +477,72 @@ impl App {
                     self.loading = false;
                 }
             }
-            Resp::Downloaded { title, path } => {
-                log::info!("downloaded to {}", path.display());
-                self.toast(crate::tr!("status-downloaded", title = title.as_str()));
+            Resp::DownloadProgress { id, title, format, pct, stage } => {
+                if let Some(task) = self.active_exports.iter_mut().find(|t| t.id == id) {
+                    task.pct = pct.max(task.pct);
+                    task.stage = stage;
+                } else {
+                    self.active_exports.push(super::actions::ExportTask {
+                        id,
+                        title,
+                        format,
+                        pct,
+                        stage,
+                        state: super::actions::ExportState::Running,
+                        started_at: now,
+                    });
+                }
+            }
+            Resp::Downloaded { id, title, format, path, effects } => {
+                log::info!("downloaded {format} to {}", path.display());
+                let name = path.file_name().and_then(|s| s.to_str()).unwrap_or(title.as_str()).to_owned();
+                if let Some(task) = self.active_exports.iter_mut().find(|t| t.id == id) {
+                    task.pct = 100;
+                    task.stage = format!("Đã lưu: {name}");
+                    task.state = super::actions::ExportState::Done {
+                        path: path.clone(),
+                        effects: effects.clone(),
+                        finished_at: now,
+                    };
+                } else {
+                    self.active_exports.push(super::actions::ExportTask {
+                        id,
+                        title: title.clone(),
+                        format: format.clone(),
+                        pct: 100,
+                        stage: format!("Đã lưu: {name}"),
+                        state: super::actions::ExportState::Done {
+                            path: path.clone(),
+                            effects: effects.clone(),
+                            finished_at: now,
+                        },
+                        started_at: now,
+                    });
+                }
                 self.all_downloaded.clear();
                 if self.page == Page::Library(LibTab::Downloads) {
                     self.reload_downloads();
+                }
+            }
+            Resp::DownloadFailed { id, title, format, reason } => {
+                log::warn!("download {format} failed for {title}: {reason}");
+                if let Some(task) = self.active_exports.iter_mut().find(|t| t.id == id) {
+                    task.stage = reason.clone();
+                    task.state = super::actions::ExportState::Failed {
+                        finished_at: now,
+                    };
+                } else {
+                    self.active_exports.push(super::actions::ExportTask {
+                        id,
+                        title: title.clone(),
+                        format: format.clone(),
+                        pct: 0,
+                        stage: reason.clone(),
+                        state: super::actions::ExportState::Failed {
+                            finished_at: now,
+                        },
+                        started_at: now,
+                    });
                 }
             }
             Resp::Deleted { id, title, path } => {
